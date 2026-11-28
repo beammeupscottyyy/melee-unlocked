@@ -184,12 +184,15 @@ int mu_triples_spawn(int slot, int is_teams)
 /* fix_results_screen.asm: the results screen shows four panels. Every placement is kept within 1st-4th;
  * a winning player 5 or 6 takes a panel (free-for-all: player 1's for player 5, player 2's for player 6;
  * teams: an empty panel, else a losing player's), shown as a CPU so nobody has to press START for it;
- * then players 5 and 6 are cleared, which the results screen needs. */
+ * then players 5 and 6 are cleared, which the results screen needs. The patch does this after every
+ * match; here it runs for five or six players and also when door 5 or 6 held a player in a match of
+ * two to four, since the results screen's six-slot loop (fn_80178BB4_init_players) has panel joints
+ * only for slots 1-4 and dereferences them for every slot with a player. */
 void mu_triples_match_exit(MatchEnd* end)
 {
     MatchPlayerData* p = end->player_standings;
     int i;
-    if (tri_players >= 5) {
+    if (tri_players >= 5 || p[4].pkind != Gm_PKind_NA || p[5].pkind != Gm_PKind_NA) {
         for (i = 0; i < 6; i++) {
             if (p[i].is_big_loser >= 4) {        /* the placement byte (0 = 1st) */
                 p[i].is_big_loser = 3;

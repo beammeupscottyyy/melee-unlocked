@@ -100,37 +100,64 @@ void Snapshot::capture(std::vector<Span> spans) {
   const auto began = std::chrono::steady_clock::now();
   size_t size = 0;
   for (const auto& span : spans) size += span.size;
-  std::vector<uint8_t> bytes(size);
-  size_t at = 0;
-  for (const auto& span : spans) {
-    std::memcpy(bytes.data() + at, span.address, span.size);
-    at += span.size;
-  }
+  std::vector<uint8_t> stored;
+  stored.reserve(size / kPiece + spans.size());
+  size_t kept = 0;
+  for (const auto& span : spans)
+    for (uint32_t i = 0; i < span.size; i += kPiece) {
+      const uint32_t n = std::min(kPiece, span.size - i);
+      const uint8_t* p = span.address + i;
+      const bool zero = p[0] == 0 && std::memcmp(p, p + 1, n - 1) == 0;
+      stored.push_back(zero ? 0 : 1);
+      if (!zero) kept += n;
+    }
+  std::vector<uint8_t> bytes(kept);
+  size_t at = 0, piece = 0;
+  for (const auto& span : spans)
+    for (uint32_t i = 0; i < span.size; i += kPiece, ++piece) {
+      if (!stored[piece]) continue;
+      const uint32_t n = std::min(kPiece, span.size - i);
+      std::memcpy(bytes.data() + at, span.address + i, n);
+      at += n;
+    }
   spans_ = std::move(spans);
+  stored_ = std::move(stored);
   bytes_ = std::move(bytes);
+  covered_ = size;
   capture_ms_ = elapsed_ms(began);
 }
 
 void Snapshot::restore() const {
-  size_t at = 0;
-  for (const auto& span : spans_) {
-    std::memcpy(span.address, bytes_.data() + at, span.size);
-    at += span.size;
-  }
+  size_t at = 0, piece = 0;
+  for (const auto& span : spans_)
+    for (uint32_t i = 0; i < span.size; i += kPiece, ++piece) {
+      const uint32_t n = std::min(kPiece, span.size - i);
+      if (stored_[piece]) { std::memcpy(span.address + i, bytes_.data() + at, n); at += n; }
+      else std::memset(span.address + i, 0, n);
+    }
 }
 
 std::vector<Snapshot::Difference> Snapshot::differences(size_t limit) const {
   std::vector<Difference> out;
-  size_t at = 0;
-  for (size_t n = 0; n < spans_.size() && out.size() < limit; ++n) {
+  // The byte the checkpoint holds for offset i of a span: from its piece, or zero for a piece not stored.
+  size_t at = 0, piece = 0;
+  for (size_t n = 0; n < spans_.size(); ++n) {
     const auto& span = spans_[n];
-    for (uint32_t i = 0; i < span.size && out.size() < limit;) {
-      if (span.address[i] == bytes_[at+i]) { ++i; continue; }
-      const uint32_t first = i++;
-      while (i < span.size && span.address[i] != bytes_[at+i]) ++i;
-      out.push_back({n, first, i-first, bytes_[at+first], span.address[first]});
+    const size_t first_piece = piece;
+    std::vector<size_t> piece_at((span.size + kPiece - 1) / kPiece);
+    for (uint32_t i = 0; i < span.size; i += kPiece, ++piece) {
+      piece_at[i / kPiece] = at;
+      if (stored_[piece]) at += std::min(kPiece, span.size - i);
     }
-    at += span.size;
+    const auto expected = [&](uint32_t i) -> uint8_t {
+      return stored_[first_piece + i / kPiece] ? bytes_[piece_at[i / kPiece] + i % kPiece] : uint8_t(0);
+    };
+    for (uint32_t i = 0; i < span.size && out.size() < limit;) {
+      if (span.address[i] == expected(i)) { ++i; continue; }
+      const uint32_t first = i++;
+      while (i < span.size && span.address[i] != expected(i)) ++i;
+      out.push_back({n, first, i-first, expected(first), span.address[first]});
+    }
   }
   return out;
 }

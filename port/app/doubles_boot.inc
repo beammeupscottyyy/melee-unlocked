@@ -22,7 +22,11 @@ int doubles_checkpoint() {
     run.allocations.capture(std::move(allocations));
     run.audio=g_audio; run.restore_gpu=gx::capture_boot_state();
     run.restore_clock=host::capture_native_boot_clock();
-    host::log("doubles: pre-save boot checkpoint captured"); return 1;
+    host::log("doubles: pre-save boot checkpoint captured; it holds %zu of %zu bytes (the rest was zero), capture %.1f ms",
+        run.boot.stored_bytes()+run.excluded.stored_bytes()+run.aram.stored_bytes()+run.allocations.stored_bytes(),
+        run.boot.bytes()+run.excluded.bytes()+run.aram.bytes()+run.allocations.bytes(),
+        run.boot.capture_ms()+run.excluded.capture_ms()+run.aram.capture_ms()+run.allocations.capture_ms());
+    return 1;
   } catch(...) {
     run={}; host::log("doubles: pre-save boot checkpoint unavailable"); return 0;
   }

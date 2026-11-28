@@ -1,6 +1,7 @@
 // Snapshot spans, Slippi savestate slot semantics and the determinism hash.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "native_savestate.h"
+#include <algorithm>
 #include <cstdio>
 #include <chrono>
 #include <cstring>
@@ -222,6 +223,54 @@ void benchmark() {
 }
 }  // namespace
 
+// A checkpoint does not store pieces that were all zero at capture; what it restores, and the
+// differences it reports, are those of a full copy.
+int checkpoint() {
+  std::mt19937 rng(777);
+  std::vector<uint8_t> a(4096 * 40 + 123), b(4096 * 9 + 4000), c(77);
+  for (auto* buf : {&a, &b, &c})
+    for (size_t i = 0; i < buf->size(); ++i) {
+      const size_t page = i / 4096;
+      (*buf)[i] = page % 3 == 0 ? (uint8_t)rng() : page % 3 == 1 ? 0 : (i % 4096 == 4095 ? 9 : 0);
+    }
+  // Spans that start off a page line and end short of one.
+  const std::vector<Span> spans = {{a.data() + 5, (uint32_t)a.size() - 5}, {b.data(), (uint32_t)b.size()},
+                                   {c.data() + 1, 70}};
+  const std::vector<uint8_t> a0 = a, b0 = b, c0 = c;
+  Snapshot s;
+  s.capture(spans);
+  CHECK(s.ready());
+  CHECK(s.bytes() == a.size() - 5 + b.size() + 70);
+  CHECK(s.stored_bytes() < s.bytes());
+  CHECK(s.stored_bytes() > 0);
+  CHECK(s.differences().empty());
+  for (int round = 0; round < 4; ++round) {
+    for (auto* buf : {&a, &b, &c})
+      for (int n = 0; n < 4000; ++n) (*buf)[rng() % buf->size()] = (uint8_t)(1 + rng() % 255);
+    if (round == 1) { std::fill(a.begin(), a.end(), (uint8_t)0); std::fill(b.begin(), b.end(), (uint8_t)0xFF); }
+    CHECK(!s.differences().empty());
+    const uint8_t a_out = a[2], c_out0 = c[0], c_out1 = c[75];   // outside the spans: never written
+    s.restore();
+    CHECK(a[2] == a_out && c[0] == c_out0 && c[75] == c_out1);
+    a[0] = a0[0]; a[1] = a0[1]; a[2] = a0[2]; a[3] = a0[3]; a[4] = a0[4];
+    c[0] = c0[0]; for (size_t i = 71; i < c.size(); ++i) c[i] = c0[i];
+    CHECK(a == a0 && b == b0 && c == c0);
+    CHECK(s.differences().empty());
+  }
+  // One changed byte in a piece that was not stored, one in a stored piece: both reported with the kept byte.
+  a[5 + 4096 * 1 + 10] = 0x5A;
+  auto d = s.differences();
+  CHECK(d.size() == 1 && d[0].span == 0 && d[0].offset == 4096 * 1 + 10 && d[0].size == 1 && d[0].expected == a0[5 + 4096 * 1 + 10] && d[0].actual == 0x5A);
+  s.restore();
+  const uint8_t kept = b0[17];
+  b[17] = (uint8_t)(kept + 1);
+  d = s.differences();
+  CHECK(d.size() == 1 && d[0].span == 1 && d[0].offset == 17 && d[0].expected == kept);
+  s.restore();
+  CHECK(a == a0 && b == b0);
+  return 0;
+}
+
 int main() {
   if (restart() != 0) return 1;
   static uint8_t mem[400];
@@ -305,6 +354,7 @@ int main() {
   e.capture(1);                                 // inactive engine ignores commands
   CHECK(!e.has(1));
   if (int r = differential()) return r;
+  if (int r = checkpoint()) return r;
   benchmark();
   std::printf("native savestate: ok\n");
   return 0;

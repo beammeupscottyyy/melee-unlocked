@@ -1840,7 +1840,9 @@ static void mu_f4_panel_text(const MuLobbyView* v, unsigned hint, int noted, int
     /* The tab, while it turns (mu_friends4_partner_cycle's locks, roughly: not on a friend). */
     if (!p->gray[0] && host && partner->kind != MU_LOBBY_KIND_HUMAN && !(v->flags & MU_LOBBY_F_STARTED) &&
         !(v->mode & MU_LOBBY_M_SEARCHING))
-        p->gray = "Tab changes partner";
+        /* Still finding one online: name what else the tab holds, a friend on a second controller first. */
+        p->gray = partner->kind == MU_LOBBY_KIND_OPEN && want == MU_LOBBY_WANT_FIND ? "Tab: Player 2, CPU, Pro AI"
+                                                                                  : "Tab changes partner";
 }
 
 /* One subtext, written only when its words or colour change. */
@@ -2300,16 +2302,29 @@ static void mu_f4_sync_mode(CSSData* css, int mine)
 /* Once a frame (mu_css_state_frame, after the doubles frame), and at the end of OnEnter. */
 #include <mu_test_env.h>
 /* Tests only (MELEE_TEST_F4_PARTNER=N): the host's partner tab is pressed N times in the Doubles home, as A on
- * it does (2 = Pro AI Fox, 3 = Pro AI Falco...), one press a second once the room is known. */
+ * it does (2 = Pro AI Fox, 3 = Pro AI Falco...), one press a second once the room is known.
+ * MELEE_TEST_F4_PARTNER=p2: the tab goes straight to Player 2 and the second controller takes the seat, as the
+ * tab's Player 2 does (the couch partner), without stepping through Invite and the Pro AIs. */
 static void mu_f4_test_partner(int mine)
 {
-    static int left = -1, wait = 120;
+    static int left = -1, wait = 120, p2 = 0;
     const char* v;
     if (left == 0 || mine != 0 || !mu_f4_doubles() || !mu_f4_host()) return;
     if (left < 0) {
         v = mu_test_getenv("MELEE_TEST_F4_PARTNER");
-        left = (v != NULL && v[0] >= '1' && v[0] <= '9') ? v[0] - '0' : 0;
-        if (left) OSReport("doubles: test, the partner tab is pressed %d times\n", left);
+        p2 = v != NULL && v[0] == 'p' && v[1] == '2';
+        left = p2 ? 1 : (v != NULL && v[0] >= '1' && v[0] <= '9') ? v[0] - '0' : 0;
+        if (p2) OSReport("doubles: test, a second controller takes Player 2's door\n");
+        else if (left) OSReport("doubles: test, the partner tab is pressed %d times\n", left);
+        return;
+    }
+    if (p2) {
+        if (--wait > 0) return;
+        wait = 60;
+        if (mu_f4.view.seats[1].kind == MU_LOBBY_KIND_LOCAL) { left = 0; return; }
+        if (mu_f4.view.seats[1].kind != MU_LOBBY_KIND_OPEN || mu_f4.partner_p2_wait > 0) return;
+        mu_f4_want(MU_LOBBY_WANT_P2, "test");
+        (void) mu_f4_p2_claim("test");
         return;
     }
     if (--wait > 0) return;
@@ -2432,7 +2447,9 @@ static void mu_friends4_css_frame(void)
         extern const char* mu_test_getenv(const char* name);
         const char* test_stage = mu_test_getenv("MELEE_TEST_LOBBY_STAGE");
         if (test_stage != NULL && *test_stage && mu_f4.view_ok && mu_f4_host() && !mu_f4.leaving &&
-            mu_f4.view.block_hint == MU_LOBBY_HINT_PRESS_START) {
+            (mu_f4.view.block_hint == MU_LOBBY_HINT_PRESS_START ||
+             (mu_f4_doubles() && (mu_f4.view.block_hint == MU_LOBBY_HINT_START_SEARCH ||
+                                  mu_f4.view.block_hint == MU_LOBBY_HINT_START_PARTNER)))) {
             if (++ready_frames == 60) (void) mu_friends4_css_start(HSD_PAD_START, mnCharSel_804D6CF2 == 0);
         } else {
             ready_frames = 0;

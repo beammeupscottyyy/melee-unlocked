@@ -748,7 +748,7 @@ using u16 = uint16_t;
 struct PADStatus { u16 button = 0; int stickX = 0; int err = 0; };
 constexpr int PAD_ERR_NO_CONTROLLER = -1, PAD_BUTTON_START = 0x1000, PAD_BUTTON_B = 0x200, PAD_BUTTON_A = 0x100;
 constexpr int MU_LOBBY_WANT_FIND = 0, MU_LOBBY_WANT_P2 = 2, MU_LOBBY_WANT_PROAI = 4;
-struct { int view_ok = 1, partner_source = -1, partner_b_held = 0, partner_want = 0, curtain = 0, cancel_held = 0, cancel_mask = 0; MuLobbyView view{}; PADStatus extra[2]{}; } lobby;
+struct { int view_ok = 1, partner_source = -1, partner_b_held = 0, partner_want = 0, curtain = 0, cancel_held = 0, cancel_mask = 0; unsigned short join_held[4]{}; MuLobbyView view{}; PADStatus extra[2]{}; } lobby;
 int screen = 1, requests = 0, op = -1, arg = -1;
 int mu_lobby_css() { return screen; }
 int gm_801677F0() { return 2; }
@@ -765,8 +765,11 @@ int main() {
     auto& v = lobby.view;
     v.flags = MU_LOBBY_F_ARMED | MU_LOBBY_F_KNOWN | MU_LOBBY_F_HOST; v.seat_count = MU_LOBBY_SEATS_V1;
     v.my_seat = 0; v.mode = MU_LOBBY_M_DOUBLES; v.seats[0].kind = MU_LOBBY_KIND_HUMAN;
-    // Build 96: the tab claims Player 2's seat (mu_f4_p2_claim); controller 2's START never does, on any tab.
-    sample(pads, PAD_BUTTON_START); assert(requests == 0 && lobby.partner_source == -1);
+    // 11-28: on Find online another controller's first START takes Player 2's door (LOCAL_SEAT {1}), as a
+    // second controller joins Melee's own select; on any other tab (the tab claims, mu_f4_p2_claim) it never does.
+    sample(pads, PAD_BUTTON_START);
+    assert(requests == 1 && op == MU_LOBBY_OP_LOCAL_SEAT && arg == 1 && lobby.partner_source == 3);
+    sample(pads, 0); requests = 0; lobby.partner_source = -1; lobby.partner_b_held = 0;
     lobby.partner_want = MU_LOBBY_WANT_P2; sample(pads, 0); sample(pads, PAD_BUTTON_START);
     assert(requests == 0 && lobby.partner_source == -1);
     assert(pads[0].stickX == 10 && pads[1].err == PAD_ERR_NO_CONTROLLER);

@@ -92,6 +92,9 @@ static void frame(State& state=::state, Options& options=::options) {
   ImGui::NewFrame();
   const bool launcher_window=state.fill_window;
   const bool signin_up=signin;   // 122.31: YouGame's Sign in by code box (signin_overlay::open())
+  // No SHFFL plugin in this fixture (host/mu_plugin.h): the menu runs as without the plugin.
+  struct MediaPluginStub { const char* menu_label; const char* menu_hint; int (*panel_open)(); void (*panel_toggle)(); void (*panel_open_at)(int); void (*panel_back)(); void (*settings_section)(); };
+  const MediaPluginStub* media_plugin = nullptr; (void)media_plugin;
 ''' + agent + '\n' + opening + toggle + escape + r'''
   agent_menu_state();
 ''' + draw + focus + r'''

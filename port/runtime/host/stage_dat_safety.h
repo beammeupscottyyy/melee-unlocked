@@ -352,7 +352,9 @@ inline bool visual_root(const std::string& name) {
     const size_t n = std::strlen(suffix);
     if (name.size() >= n && name.compare(name.size() - n, n, suffix) == 0) return true;
   }
-  return name == "map_texg";
+  // mu_skin_anim: the animations a drawn-over skin plays on its own copies (stage_graft.h
+  // overlay_visuals); no stage code reads it.
+  return name == "map_texg" || name == "mu_skin_anim";
 }
 inline bool matches(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& candidate, std::string* reason,
                     const std::set<uint32_t>& drawn_only = {}) {

@@ -1054,6 +1054,9 @@ class D3D12Backend : public Backend {
   uint32_t rtx_heap_generation_ = 0;  // bumped when srv_heap_ is replaced (texture indices go stale)
   bool rtx_logged_ = false, rtx_failure_logged_ = false;
   bool rtx_wanted() const;
+  bool rtx_setup_done_ = false;       // ensure_rtx ran (once a session)
+  bool rtx_setup_wanted() const;
+  void ensure_rtx();
   void rtx_begin_present(const Frame& frame);
   void rtx_record_draw(const Frame& frame, const DrawCall& dc, D3D12_GPU_VIRTUAL_ADDRESS vertices,
                        D3D12_GPU_VIRTUAL_ADDRESS indices, uint32_t index_count, D3D12_GPU_VIRTUAL_ADDRESS vs_constants,
@@ -1390,72 +1393,16 @@ void D3D12Backend::init() {
     dxr_tier_ = D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
     host::log("d3d12: command list does not expose the DXR interface; GX scene tracing is unavailable");
   }
+  // Ray tracing setup (path tracer, GPU scene, ray-traced passes, integrators, the RTX Pack's renderer)
+  // waits for its first use: ensure_rtx. A player who never turns ray tracing on does not pay its memory
+  // (about 70 MB of driver ray tracing modules and pipelines), its start time, or the driver's ray tracing
+  // code, where three crash reports ended. Until it runs, "ready" says what the card can do, so Settings
+  // offers the switch; a setup that then fails clears it as before.
   if (dxr_device_ && dxr_list_) {
-    std::string dxr_error;
-    if (dxr_path_tracer_.initialize(dxr_device_.Get(), exe_dir_, &dxr_error)) {
-      g_dxr_path_available.store(true, std::memory_order_relaxed);
-      host::log("dxr: GX diffuse path-tracing pass initialized");
-    } else {
-      g_dxr_path_available.store(false, std::memory_order_relaxed);
-      host::log("dxr: path tracing unavailable: %s", dxr_error.c_str());
-    }
-  }
-  // The driver faulted while it built a ray tracing pipeline (gx_dxr_guard.h): no more ray tracing setup this
-  // session, so nothing else calls into that driver code. The game draws as it does on a card without it.
-  if (dxr_device_ && dxr_list_ && dxr_driver_faulted()) {
-    host::log("dxr: the graphics driver faulted in its ray tracing setup; ray tracing is off for this session");
-    set_rtx_status(1, "This graphics driver failed while it set up ray tracing. Melee Unlocked is drawing.");
-    g_dxr_path_available.store(false, std::memory_order_relaxed);
-  } else if (dxr_device_ && dxr_list_) {
-    std::string rtx_error;
-    if (rtx_scene_.initialize(dxr_device_.Get(), exe_dir_, &rtx_error)) host::log("rtx: GPU scene pass initialized");
-    else host::log("rtx: GPU scene unavailable: %s", rtx_error.c_str());
-    if (rtx_tracer_.initialize(dxr_device_.Get(), exe_dir_, &rtx_error)) host::log("rtx: ray-traced passes initialized");
-    else host::log("rtx: ray-traced passes unavailable: %s", rtx_error.c_str());
-    {
-      rtx_integrator_ = make_melee_integrator();
-      if (rtx_integrator_->initialize(dxr_device_.Get(), exe_dir_, &rtx_error))
-        host::log("rtx: %s integrator initialized", rtx_integrator_->name());
-      else { host::log("rtx: %s integrator unavailable: %s", rtx_integrator_->name(), rtx_error.c_str()); rtx_integrator_.reset(); }
-#ifdef MELEE_RTX_LOCAL_NVIDIA
-      rtx_nvidia_ = make_nvidia_integrator();
-      const std::wstring nvidia_dir = exe_dir_;
-#else
-      // The RTX Pack's NVIDIA renderer (RTX folder beside the game), when the player installed it for
-      // this version of the game. One for another version is never loaded (nothing of it is locked, so
-      // the download can replace it).
-      const std::wstring nvidia_dir = exe_dir_ + L"\\RTX";
-      rtx_error.clear();
-      if (!rtx_pack_current(exe_dir_)) {
-        std::error_code pack_ec;
-        const bool any_pack = std::filesystem::exists(std::filesystem::path(exe_dir_) / L"rtxpack.installed", pack_ec) ||
-                              std::filesystem::exists(std::filesystem::path(nvidia_dir) / L"melee_rtx_nvidia.dll", pack_ec);
-        host::log(any_pack ? "rtx: the RTX Pack beside the game is for another version; not loaded"
-                           : "rtx: the RTX Pack is not installed (NVIDIA RTX and RTX Remix come in it)");
-        set_rtx_status(1, any_pack ? "The RTX Pack is for another version of the game: download it again below. Melee Unlocked is drawing."
-                                   : "NVIDIA RTX comes in the RTX Pack. Melee Unlocked is drawing.");
-        set_rtx_status(2, any_pack ? "The RTX Pack is for another version of the game: download it again below."
-                                   : "RTX Remix comes in the RTX Pack.");
-      } else {
-        rtx_nvidia_ = load_rtx_plugin(nvidia_dir, &rtx_error);
-        if (!rtx_nvidia_ && !rtx_error.empty()) {
-          host::log("rtx: RTX Pack renderer not loaded: %s", rtx_error.c_str());
-          set_rtx_status(1, "NVIDIA RTX did not load (" + rtx_error + "). Melee Unlocked is drawing.");
-        }
-      }
-#endif
-      if (rtx_nvidia_) {
-        if (rtx_nvidia_->initialize(dxr_device_.Get(), nvidia_dir, &rtx_error))
-          host::log("rtx: %s integrator initialized", rtx_nvidia_->name());
-        else {
-          host::log("rtx: %s integrator unavailable: %s", rtx_nvidia_->name(), rtx_error.c_str());
-          set_rtx_status(1, "NVIDIA RTX did not start on this graphics card (" + rtx_error + "). Melee Unlocked is drawing.");
-          rtx_nvidia_.reset();
-        }
-      }
-      g_rtx_ready.store(rtx_integrator_ && rtx_scene_.ready(), std::memory_order_relaxed);
-      g_rtx_nvidia.store(rtx_nvidia_ != nullptr, std::memory_order_relaxed);
-    }
+    g_dxr_path_available.store(true, std::memory_order_relaxed);
+    g_rtx_ready.store(true, std::memory_order_relaxed);
+    if (rtx_setup_wanted()) ensure_rtx();
+    else host::log("rtx: ray tracing setup waits until ray tracing is turned on");
   } else {
     g_dxr_path_available.store(false, std::memory_order_relaxed);
   }
@@ -3971,6 +3918,96 @@ void D3D12Backend::remix_finish(const Frame& frame) {
 #endif
 
 // ---------------- path tracing: the GPU scene (rtx_scene.h) ----------------
+// Whether anything this session needs the ray tracing setup: the Path tracing setting, RTX Remix chosen at
+// start, or one of the test switches that drive the path tracer without the setting.
+bool D3D12Backend::rtx_setup_wanted() const {
+  static const bool env = [] {
+    for (const char* name : {"MELEE_RTX", "MELEE_RTX_DEBUG", "MELEE_DXR_SCENE_DIAG", "MELEE_DXR_LEGACY", "MELEE_RTX_INTEGRATOR", "MELEE_TEST_DXR_FAULT"}) {
+      const char* v = std::getenv(name);
+      if (v && *v && std::string(v) != "0") return true;
+    }
+    return false;
+  }();
+  return env || opts_.path_tracing || remix_boot_;
+}
+
+// The ray tracing setup, once a session, at the first use (init when it is already on, else the first
+// frame after the player turns it on).
+void D3D12Backend::ensure_rtx() {
+  if (rtx_setup_done_ || !dxr_device_ || !dxr_list_) return;
+  rtx_setup_done_ = true;
+  const double setup_start = host::now_seconds();
+  if (dxr_device_ && dxr_list_) {
+    std::string dxr_error;
+    if (dxr_path_tracer_.initialize(dxr_device_.Get(), exe_dir_, &dxr_error)) {
+      g_dxr_path_available.store(true, std::memory_order_relaxed);
+      host::log("dxr: GX diffuse path-tracing pass initialized");
+    } else {
+      g_dxr_path_available.store(false, std::memory_order_relaxed);
+      host::log("dxr: path tracing unavailable: %s", dxr_error.c_str());
+    }
+  }
+  // The driver faulted while it built a ray tracing pipeline (gx_dxr_guard.h): no more ray tracing setup this
+  // session, so nothing else calls into that driver code. The game draws as it does on a card without it.
+  if (dxr_device_ && dxr_list_ && dxr_driver_faulted()) {
+    host::log("dxr: the graphics driver faulted in its ray tracing setup; ray tracing is off for this session");
+    set_rtx_status(1, "This graphics driver failed while it set up ray tracing. Melee Unlocked is drawing.");
+    g_dxr_path_available.store(false, std::memory_order_relaxed);
+    g_rtx_ready.store(false, std::memory_order_relaxed);
+  } else if (dxr_device_ && dxr_list_) {
+    std::string rtx_error;
+    if (rtx_scene_.initialize(dxr_device_.Get(), exe_dir_, &rtx_error)) host::log("rtx: GPU scene pass initialized");
+    else host::log("rtx: GPU scene unavailable: %s", rtx_error.c_str());
+    if (rtx_tracer_.initialize(dxr_device_.Get(), exe_dir_, &rtx_error)) host::log("rtx: ray-traced passes initialized");
+    else host::log("rtx: ray-traced passes unavailable: %s", rtx_error.c_str());
+    {
+      rtx_integrator_ = make_melee_integrator();
+      if (rtx_integrator_->initialize(dxr_device_.Get(), exe_dir_, &rtx_error))
+        host::log("rtx: %s integrator initialized", rtx_integrator_->name());
+      else { host::log("rtx: %s integrator unavailable: %s", rtx_integrator_->name(), rtx_error.c_str()); rtx_integrator_.reset(); }
+#ifdef MELEE_RTX_LOCAL_NVIDIA
+      rtx_nvidia_ = make_nvidia_integrator();
+      const std::wstring nvidia_dir = exe_dir_;
+#else
+      // The RTX Pack's NVIDIA renderer (RTX folder beside the game), when the player installed it for
+      // this version of the game. One for another version is never loaded (nothing of it is locked, so
+      // the download can replace it).
+      const std::wstring nvidia_dir = exe_dir_ + L"\\RTX";
+      rtx_error.clear();
+      if (!rtx_pack_current(exe_dir_)) {
+        std::error_code pack_ec;
+        const bool any_pack = std::filesystem::exists(std::filesystem::path(exe_dir_) / L"rtxpack.installed", pack_ec) ||
+                              std::filesystem::exists(std::filesystem::path(nvidia_dir) / L"melee_rtx_nvidia.dll", pack_ec);
+        host::log(any_pack ? "rtx: the RTX Pack beside the game is for another version; not loaded"
+                           : "rtx: the RTX Pack is not installed (NVIDIA RTX and RTX Remix come in it)");
+        set_rtx_status(1, any_pack ? "The RTX Pack is for another version of the game: download it again below. Melee Unlocked is drawing."
+                                   : "NVIDIA RTX comes in the RTX Pack. Melee Unlocked is drawing.");
+        set_rtx_status(2, any_pack ? "The RTX Pack is for another version of the game: download it again below."
+                                   : "RTX Remix comes in the RTX Pack.");
+      } else {
+        rtx_nvidia_ = load_rtx_plugin(nvidia_dir, &rtx_error);
+        if (!rtx_nvidia_ && !rtx_error.empty()) {
+          host::log("rtx: RTX Pack renderer not loaded: %s", rtx_error.c_str());
+          set_rtx_status(1, "NVIDIA RTX did not load (" + rtx_error + "). Melee Unlocked is drawing.");
+        }
+      }
+#endif
+      if (rtx_nvidia_) {
+        if (rtx_nvidia_->initialize(dxr_device_.Get(), nvidia_dir, &rtx_error))
+          host::log("rtx: %s integrator initialized", rtx_nvidia_->name());
+        else {
+          host::log("rtx: %s integrator unavailable: %s", rtx_nvidia_->name(), rtx_error.c_str());
+          set_rtx_status(1, "NVIDIA RTX did not start on this graphics card (" + rtx_error + "). Melee Unlocked is drawing.");
+          rtx_nvidia_.reset();
+        }
+      }
+      g_rtx_ready.store(rtx_integrator_ && rtx_scene_.ready(), std::memory_order_relaxed);
+      g_rtx_nvidia.store(rtx_nvidia_ != nullptr, std::memory_order_relaxed);
+    }
+  }
+  host::log("rtx: ray tracing setup took %.0f ms", (host::now_seconds() - setup_start) * 1000.0);
+}
+
 bool D3D12Backend::rtx_wanted() const {
   // Video > Ray tracing > Path tracing; MELEE_RTX=1 forces it for test runs.
   static const bool env = [] { const char* v = std::getenv("MELEE_RTX"); return v && v[0] == '1'; }();
@@ -5606,6 +5643,14 @@ void D3D12Backend::submit_frame(const Frame& frame, const DrawMatrices* override
   bool flash_presented = false;
   FlashLog flash_log{flash_fill, flash_since, flash_presented};
   set_presented_test_fill(flash_mode == 1 ? flash_fill : frame.test_fill);
+  // MELEE_TEST_PATH_TRACING_AT=<presented frame> (hidden test runs): the Path tracing setting turns on at that
+  // frame, as when the player switches it on in Settings in the middle of a session.
+  static const uint32_t path_tracing_at = [] {
+    const char* v = std::getenv("MELEE_NO_GC_ADAPTER") ? host::test_env::getenv("MELEE_TEST_PATH_TRACING_AT") : nullptr;
+    return v ? (uint32_t)std::strtoul(v, nullptr, 10) : 0u;
+  }();
+  if (path_tracing_at && frames_presented_ == path_tracing_at) opts_.path_tracing = true;
+  if (!rtx_setup_done_ && rtx_setup_wanted()) ensure_rtx();   // Path tracing was just turned on
   remix_floor_tex_.clear();
   remix_shadow_copies_.clear();
   remix_domes_.clear();

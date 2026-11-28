@@ -52,12 +52,21 @@ enum class Act : uint8_t {
   RemoveBot = 11,                // this player's Pro AI leaves the room
   DirectProAi = 12,              // from a Direct game: a room with the opponent and this player's Pro AI
                                  // (arg its character, text[0] the pro); it proposes a free-for-all
+  Kick = 13,                     // the Lobby's host: remove member `arg`
+  SetKind = 14,                  // the Lobby's host: the next games are Ring `arg` (no vote)
   OpenRoom = 20, AddCode = 21,   // the host's own (AddCode carries a connect code)
   LeaveRoom = 22,                // this player leaves the room (a host's room closes with it)
   JoinYouGame = 23,              // under YouGame: join the arena whose room code is text (an invite)
   FromFriends = 24,              // under YouGame, on the Friends lobby's select: to the online select, then a room
+  // The Lobby (YouGame with no app, by connect code; owner 11-27):
+  GoCode = 25,                   // go to the lobby of the player whose YouGame code is text (wherever they are)
+  InviteCode = 26,               // invite the player whose code is text to this lobby (they see it in their game)
+  JoinInvite = 27,               // go to the lobby of the invite waiting (View::invite_from)
 };
 void act(Act a, uint8_t arg = 0, const std::string& text = {});
+// A Direct search the player typed a code for under YouGame with no app: the Lobby also goes to that friend's lobby
+// (slippi_online start_find_match). Any thread.
+void note_direct_code(const std::string& code);
 
 struct View {
   bool active = false;      // in a room
@@ -71,6 +80,12 @@ struct View {
   std::string notice;                       // a short-lived line beside the room tab (a full room), else empty
   uint16_t warming = 0;                     // who is warming up in Training (the warm-up room), a bit per member id
   std::string direct_opponent;              // out of a room: the Direct opponent this player is connected to (Add Pro AI)
+  // The Lobby (YouGame with no app): this room is one; this player's own code (theirs to give out: any member's
+  // code brings a friend here); a friend's invite waiting (their name, else empty); a short line over the match too.
+  bool lobby = false;
+  std::string my_code;
+  std::string invite_from;
+  std::string toast;
 };
 View view();
 // Tests only (MELEE_TEST_ARENA_FIXTURE=<state>[:long]): view() answers a made-up room so the panel can

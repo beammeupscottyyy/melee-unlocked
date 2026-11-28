@@ -8,6 +8,7 @@
 // (M10), Slippi's game side not present (M12).
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "controls.h"   // tap jump off and tilt stick (MuHostApi.control_flags)
+#include "../runtime/host/mu_plugin.h"
 #include "test_env.h"
 #include "layer_fingerprint.h"
 #ifdef YOUGAME_AGENT_TEST_HOOK
@@ -3260,9 +3261,11 @@ int32_t h_slippi_command(uint8_t command, const uint8_t* payload, uint32_t paylo
           if (!tried && maker::loaded()) {
             tried = true;
             constexpr uintptr_t base = MEM1_BASE + (64u << 20);
-            if (VirtualAlloc((void*)base, 32u << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == (void*)base) {
+            // Already mapped when skins drawn online took their area after it first (h_costume_visual).
+            if (host::ram_size >= (96u << 20) ||
+                VirtualAlloc((void*)base, 32u << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == (void*)base) {
               cache_size = 32u << 20;
-              host::ram_size = (64u << 20) + cache_size;
+              host::ram_size = std::max<uint32_t>(host::ram_size, (64u << 20) + cache_size);
               host::log("mods: Melee Maker cache, %u MB at %08llX", cache_size >> 20, (unsigned long long)base);
             } else {
               host::log("mods: Melee Maker cache could not be mapped; its moves load into the match heap");
@@ -3688,6 +3691,7 @@ void h_pad_read(MuPadStatus out[4]) {
 #ifndef MELEE_NO_SLIPPI
   if (!g_resim && !g_replaying) slippi::arena::tick();   // an arena room, once a frame (nothing without one)
 #endif
+  if (!g_resim && !g_replaying) mu_plugin::tick();   // a plugin's frame (nothing without one)
   host::PadState pads[4];
 #ifdef YOUGAME_AGENT_TEST_HOOK
   using namespace yougame::agent_test;
@@ -4589,6 +4593,10 @@ int css_origin_tick() {
       run.restore_clock = host::capture_native_boot_clock();
       host::log("css-origin snapshot_bytes=%zu capture_ms=%.3f excluded_bytes=%zu aram_bytes=%zu allocation_bytes=%zu",
           run.boot.bytes(), run.boot.capture_ms(), run.excluded.bytes(), run.aram.bytes(),run.allocations.bytes());
+      host::log("css-origin: checkpoint holds %zu of %zu bytes (the rest was zero); capture %.1f ms",
+          run.boot.stored_bytes() + run.excluded.stored_bytes() + run.aram.stored_bytes() + run.allocations.stored_bytes(),
+          run.boot.bytes() + run.excluded.bytes() + run.aram.bytes() + run.allocations.bytes(),
+          run.boot.capture_ms() + run.excluded.capture_ms() + run.aram.capture_ms() + run.allocations.capture_ms());
     } catch (...) {
       // Optional checkpoint failure is nonfatal; disarming prevents retries and logs once.
       host::log("css-origin: capture failed; reset disabled");
@@ -5171,6 +5179,55 @@ slippi::NativeReplayStream g_replay_stream;
 // starts. Playback plays what the replay recorded ("muControls"); otherwise this PC's choice offline or
 // the online agreement. Whatever the match plays goes into its recording.
 uint32_t g_replay_controls = 0;
+// Skins online (MuHostApi.costume_visual, shim/mu_skin_visual.c): the skin files the game draws over
+// the disc's costumes while online play runs those. They live in a 32 MB area of their own after the
+// 64 MB GX can address and Melee Maker's 32 MB cache: outside every game heap (the fighters' heap has
+// no room for a second costume per fighter) and outside every snapshot (written only while the game
+// loads its costumes, before a match). host::ram_size grows to cover it so the GX decoder draws from it.
+namespace skin_visual {
+constexpr uintptr_t kMakerBase = MEM1_BASE + (64u << 20), kArenaBase = MEM1_BASE + (96u << 20);
+constexpr uint32_t kArenaSize = 32u << 20;
+uint32_t g_used = 0;
+bool g_mapped = false, g_tried = false, g_maker_mapped_here = false;
+bool map() {
+  if (g_mapped) { host::ram_size = std::max<uint32_t>(host::ram_size, 128u << 20); return true; }
+  if (g_tried) return false;
+  g_tried = true;
+  // The 32 MB before it (Melee Maker's cache) is mapped too when Maker has not: under the grown
+  // ram_size the GX decoder would otherwise accept a stray address there and fault on it.
+  if (host::ram_size < (96u << 20)) {
+    if (VirtualAlloc((void*)kMakerBase, 32u << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != (void*)kMakerBase) {
+      host::log("skins: the area for skins drawn online could not be mapped; online the standard costumes show");
+      return false;
+    }
+    g_maker_mapped_here = true;
+  }
+  if (VirtualAlloc((void*)kArenaBase, kArenaSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != (void*)kArenaBase) {
+    host::log("skins: the area for skins drawn online could not be mapped; online the standard costumes show");
+    return false;
+  }
+  host::ram_size = 128u << 20;
+  g_mapped = true;
+  return true;
+}
+}  // namespace skin_visual
+uint32_t h_costume_visual(const char* dat_name, uint32_t* size) {
+  if (size) *size = 0;
+  if (!dat_name || !size) return 0;
+  const auto bytes = host::cosmetics::costume_visual(std::string(dat_name, strnlen(dat_name, 64)));
+  if (!bytes || bytes->size() < 0x20 || bytes->size() > skin_visual::kArenaSize) return 0;
+  const uint32_t at = (skin_visual::g_used + 31u) & ~31u;
+  if (!skin_visual::map() || (uint64_t)at + bytes->size() > skin_visual::kArenaSize) {
+    host::log("skins: no room to draw the skin of %s online; it shows the standard costume", dat_name);
+    return 0;
+  }
+  std::memcpy((void*)(skin_visual::kArenaBase + at), bytes->data(), bytes->size());
+  skin_visual::g_used = at + (uint32_t)bytes->size();
+  *size = (uint32_t)bytes->size();
+  host::log("skins: %s drawn from its skin online (%zu bytes)", dat_name, bytes->size());
+  return (uint32_t)(skin_visual::kArenaBase + at);
+}
+void h_costume_visual_reset() { skin_visual::g_used = 0; }
 uint32_t h_control_flags() {
   uint32_t word = 0;
   if (g_replaying) word = g_replay_controls;
@@ -5417,7 +5474,10 @@ void write_replay_recording(bool in_background) {
   if (g_replay_written || !g_replay_stream.active() || g_replay_spectator_only) return;
   // The replay viewer saves only a game the player took part in (a takeover); a replay only watched is
   // already on disk, and saving it again left a copy per watch (replay_control::took_over).
-  if (g_replaying && !replay_control::took_over()) {
+  // MELEE_TEST_REPLAY_SAVE (hidden test runs only): the watched replay is recorded again, so
+  // tools/replay_compare.py can check every frame of the playback against the original recording.
+  static const bool test_save = host::test_env::getenv("MELEE_TEST_REPLAY_SAVE") && std::getenv("MELEE_NO_GC_ADAPTER");
+  if (g_replaying && !replay_control::took_over() && !test_save) {
     g_replay_written = true;
     host::log("replay: watched only, no copy saved");
     return;
@@ -5858,6 +5918,7 @@ MuHostApi make_host() {
   h.control_flags = h_control_flags;   // version 34: tap jump off and tilt stick
   h.triples_flags = h_triples_flags;   // version 35: five and six players
   h.pad_read_extra = h_pad_read_extra;
+  h.costume_visual = h_costume_visual; h.costume_visual_reset = h_costume_visual_reset;   // version 36: skins drawn online
   controls::set_engine_supported(true);   // the Source Port runs them (the Static Recomp never sets this)
   h.grid_color = h_grid_color;
   h.screen_shake_scale = h_screen_shake_scale;

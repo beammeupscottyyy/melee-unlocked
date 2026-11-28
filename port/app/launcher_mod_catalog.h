@@ -16,6 +16,8 @@ struct CatalogMod {
   // Whole-file SHA-256 of the finished disc (checked after patching; also names a detected disc
   // whose header cannot tell it apart from another build) and a one-line engine note for the card.
   std::string output_sha256, note;
+  // kind "plugin": the folder under Mods/Plugins the release zip holds (Mods/Plugins/<folder>/..., nothing else).
+  std::string folder;
 };
 struct Installed {
   std::string id, key, kind, name, version, message, path, needs_engine, status, hash;
@@ -50,4 +52,18 @@ bool apply_delta(const std::filesystem::path& tool, const std::string& tool_hash
                  const std::filesystem::path& patch, const std::string& patch_hash,
                  const std::filesystem::path& source, const std::filesystem::path& output,
                  std::string* error, const std::atomic<bool>* cancel = nullptr);
+// ---- kind "plugin" (a game plugin, runtime/host/mu_plugin.h): Mods/Plugins/<folder>; Off is <folder>.off ----
+bool valid_plugin_folder(const std::string& folder);
+enum class PluginState { None, On, Off };
+PluginState plugin_state(const std::filesystem::path& game_dir, const std::string& folder);
+std::string plugin_version(const std::filesystem::path& game_dir, const std::string& folder);   // "" unknown
+// Installs a downloaded release zip: its SHA-256 must be `sha256`; `unpack` (the launcher's zip reader, which refuses
+// entries outside the folder it is given) unpacks it away from the game; every file in it must be under
+// Mods/Plugins/<folder>/ and one of them a DLL. Then that folder replaces the installed one (On, or Off when it was
+// Off), with `version` recorded in it. Nothing changes when any step fails.
+using Unpack = bool (*)(const std::string& zip_utf8, const std::string& dest_utf8);
+bool install_plugin(const std::filesystem::path& game_dir, const std::filesystem::path& zip, const std::string& sha256,
+                    const std::string& folder, const std::string& version, Unpack unpack, std::string* error);
+bool enable_plugin(const std::filesystem::path& game_dir, const std::string& folder, bool on, std::string* error);
+bool remove_plugin(const std::filesystem::path& game_dir, const std::string& folder, std::string* error);
 }  // namespace launcher::mod_catalog

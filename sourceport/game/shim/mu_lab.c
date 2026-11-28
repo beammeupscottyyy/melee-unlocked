@@ -345,6 +345,10 @@ void mu_lab_frame_begin(void)
     u32 pressed;
     void mu_redo_frame_begin(void);
     mu_redo_frame_begin();   /* tick re-run (shim/mu_redo.c): back to the kept state first */
+    {
+        void mu_skin_test_frame(void);
+        mu_skin_test_frame();   /* tests only: MELEE_TEST_SKIN_METAL (shim/mu_skin_visual.c) */
+    }
     if (!lab_on()) {
         lab_bubbles_release();
         return;

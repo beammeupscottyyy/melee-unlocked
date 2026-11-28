@@ -30484,7 +30484,7 @@ diff --git a/extern/dolphin/src/dolphin/gx/GXTexture.c b/libs/dolphin/src/dolphi
 similarity index 64%
 rename from extern/dolphin/src/dolphin/gx/GXTexture.c
 rename to libs/dolphin/src/dolphin/gx/GXTexture.c
-index 81bb5bd5a..fd0149c55 100644
+index 81bb5bd5a..0583cfcd0 100644
 --- a/extern/dolphin/src/dolphin/gx/GXTexture.c
 +++ b/libs/dolphin/src/dolphin/gx/GXTexture.c
 @@ -1,22 +1,40 @@
@@ -31094,7 +31094,7 @@ index 81bb5bd5a..fd0149c55 100644
  
          SET_REG_FIELD(0x417, tlr->tlutObj.tlut, 8, 24, GXTexTlutIds[id]);
          GX_WRITE_RAS_REG(tlr->tlutObj.tlut);
-@@ -563,78 +657,94 @@ void GXLoadTexObjPreLoaded(GXTexObj *obj, GXTexRegion *region, GXTexMapID id)
+@@ -563,78 +657,99 @@ void GXLoadTexObjPreLoaded(GXTexObj *obj, GXTexRegion *region, GXTexMapID id)
      gx->bpSent = 0;
  }
  
@@ -31145,6 +31145,11 @@ index 81bb5bd5a..fd0149c55 100644
 -    SET_REG_FIELD(0x45C, t->loadTlut0, 21, 0, ((u32)lut & 0x3FFFFFFF) >> 5);
 +    SET_REG_FIELD(0x45C, t->loadTlut0, 21, 0, ((u32) lut & 0x3FFFFFFF) >> 5);
      SET_REG_FIELD(0x45D, t->loadTlut0, 8, 24, 0x64);
++#ifdef MU_NATIVE
++    /* The source address's bits 21..23 in the register's reserved bits (the object was cleared above):
++     * the GX decoder reaches a palette above 64 MB, where the skins drawn online live. */
++    t->loadTlut0 |= ((((u32) lut & 0x3FFFFFFF) >> 5) & 0xE00000);
++#endif
      t->numEntries = n_entries;
  }
  
@@ -31215,7 +31220,7 @@ index 81bb5bd5a..fd0149c55 100644
      __GXFlushTextureState();
      GX_WRITE_RAS_REG(t->loadTlut0);
      GX_WRITE_RAS_REG(r->loadTlut1);
-@@ -644,15 +754,21 @@ void GXLoadTlut(GXTlutObj *tlut_obj, u32 tlut_name)
+@@ -644,15 +759,21 @@ void GXLoadTlut(GXTlutObj *tlut_obj, u32 tlut_name)
      r->tlutObj = *t;
  }
  
@@ -31241,7 +31246,7 @@ index 81bb5bd5a..fd0149c55 100644
      switch (size_even) {
      case GX_TEXCACHE_32K:
          WidthExp2 = 3;
-@@ -664,7 +780,8 @@ void GXInitTexCacheRegion(GXTexRegion *region, u8 is_32b_mipmap, u32 tmem_even,
+@@ -664,7 +785,8 @@ void GXInitTexCacheRegion(GXTexRegion *region, u8 is_32b_mipmap, u32 tmem_even,
          WidthExp2 = 5;
          break;
      default:
@@ -31251,7 +31256,7 @@ index 81bb5bd5a..fd0149c55 100644
          break;
      }
      t->image1 = 0;
-@@ -686,7 +803,8 @@ void GXInitTexCacheRegion(GXTexRegion *region, u8 is_32b_mipmap, u32 tmem_even,
+@@ -686,7 +808,8 @@ void GXInitTexCacheRegion(GXTexRegion *region, u8 is_32b_mipmap, u32 tmem_even,
          WidthExp2 = 0;
          break;
      default:
@@ -31261,7 +31266,7 @@ index 81bb5bd5a..fd0149c55 100644
          break;
      }
      t->image2 = 0;
-@@ -697,16 +815,25 @@ void GXInitTexCacheRegion(GXTexRegion *region, u8 is_32b_mipmap, u32 tmem_even,
+@@ -697,16 +820,25 @@ void GXInitTexCacheRegion(GXTexRegion *region, u8 is_32b_mipmap, u32 tmem_even,
      t->isCached = 1;
  }
  
@@ -31293,7 +31298,7 @@ index 81bb5bd5a..fd0149c55 100644
  
      t->image1 = 0;
      SET_REG_FIELD(0x528, t->image1, 15, 0, tmem_even >> 5);
-@@ -724,9 +851,11 @@ void GXInitTexPreLoadRegion(GXTexRegion *region, u32 tmem_even, u32 size_even, u
+@@ -724,9 +856,11 @@ void GXInitTexPreLoadRegion(GXTexRegion *region, u32 tmem_even, u32 size_even, u
      t->sizeOdd = (u16) (size_odd >> 5U);
  }
  
@@ -31307,7 +31312,7 @@ index 81bb5bd5a..fd0149c55 100644
  
      ASSERTMSGLINE(0x54D, region, "TexRegion Object Pointer is null");
      *tmem_even = GET_REG_FIELD(t->image1, 15, 0) << 5;
-@@ -768,14 +897,18 @@ void GXGetTexRegionAll(const GXTexRegion *region, u8 *is_cached, u8 *is_32b_mipm
+@@ -768,14 +902,18 @@ void GXGetTexRegionAll(const GXTexRegion *region, u8 *is_cached, u8 *is_32b_mipm
      *is_cached = t->isCached;
  }
  
@@ -31330,7 +31335,7 @@ index 81bb5bd5a..fd0149c55 100644
      t->loadTlut1 = 0;
      tmem_addr -= 0x80000;
      SET_REG_FIELD(0x588, t->loadTlut1, 10, 0, tmem_addr >> 9);
-@@ -783,16 +916,17 @@ void GXInitTlutRegion(GXTlutRegion *region, u32 tmem_addr, GXTlutSize tlut_size)
+@@ -783,16 +921,17 @@ void GXInitTlutRegion(GXTlutRegion *region, u32 tmem_addr, GXTlutSize tlut_size)
      SET_REG_FIELD(0x58A, t->loadTlut1, 8, 24, 0x65);
  }
  
@@ -31351,7 +31356,7 @@ index 81bb5bd5a..fd0149c55 100644
  {
      s32 wle;
      s32 hle;
-@@ -801,7 +935,7 @@ void GXInvalidateTexRegion(GXTexRegion *region)
+@@ -801,7 +940,7 @@ void GXInvalidateTexRegion(GXTexRegion *region)
      s32 count;
      u32 reg0;
      u32 reg1;
@@ -31360,7 +31365,7 @@ index 81bb5bd5a..fd0149c55 100644
  
      ASSERTMSGLINE(0x5B5, region, "TexRegion Object Pointer is null");
      CHECK_GXBEGIN(0x5B7, "GXInvalidateTexRegion");
-@@ -847,7 +981,9 @@ void GXInvalidateTexRegion(GXTexRegion *region)
+@@ -847,7 +986,9 @@ void GXInvalidateTexRegion(GXTexRegion *region)
      }
      __GXFlushTextureState();
  
@@ -31371,7 +31376,7 @@ index 81bb5bd5a..fd0149c55 100644
  }
  
  void GXInvalidateTexAll(void)
-@@ -880,10 +1016,10 @@ GXTlutRegionCallback GXSetTlutRegionCallback(GXTlutRegionCallback f)
+@@ -880,10 +1021,10 @@ GXTlutRegionCallback GXSetTlutRegionCallback(GXTlutRegionCallback f)
      return oldcb;
  }
  
@@ -31384,7 +31389,7 @@ index 81bb5bd5a..fd0149c55 100644
      u32 wd;
      u32 ht;
      u32 maxLevelIndex;
-@@ -891,23 +1027,23 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
+@@ -891,23 +1032,23 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
      u32 loadImage1;
      u32 loadImage2;
      u32 loadImage3;
@@ -31418,7 +31423,7 @@ index 81bb5bd5a..fd0149c55 100644
  
      ASSERTMSGLINE(0x628, tex_obj, "Texture Object Pointer is null");
      ASSERTMSGLINE(0x628, region, "TexRegion Object Pointer is null");
-@@ -940,9 +1076,9 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
+@@ -940,9 +1081,9 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
          wd = GET_REG_FIELD(t->image0, 10, 0) + 1;
          ht = GET_REG_FIELD(t->image0, 10, 10) + 1;
          if (wd > ht) {
@@ -31430,7 +31435,7 @@ index 81bb5bd5a..fd0149c55 100644
          }
  #if DEBUG
          count = nTiles;
-@@ -959,7 +1095,12 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
+@@ -959,7 +1100,12 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
                  }
                  totalEven += count;
              }
@@ -31444,7 +31449,7 @@ index 81bb5bd5a..fd0149c55 100644
              count = rowTiles * colTiles;
          }
  #endif
-@@ -973,20 +1114,36 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
+@@ -973,20 +1119,36 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
      if (is32bit) {
          totalOdd = isMipMap ? totalOdd : 0;
          totalEven = totalEven + totalOdd;
@@ -31489,7 +31494,7 @@ index 81bb5bd5a..fd0149c55 100644
      }
  #endif
      __GXFlushTextureState();
-@@ -1012,7 +1169,13 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
+@@ -1012,7 +1174,13 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
              }
              tmem1 = (i & 1) ? tmemAR : tmemGB;
              tmem2 = (i & 1) ? tmemGB : tmemAR;
@@ -31504,7 +31509,7 @@ index 81bb5bd5a..fd0149c55 100644
              nTiles = rowTiles * colTiles;
              SET_REG_FIELD(0x6B1, loadImage0, 21, 0, base);
              SET_REG_FIELD(0x6B2, loadImage1, 15, 0, tmem1);
-@@ -1027,18 +1190,26 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
+@@ -1027,18 +1195,26 @@ void GXPreLoadEntireTexture(GXTexObj *tex_obj, GXTexRegion *region)
      __GXFlushTextureState();
  
      // needed to match debug
@@ -31536,7 +31541,7 @@ index 81bb5bd5a..fd0149c55 100644
          GX_WRITE_RAS_REG(gx->suTs0[coord]);
          GX_WRITE_RAS_REG(gx->suTs1[coord]);
          gx->bpSent = 1;
-@@ -1048,7 +1219,8 @@ void GXSetTexCoordScaleManually(GXTexCoordID coord, u8 enable, u16 ss, u16 ts)
+@@ -1048,7 +1224,8 @@ void GXSetTexCoordScaleManually(GXTexCoordID coord, u8 enable, u16 ss, u16 ts)
  void GXSetTexCoordCylWrap(GXTexCoordID coord, u8 s_enable, u8 t_enable)
  {
      CHECK_GXBEGIN(0x6F3, "GXSetTexCoordCylWrap");
@@ -31546,7 +31551,7 @@ index 81bb5bd5a..fd0149c55 100644
      SET_REG_FIELD(0x6F7, gx->suTs0[coord], 1, 17, s_enable);
      SET_REG_FIELD(0x6F8, gx->suTs1[coord], 1, 17, t_enable);
      if (gx->tcsManEnab & (1 << coord)) {
-@@ -1061,7 +1233,8 @@ void GXSetTexCoordCylWrap(GXTexCoordID coord, u8 s_enable, u8 t_enable)
+@@ -1061,7 +1238,8 @@ void GXSetTexCoordCylWrap(GXTexCoordID coord, u8 s_enable, u8 t_enable)
  void GXSetTexCoordBias(GXTexCoordID coord, u8 s_enable, u8 t_enable)
  {
      CHECK_GXBEGIN(0x712, "GXSetTexCoordBias");
@@ -31556,7 +31561,7 @@ index 81bb5bd5a..fd0149c55 100644
      SET_REG_FIELD(0x716, gx->suTs0[coord], 1, 16, s_enable);
      SET_REG_FIELD(0x717, gx->suTs1[coord], 1, 16, t_enable);
      if (gx->tcsManEnab & (1 << coord)) {
-@@ -1099,7 +1272,7 @@ void __GXSetSUTexRegs(void)
+@@ -1099,7 +1277,7 @@ void __GXSetSUTexRegs(void)
      u32 map;
      u32 tmap;
      u32 coord;
@@ -31565,7 +31570,7 @@ index 81bb5bd5a..fd0149c55 100644
  
      if (gx->tcsManEnab != 0xFF) {
          nStages = GET_REG_FIELD(gx->genMode, 4, 10) + 1;
-@@ -1144,10 +1317,10 @@ void __GXSetSUTexRegs(void)
+@@ -1144,10 +1322,10 @@ void __GXSetSUTexRegs(void)
      }
  }
  
@@ -50868,7 +50873,7 @@ index cb13bc8d7..c2e3b799b 100644
  struct FtPartsVis {
      /* fp+5AC */ u32 model_num;
 diff --git a/src/melee/ft/fighter.c b/src/melee/ft/fighter.c
-index 20d0df28a..2accb74f1 100644
+index 20d0df28a..87437537f 100644
 --- a/src/melee/ft/fighter.c
 +++ b/src/melee/ft/fighter.c
 @@ -1,5 +1,16 @@
@@ -50888,12 +50893,17 @@ index 20d0df28a..2accb74f1 100644
  #include <math.h>
  #include <placeholder.h>
  
-@@ -91,8 +102,11 @@
+@@ -91,8 +102,16 @@
  #include <sysdolphin/baselib/lobj.h>
  #include <sysdolphin/baselib/mtx.h>
  #include <sysdolphin/baselib/random.h>
 +#ifdef MU_NATIVE
 +#include <mu_tmce_osd.h>
++#ifdef MU_NATIVE
++/* shim/mu_skin_visual.c: a skin drawn online over the disc's costume. */
++void mu_skin_fighter_create(HSD_GObj* gobj);
++void mu_skin_fighter_destroy(Fighter* fp);
++#endif
 +#endif
  
 -extern MotionState* ftData_CharacterStateTables[Ft_Kind_Max];
@@ -50901,7 +50911,7 @@ index 20d0df28a..2accb74f1 100644
  
  /// ==== fighter.c variables ====
  /// =============================
-@@ -126,15 +140,15 @@ struct Fighter_804D6520_t* Fighter_804D6520 = NULL;
+@@ -126,15 +145,15 @@ struct Fighter_804D6520_t* Fighter_804D6520 = NULL;
  struct Fighter_804D6524_t* Fighter_804D6524 = NULL;
  struct Fighter_ShakeTable_t* Fighter_SmashChargeShakeTable = NULL;
  struct Fighter_ShakeTable_t* Fighter_GrabMashShake = NULL;
@@ -50923,7 +50933,7 @@ index 20d0df28a..2accb74f1 100644
  ftCommonData* p_ftCommonData;
  
  void Fighter_800679B0(void)
-@@ -143,6 +157,12 @@ void Fighter_800679B0(void)
+@@ -143,6 +162,12 @@ void Fighter_800679B0(void)
  
      /// @warning don't hardcode the allocation sizes
      HSD_ObjAllocInit(&fighter_alloc_data, sizeof(Fighter), /*align*/ 4);
@@ -50936,7 +50946,7 @@ index 20d0df28a..2accb74f1 100644
      HSD_ObjAllocInit(&fighter_dat_attrs_alloc_data, /*size*/ 0x424,
                       /*align*/ 4);
      ft_800852B0();
-@@ -178,36 +198,102 @@ void Fighter_FirstInitialize_80067A84(void)
+@@ -178,36 +203,102 @@ void Fighter_FirstInitialize_80067A84(void)
  
  void Fighter_LoadCommonData(void)
  {
@@ -51064,7 +51074,7 @@ index 20d0df28a..2accb74f1 100644
  }
  
  void Fighter_UpdateModelScale(Fighter_GObj* gobj)
-@@ -231,12 +317,15 @@ void Fighter_UpdateModelScale(Fighter_GObj* gobj)
+@@ -231,12 +322,15 @@ void Fighter_UpdateModelScale(Fighter_GObj* gobj)
  
  void Fighter_UnkInitReset_80067C98(Fighter* fp)
  {
@@ -51082,7 +51092,7 @@ index 20d0df28a..2accb74f1 100644
  
      player_coords.x = fp->facing_dir * ftCommon_800804EC(fp) + player_coords.x;
      x = player_coords.x;
-@@ -301,7 +390,7 @@ void Fighter_UnkInitReset_80067C98(Fighter* fp)
+@@ -301,7 +395,7 @@ void Fighter_UnkInitReset_80067C98(Fighter* fp)
      fp->hitlag_mul = 0;
      fp->x2064_ledgeCooldown = 0;
  
@@ -51091,7 +51101,7 @@ index 20d0df28a..2accb74f1 100644
  
      fp->dmg.x1838_percentTemp = 0;
  
-@@ -417,7 +506,11 @@ void Fighter_UnkInitReset_80067C98(Fighter* fp)
+@@ -417,7 +511,11 @@ void Fighter_UnkInitReset_80067C98(Fighter* fp)
      fp->x2098 = 0;
      fp->x2092 = 0;
      fp->x2094 = 0;
@@ -51103,7 +51113,7 @@ index 20d0df28a..2accb74f1 100644
  
      fp->x221A_b7 = 0;
      fp->x221B_b0 = 0;
-@@ -480,7 +573,7 @@ void Fighter_UnkInitReset_80067C98(Fighter* fp)
+@@ -480,7 +578,7 @@ void Fighter_UnkInitReset_80067C98(Fighter* fp)
      fp->x2038 = 0;
      fp->x1980 = 0;
  
@@ -51112,7 +51122,7 @@ index 20d0df28a..2accb74f1 100644
  
      fp->x2224_b4 = false;
      fp->capture_timer = 0;
-@@ -511,7 +604,7 @@ void Fighter_UnkInitReset_80067C98(Fighter* fp)
+@@ -511,7 +609,7 @@ void Fighter_UnkInitReset_80067C98(Fighter* fp)
      fp->x2229_b4 = true;
  }
  
@@ -51121,7 +51131,7 @@ index 20d0df28a..2accb74f1 100644
  {
      Fighter* fp = GET_FIGHTER(gobj);
  
-@@ -554,8 +647,8 @@ void Fighter_UnkProcessDeath_80068354(Fighter_GObj* gobj)
+@@ -554,8 +652,8 @@ void Fighter_UnkProcessDeath_80068354(Fighter_GObj* gobj)
          ftData_OnDeath[fp->kind](gobj);
      }
  
@@ -51132,7 +51142,7 @@ index 20d0df28a..2accb74f1 100644
  
      efAsync_QueueClear(&fp->x60C);
      ft_8007C17C(gobj);
-@@ -568,7 +661,7 @@ void Fighter_UnkUpdateCostumeJoint_800686E4(Fighter_GObj* gobj)
+@@ -568,7 +666,7 @@ void Fighter_UnkUpdateCostumeJoint_800686E4(Fighter_GObj* gobj)
      HSD_JObj* jobj;
  
      fp->x108_costume_joint = CostumeListsForeachCharacter[fp->kind]
@@ -51141,7 +51151,7 @@ index 20d0df28a..2accb74f1 100644
                                   .joint;
      ftPartsPObjSetDefaultClass();
      jobj = HSD_JObjLoadJoint(fp->x108_costume_joint);
-@@ -615,41 +708,41 @@ void Fighter_ResetInputData_80068854(Fighter_GObj* gobj)
+@@ -615,41 +713,41 @@ void Fighter_ResetInputData_80068854(Fighter_GObj* gobj)
      fp->input.pressed_buttons = 0;
      fp->input.held_buttons[0] = 0;
  
@@ -51218,7 +51228,7 @@ index 20d0df28a..2accb74f1 100644
  }
  
  static void Fighter_UnkInitLoad_80068914_Inner1(Fighter_GObj* gobj)
-@@ -666,18 +759,22 @@ static void Fighter_UnkInitLoad_80068914_Inner1(Fighter_GObj* gobj)
+@@ -666,18 +764,22 @@ static void Fighter_UnkInitLoad_80068914_Inner1(Fighter_GObj* gobj)
      fp->input.pressed_buttons = 0;
      fp->input.held_buttons[0] = 0;
  
@@ -51247,7 +51257,7 @@ index 20d0df28a..2accb74f1 100644
  }
  
  void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
-@@ -686,43 +783,48 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
+@@ -686,43 +788,48 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
      Fighter* fp = GET_FIGHTER(gobj);
      s32 costume_id;
      fp->kind = argdata->internal_id;
@@ -51320,7 +51330,7 @@ index 20d0df28a..2accb74f1 100644
      fp->gobj = gobj;
      fp->ft_data = gFtDataList[fp->kind];
      ftCo_800D0FA0(gobj);
-@@ -731,8 +833,8 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
+@@ -731,8 +838,8 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
      fp->x18 = 0x155;
      fp->x1C_actionStateList = ftData_MotionStateList;
      fp->x20_actionStateList = ftData_CharacterStateTables[fp->kind];
@@ -51331,7 +51341,7 @@ index 20d0df28a..2accb74f1 100644
  
      fp->input.lstick[2].y = 0.0f;
      fp->input.lstick[2].x = 0.0f;
-@@ -744,7 +846,7 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
+@@ -744,7 +851,7 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
      Fighter_UnkInitLoad_80068914_Inner1(gobj);
  
      fp->x594_s32 = 0;
@@ -51340,7 +51350,7 @@ index 20d0df28a..2accb74f1 100644
  
      fp->invisible = false;
      fp->x221E_b1 = 0;
-@@ -757,10 +859,10 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
+@@ -757,10 +864,10 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
      fp->x221F_b0 = 0;
      fp->x21EC = 0;
  
@@ -51354,7 +51364,7 @@ index 20d0df28a..2accb74f1 100644
  
      fp->x2220_b0 = 0;
  
-@@ -790,7 +892,7 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
+@@ -790,7 +897,7 @@ void Fighter_UnkInitLoad_80068914(Fighter_GObj* gobj,
  
      fp->can_walljump = false;
  
@@ -51363,7 +51373,7 @@ index 20d0df28a..2accb74f1 100644
  
      fp->x2225_b3 = 0;
      fp->is_sandbag = 0;
-@@ -857,12 +959,35 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
+@@ -857,12 +964,35 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
       * contents. For example, Luigi's @c x222C_cycloneCharge.
       */
      fp = HSD_ObjAlloc(&fighter_alloc_data);
@@ -51400,7 +51410,13 @@ index 20d0df28a..2accb74f1 100644
  
      Fighter_UnkUpdateCostumeJoint_800686E4(gobj);
  
-@@ -873,6 +998,13 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
+@@ -870,9 +1000,19 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
+     ftParts_80074E58(fp);
+     ftParts_SetupParts(gobj);
+     ftAnim_80070308(gobj);
++#ifdef MU_NATIVE
++    mu_skin_fighter_create(gobj);   /* online: the skin's model beside the costume's */
++#endif
      ftCo_800C884C(gobj);
  
      Fighter_80068E64(gobj);
@@ -51414,7 +51430,7 @@ index 20d0df28a..2accb74f1 100644
  
      ftParts_800749CC(gobj);
      ftAnim_8007077C(gobj);
-@@ -894,22 +1026,22 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
+@@ -894,22 +1034,22 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
  
      jobj = GET_JOBJ(gobj);
      lbShadow_8000ED54(&fp->x20A4, jobj);
@@ -51451,7 +51467,7 @@ index 20d0df28a..2accb74f1 100644
  
      if (fp->kind == Ft_Kind_MasterH) {
          ftMh_MS_341_8014FE10(gobj);
-@@ -917,7 +1049,13 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
+@@ -917,7 +1057,13 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
          ftCh_Init_80155FCC(gobj);
      } else if (input->has_transformation) {
          ftCo_800BFD04(gobj);
@@ -51466,7 +51482,7 @@ index 20d0df28a..2accb74f1 100644
          ftCo_800C61B0(gobj);
      } else {
          if (!fp->no_normal_motion) {
-@@ -926,7 +1064,16 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
+@@ -926,7 +1072,16 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
              HSD_ASSERTREPORT(1065, 0, "ellegal flag fp->no_normal_motion\n");
          }
      }
@@ -51484,7 +51500,7 @@ index 20d0df28a..2accb74f1 100644
      return gobj;
  }
  
-@@ -943,7 +1090,21 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -943,7 +1098,21 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
      u8(*unk_byte_ptr)[2];
      bool animflags_bool;
      union Struct2070 x2070;
@@ -51506,7 +51522,7 @@ index 20d0df28a..2accb74f1 100644
      fp->motion_id = msid;
      fp->facing_dir1 = fp->facing_dir;
  
-@@ -1035,7 +1196,7 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -1035,7 +1204,7 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
          fp->x2098 = p_ftCommonData->x4CC;
      }
  
@@ -51515,7 +51531,7 @@ index 20d0df28a..2accb74f1 100644
      fp->x2219_b1 = 0;
      fp->x2219_b2 = 0;
  
-@@ -1100,6 +1261,12 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -1100,6 +1269,12 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
  
      if ((flags & Ft_MF_KeepFastFall) == 0) {
          fp->fall_fast = 0;
@@ -51528,7 +51544,7 @@ index 20d0df28a..2accb74f1 100644
      }
  
      if ((flags & Ft_MF_SkipColAnim) == 0) {
-@@ -1118,8 +1285,18 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -1118,8 +1293,18 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
      }
  
      if (fp->ground_or_air == GA_Ground) {
@@ -51547,7 +51563,7 @@ index 20d0df28a..2accb74f1 100644
          }
          fp->x2221_b5 = false;
          fp->x2221_b7 = true;
-@@ -1129,11 +1306,11 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -1129,11 +1314,11 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
          fp->x213C = -1;
  
          if (fp->x2227_b4 != 0U) {
@@ -51561,7 +51577,7 @@ index 20d0df28a..2accb74f1 100644
          fp->x2140 = 0;
          fp->used_tether = false;
          fp->x2180 = 6;
-@@ -1174,7 +1351,13 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -1174,7 +1359,13 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
      ftPartSetRotY(fp, 0, (M_PI_2 * fp->facing_dir));
      ftPartSetRotZ(fp, 0, 0.0F);
  
@@ -51575,7 +51591,7 @@ index 20d0df28a..2accb74f1 100644
          new_motion_state = &fp->x20_actionStateList[(msid - fp->x18)];
      } else {
          new_motion_state = &fp->x1C_actionStateList[msid];
-@@ -1243,6 +1426,11 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -1243,6 +1434,11 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
                  anim_speed = 0.0f;
              }
  
@@ -51587,7 +51603,7 @@ index 20d0df28a..2accb74f1 100644
              if (arg3 != NULL) {
                  unk_struct_x18 =
                      &((Fighter*) arg3->user_data)->x24[fp->anim_id];
-@@ -1252,7 +1440,15 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -1252,7 +1448,15 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
                  unk_byte_ptr = &fp->x28[fp->anim_id];
              }
              fp->x594_s32 = unk_struct_x18->x10_animCurrFlags;
@@ -51603,7 +51619,7 @@ index 20d0df28a..2accb74f1 100644
              if ((flags & Ft_MF_SkipAnim) == 0) {
                  if (arg3 != 0U) {
                      ftData_80085CD8(fp, GET_FIGHTER(arg3), fp->anim_id);
-@@ -1260,7 +1456,7 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -1260,7 +1464,7 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
                  } else {
                      ftData_80085CD8(fp, fp, fp->anim_id);
                  }
@@ -51612,7 +51628,7 @@ index 20d0df28a..2accb74f1 100644
                  fp->x3E4_fighterCmdScript.loop_count = 0;
  
                  if (anim_start) {
-@@ -1390,11 +1586,11 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
+@@ -1390,11 +1594,11 @@ void Fighter_ChangeMotionState(Fighter_GObj* gobj, FtMotionId msid,
      }
  }
  
@@ -51626,7 +51642,7 @@ index 20d0df28a..2accb74f1 100644
          if (fp->dmg.x1954 > 0.0f) {
              fp->dmg.x1954 -= 1.0f;
              if (fp->dmg.x1954 <= 0.0f) {
-@@ -1441,11 +1637,11 @@ void Fighter_8006A1BC(Fighter_GObj* gobj)
+@@ -1441,11 +1645,11 @@ void Fighter_8006A1BC(Fighter_GObj* gobj)
      }
  }
  
@@ -51640,7 +51656,7 @@ index 20d0df28a..2accb74f1 100644
          fp->pos_delta.x = fp->cur_pos.x - fp->prev_pos.x;
          fp->pos_delta.y = fp->cur_pos.y - fp->prev_pos.y;
          fp->pos_delta.z = fp->cur_pos.z - fp->prev_pos.z;
-@@ -1472,7 +1668,7 @@ void Fighter_8006A360(Fighter_GObj* gobj)
+@@ -1472,7 +1676,7 @@ void Fighter_8006A360(Fighter_GObj* gobj)
              }
          }
  
@@ -51649,7 +51665,7 @@ index 20d0df28a..2accb74f1 100644
              fp->x1994--;
              if (fp->x1994 == 0) {
                  fp->x198C = (fp->x2221_b0 || fp->x1990 != 0) ? 2 : 0;
-@@ -1592,10 +1788,29 @@ void Fighter_8006A360(Fighter_GObj* gobj)
+@@ -1592,10 +1796,29 @@ void Fighter_8006A360(Fighter_GObj* gobj)
              }
          }
  
@@ -51682,7 +51698,7 @@ index 20d0df28a..2accb74f1 100644
                  {
                      fp->dmg.x1910++;
                  } else {
-@@ -1615,9 +1830,9 @@ void Fighter_8006A360(Fighter_GObj* gobj)
+@@ -1615,9 +1838,9 @@ void Fighter_8006A360(Fighter_GObj* gobj)
              if (fp->dmg.x1830_percent > 0.0f) {
                  fp->dmg.x1830_percent--;
                  ft_80088640(fp, 0x7D, 0x7F, 0x40);
@@ -51694,7 +51710,7 @@ index 20d0df28a..2accb74f1 100644
              }
  
              if (fp->dmg.x1830_percent <= 0.0f) {
-@@ -1658,7 +1873,7 @@ void Fighter_8006A360(Fighter_GObj* gobj)
+@@ -1658,7 +1881,7 @@ void Fighter_8006A360(Fighter_GObj* gobj)
          }
  
          if (!fp->x2219_b5) {
@@ -51703,7 +51719,7 @@ index 20d0df28a..2accb74f1 100644
                  fp->x209A--;
              }
              if (fp->x2223_b0) {
-@@ -1684,26 +1899,55 @@ void Fighter_8006A360(Fighter_GObj* gobj)
+@@ -1684,26 +1907,55 @@ void Fighter_8006A360(Fighter_GObj* gobj)
              ftAnim_8006EBA4(gobj);
              ftCo_800D71D8(gobj);
              ftColl_800764DC(gobj);
@@ -51762,7 +51778,7 @@ index 20d0df28a..2accb74f1 100644
          ftCo_800B3900(gobj);
      }
  }
-@@ -1716,31 +1960,31 @@ void Fighter_UnkIncrementCounters_8006ABEC(Fighter_GObj* gobj)
+@@ -1716,31 +1968,31 @@ void Fighter_UnkIncrementCounters_8006ABEC(Fighter_GObj* gobj)
      if (ftCo_Jump_GetInput(gobj)) {
          fp->x68A = fp->x685;
          fp->x685 = 0;
@@ -51799,7 +51815,7 @@ index 20d0df28a..2accb74f1 100644
          fp->x689++;
      }
  }
-@@ -1755,7 +1999,7 @@ void Fighter_UnkIncrementCounters_8006ABEC(Fighter_GObj* gobj)
+@@ -1755,7 +2007,7 @@ void Fighter_UnkIncrementCounters_8006ABEC(Fighter_GObj* gobj)
          *stickY = y;                                                          \
      } while (0)
  
@@ -51808,7 +51824,7 @@ index 20d0df28a..2accb74f1 100644
  {
      s32 temp0_loc_1;
      s32 temp0_loc_0;
-@@ -1774,22 +2018,22 @@ static void Fighter_Spaghetti_8006AD10_Inner1(Fighter* fp)
+@@ -1774,22 +2026,22 @@ static void Fighter_Spaghetti_8006AD10_Inner1(Fighter* fp)
      }
  }
  
@@ -51836,7 +51852,7 @@ index 20d0df28a..2accb74f1 100644
              } else {
                  SET_STICKS(fp->input.lstick[1].x, fp->input.lstick[1].y,
                             fp->input.lstick[0].x, fp->input.lstick[0].y);
-@@ -1799,7 +2043,22 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -1799,7 +2051,22 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
                  fp->input.held_buttons[1] = fp->input.held_buttons[0];
              }
  
@@ -51860,7 +51876,7 @@ index 20d0df28a..2accb74f1 100644
                  SET_STICKS(fp->input.lstick[0].x, fp->input.lstick[0].y,
                             ftCo_GetCpuLStickX(fp), ftCo_GetCpuLStickY(fp));
                  if (DbLevel < DbLKind_DebugRom &&
-@@ -1819,22 +2078,24 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -1819,22 +2086,24 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
  
              } else {
                  SET_STICKS(fp->input.lstick[0].x, fp->input.lstick[0].y,
@@ -51893,7 +51909,7 @@ index 20d0df28a..2accb74f1 100644
  
                  fp->input.triggers[0] = (tempf0 > tempf1) ? tempf0 : tempf1;
              }
-@@ -1869,16 +2130,28 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -1869,16 +2138,28 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
                  fp->input.triggers[0] = 0.0f;
              }
  
@@ -51925,7 +51941,7 @@ index 20d0df28a..2accb74f1 100644
                      fp->input.held_buttons[0] &= HSD_PAD_A | HSD_PAD_XY;
                  } else {
                      fp->input.held_buttons[0] &= HSD_PAD_A;
-@@ -1890,7 +2163,12 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -1890,7 +2171,12 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
                  } else if (fp->input.triggers[0]) {
                      fp->input.held_buttons[0] |= HSD_PAD_LR;
                  }
@@ -51938,7 +51954,7 @@ index 20d0df28a..2accb74f1 100644
                      if (fp->input.held_buttons[0] & HSD_PAD_Z) {
                          fp->input.held_buttons[0] |= HSD_PAD_LR | HSD_PAD_A;
                          fp->input.triggers[0] =
-@@ -1899,12 +2177,18 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -1899,12 +2185,18 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
                  }
              }
  
@@ -51961,7 +51977,7 @@ index 20d0df28a..2accb74f1 100644
              }
  
              if (fp->input.lstick[0].x >=
-@@ -1914,22 +2198,22 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -1914,22 +2206,22 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
                      p_ftCommonData->horizontal_stick_smash_deadzone)
                  {
                      // Fighter_ClampThreeValues
@@ -51996,7 +52012,7 @@ index 20d0df28a..2accb74f1 100644
                      fp->x2228_b7 = 1;
                  }
              } else if (fp->input.lstick[0].x <=
-@@ -1939,34 +2223,34 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -1939,34 +2231,34 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
                      -p_ftCommonData->horizontal_stick_smash_deadzone)
                  {
                      // Fighter_ClampThreeValues
@@ -52049,7 +52065,7 @@ index 20d0df28a..2accb74f1 100644
              }
  
              if (fp->input.lstick[0].y >=
-@@ -1976,22 +2260,22 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -1976,22 +2268,22 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
                      p_ftCommonData->vertical_stick_smash_deadzone)
                  {
                      // Fighter_ClampThreeValues
@@ -52084,7 +52100,7 @@ index 20d0df28a..2accb74f1 100644
                      fp->x2229_b0 = 0;
                  }
              } else if (fp->input.lstick[0].y <=
-@@ -2001,43 +2285,50 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -2001,43 +2293,50 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
                      -p_ftCommonData->vertical_stick_smash_deadzone)
                  {
                      // Fighter_ClampThreeValues
@@ -52155,7 +52171,7 @@ index 20d0df28a..2accb74f1 100644
              }
  
              if (fp->input.triggers[0] >=
-@@ -2047,83 +2338,87 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -2047,83 +2346,87 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
                      p_ftCommonData->shield_press_threshold)
                  {
                      // Fighter_ClampThreeValues
@@ -52268,7 +52284,7 @@ index 20d0df28a..2accb74f1 100644
  
              Fighter_UnkInitLoad_80068914_Inner1(gobj);
          }
-@@ -2135,6 +2430,12 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
+@@ -2135,6 +2438,12 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
              ftCo_800DF0D0(gobj);
              ftCommon_8008031C(gobj);
              Fighter_UnkIncrementCounters_8006ABEC(gobj);
@@ -52281,7 +52297,7 @@ index 20d0df28a..2accb74f1 100644
  
              if (fp->input_cb) {
                  fp->input_cb(gobj);
-@@ -2155,8 +2456,11 @@ void Fighter_procUpdate(Fighter_GObj* gobj)
+@@ -2155,8 +2464,11 @@ void Fighter_procUpdate(Fighter_GObj* gobj)
  {
      Fighter* fp = GET_FIGHTER(gobj);
      Vec3 windOffset;
@@ -52294,7 +52310,7 @@ index 20d0df28a..2accb74f1 100644
          return;
      }
  
-@@ -2199,12 +2503,22 @@ void Fighter_procUpdate(Fighter_GObj* gobj)
+@@ -2199,12 +2511,22 @@ void Fighter_procUpdate(Fighter_GObj* gobj)
                      {
                          p_kb_vel->x = p_kb_vel->y = 0;
                      } else {
@@ -52317,7 +52333,7 @@ index 20d0df28a..2accb74f1 100644
                      }
                  }
  
-@@ -2253,12 +2567,22 @@ void Fighter_procUpdate(Fighter_GObj* gobj)
+@@ -2253,12 +2575,22 @@ void Fighter_procUpdate(Fighter_GObj* gobj)
                      // p_stc_ftcommon->x3e8_shield_kb_frameDecay)/atkShieldKB_len
                      // float atkShieldKBAngle = atan2_80022C30(pAtkShieldKB->y,
                      // pAtkShieldKB->x);
@@ -52340,7 +52356,7 @@ index 20d0df28a..2accb74f1 100644
                  }
                  fp->xF4_ground_attacker_shield_kb_vel = 0;
              } else {
-@@ -2296,6 +2620,19 @@ void Fighter_procUpdate(Fighter_GObj* gobj)
+@@ -2296,6 +2628,19 @@ void Fighter_procUpdate(Fighter_GObj* gobj)
  
          PSVECAdd(&fp->self_vel, &fp->x74_self_accel, &fp->self_vel);
          VEC_CLEAR(fp->x74_self_accel);
@@ -52360,7 +52376,7 @@ index 20d0df28a..2accb74f1 100644
  
          // copy selfVel into a stack storage variable
          selfVel = fp->self_vel; ///< @todo these double_lower_32bit variables
-@@ -2476,9 +2813,9 @@ static inline float Fighter_GetPosY(Fighter* fp)
+@@ -2476,9 +2821,9 @@ static inline float Fighter_GetPosY(Fighter* fp)
  
  void Fighter_procMap(Fighter_GObj* gobj)
  {
@@ -52372,7 +52388,7 @@ index 20d0df28a..2accb74f1 100644
          if (fp->ecb_lock) {
              fp->ecb_lock--;
              if (!fp->ecb_lock) {
-@@ -2488,6 +2825,10 @@ void Fighter_procMap(Fighter_GObj* gobj)
+@@ -2488,6 +2833,10 @@ void Fighter_procMap(Fighter_GObj* gobj)
  
          fp->x2223_b5 = 0;
  
@@ -52383,7 +52399,7 @@ index 20d0df28a..2accb74f1 100644
          HSD_JObjSetTranslate(gobj->hsd_obj, &fp->cur_pos);
  
          if (fp->coll_cb) {
-@@ -2496,7 +2837,7 @@ void Fighter_procMap(Fighter_GObj* gobj)
+@@ -2496,7 +2845,7 @@ void Fighter_procMap(Fighter_GObj* gobj)
          }
  
          if (fp->ground_or_air == GA_Ground) {
@@ -52392,7 +52408,7 @@ index 20d0df28a..2accb74f1 100644
          }
  
          if (DbLevel >= DbLKind_DebugRom) {
-@@ -2516,21 +2857,21 @@ void Fighter_procMap(Fighter_GObj* gobj)
+@@ -2516,21 +2865,21 @@ void Fighter_procMap(Fighter_GObj* gobj)
      }
  }
  
@@ -52418,7 +52434,7 @@ index 20d0df28a..2accb74f1 100644
          if (fp->x2219_b5) {
              if (fp->accessory3_cb) {
                  fp->accessory3_cb(gobj);
-@@ -2550,11 +2891,11 @@ void Fighter_CallAcessoryCallbacks_8006C624(Fighter_GObj* gobj)
+@@ -2550,11 +2899,11 @@ void Fighter_CallAcessoryCallbacks_8006C624(Fighter_GObj* gobj)
      }
  }
  
@@ -52432,7 +52448,7 @@ index 20d0df28a..2accb74f1 100644
          efAsync_QueueFlush(gobj, &fp->x60C);
          Fighter_UnkApplyTransformation_8006C0F0(gobj);
  
-@@ -2575,7 +2916,7 @@ void Fighter_8006C80C(Fighter_GObj* gobj)
+@@ -2575,7 +2924,7 @@ void Fighter_8006C80C(Fighter_GObj* gobj)
          if (fp->ground_or_air == GA_Air &&
              fp->cur_pos.y < Stage_GetCamBoundsBottomOffset())
          {
@@ -52441,7 +52457,7 @@ index 20d0df28a..2accb74f1 100644
                  Vec3 cam_offset;
                  Stage_UnkSetVec3TCam_Offset(&cam_offset);
  
-@@ -2587,17 +2928,17 @@ void Fighter_8006C80C(Fighter_GObj* gobj)
+@@ -2587,17 +2936,17 @@ void Fighter_8006C80C(Fighter_GObj* gobj)
      }
  }
  
@@ -52462,7 +52478,7 @@ index 20d0df28a..2accb74f1 100644
                  }
                  ftColl_80078754(gobj, fp->victim_gobj, 0);
                  fp->grab_cb(gobj);
-@@ -2608,7 +2949,7 @@ void Fighter_UnkProcessGrab_8006CA5C(Fighter_GObj* gobj)
+@@ -2608,7 +2957,7 @@ void Fighter_UnkProcessGrab_8006CA5C(Fighter_GObj* gobj)
  
              if (fp->target_item_gobj) {
                  if (!fp->x2225_b1) {
@@ -52471,7 +52487,7 @@ index 20d0df28a..2accb74f1 100644
                  }
                  it_8027B4A4(gobj, fp->target_item_gobj);
                  if (fp->x2194) {
-@@ -2619,12 +2960,12 @@ void Fighter_UnkProcessGrab_8006CA5C(Fighter_GObj* gobj)
+@@ -2619,12 +2968,12 @@ void Fighter_UnkProcessGrab_8006CA5C(Fighter_GObj* gobj)
      }
  }
  
@@ -52486,7 +52502,7 @@ index 20d0df28a..2accb74f1 100644
          ftColl_800765E0();
          ftColl_80078C70(gobj);
          ft_8007C77C(gobj);
-@@ -2648,6 +2989,9 @@ void Fighter_UnkTakeDamage_8006CC30(Fighter* fp, float arg0)
+@@ -2648,6 +2997,9 @@ void Fighter_UnkTakeDamage_8006CC30(Fighter* fp, float arg0)
  
  void Fighter_TakeDamage_8006CC7C(Fighter* fp, float damage_amount)
  {
@@ -52496,7 +52512,7 @@ index 20d0df28a..2accb74f1 100644
      if (!fp->x2226_b4 || fp->x2226_b3) {
          fp->dmg.x1830_percent += damage_amount;
          if (fp->metal_timer != 0) {
-@@ -2661,9 +3005,9 @@ void Fighter_TakeDamage_8006CC7C(Fighter* fp, float damage_amount)
+@@ -2661,9 +3013,9 @@ void Fighter_TakeDamage_8006CC7C(Fighter* fp, float damage_amount)
          if (fp->dmg.x1830_percent > 999.0f) {
              fp->dmg.x1830_percent = 999.0f;
          }
@@ -52508,7 +52524,7 @@ index 20d0df28a..2accb74f1 100644
                      damage_amount);
          ftCo_800C8C84(fp->gobj);
      }
-@@ -2710,7 +3054,7 @@ void Fighter_8006CDA4(Fighter* fp, s32 arg1)
+@@ -2710,7 +3062,7 @@ void Fighter_8006CDA4(Fighter* fp, s32 arg1)
  
  void Fighter_8006CF5C(Fighter* fp, s32 arg1)
  {
@@ -52517,7 +52533,7 @@ index 20d0df28a..2accb74f1 100644
          fp->dmg.x18F0 += arg1;
          ftCo_800BFFD0(fp, 8, 0);
          ftCommon_8007EBAC(fp, 2, 0);
-@@ -2804,7 +3148,7 @@ void Fighter_8006D10C(Fighter_GObj* gobj)
+@@ -2804,7 +3156,7 @@ void Fighter_8006D10C(Fighter_GObj* gobj)
      }
  }
  
@@ -52526,7 +52542,7 @@ index 20d0df28a..2accb74f1 100644
  {
      Fighter* fp = GET_FIGHTER(gobj);
      bool bool1 = 0;
-@@ -2814,18 +3158,31 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
+@@ -2814,18 +3166,31 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
      bool bool4 = 0;
      float forceAppliedOnHit;
  
@@ -52559,7 +52575,7 @@ index 20d0df28a..2accb74f1 100644
              fp->shield_health -=
                  (p_ftCommonData->x284 *
                   ((fp->x19A0_shieldDamageTaken) *
-@@ -2838,7 +3195,7 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
+@@ -2838,7 +3203,7 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
                  fp->shield_health = p_ftCommonData->x280_unkShieldHealth;
                  /// this function is called when shield is broken
                  pl_8003E058(fp->x19BC_shieldDamageTaken3, fp->x221F_b6,
@@ -52568,7 +52584,7 @@ index 20d0df28a..2accb74f1 100644
              }
          }
  
-@@ -2892,6 +3249,12 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
+@@ -2892,6 +3257,12 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
                  bool1 = damage_bool;
  
              } else {
@@ -52581,7 +52597,7 @@ index 20d0df28a..2accb74f1 100644
                  switch (fp->kind) {
                  case Ft_Kind_MasterH:
                      ftMh_MS_341_8014FE58(gobj);
-@@ -2900,9 +3263,18 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
+@@ -2900,9 +3271,18 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
                      ftCh_Init_80156014(gobj);
                      break;
                  default:
@@ -52600,7 +52616,7 @@ index 20d0df28a..2accb74f1 100644
                  ftCo_8008E9D0(gobj);
              }
          } else if (fp->dmg.x18a0) {
-@@ -2946,8 +3318,16 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
+@@ -2946,8 +3326,16 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
                      fp->reflect_hit_cb(gobj);
                  }
              } else if (fp->AbsorbAttr.x1A40_absorbHitDirection) {
@@ -52617,7 +52633,7 @@ index 20d0df28a..2accb74f1 100644
                  }
              } else if (fp->unk_gobj != NULL) {
                  if (fp->hurtbox_detect_cb) {
-@@ -3048,38 +3428,43 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
+@@ -3048,38 +3436,43 @@ void Fighter_ProcessHit_8006D1EC(Fighter_GObj* gobj)
      }
  }
  
@@ -52671,7 +52687,7 @@ index 20d0df28a..2accb74f1 100644
      }
  }
  
-@@ -3090,6 +3475,10 @@ void Fighter_Unload_8006DABC(void* user_data)
+@@ -3090,6 +3483,10 @@ void Fighter_Unload_8006DABC(void* user_data)
      Fighter* fp = (Fighter*) user_data;
      int kind = fp->kind;
  
@@ -52682,7 +52698,17 @@ index 20d0df28a..2accb74f1 100644
      if (ftData_OnUserDataRemove[kind]) {
          ftData_OnUserDataRemove[kind](fp->gobj);
      }
-@@ -3111,7 +3500,7 @@ void Fighter_Unload_8006DABC(void* user_data)
+@@ -3102,6 +3499,9 @@ void Fighter_Unload_8006DABC(void* user_data)
+     ftColl_800765AC(fp->gobj);
+     ft_80088C5C(fp->gobj);
+     lbShadow_8000EE8C(&fp->x20A4);
++#ifdef MU_NATIVE
++    mu_skin_fighter_destroy(fp);
++#endif
+ 
+     if (fp->x20A0_accessory) {
+         HSD_JObjRemoveAll(fp->x20A0_accessory);
+@@ -3111,7 +3511,7 @@ void Fighter_Unload_8006DABC(void* user_data)
      HSD_JObjUnref(fp->x2184);
      ftData_800859A8(fp);
      HSD_LObjRemoveAll(fp->x588);
@@ -61669,7 +61695,7 @@ index 619113b0a..4c6798b64 100644
          ftCo_800A0C8C(fp);
          return;
 diff --git a/src/melee/ft/ftdata.c b/src/melee/ft/ftdata.c
-index c3135ae97..88ec7ebbd 100644
+index c3135ae97..8796de016 100644
 --- a/src/melee/ft/ftdata.c
 +++ b/src/melee/ft/ftdata.c
 @@ -1,4 +1,7 @@
@@ -61680,7 +61706,20 @@ index c3135ae97..88ec7ebbd 100644
  
  #include <Runtime/platform.h>
  
-@@ -140,9 +143,9 @@ typedef struct ft_8045993C_t {
+@@ -132,6 +135,12 @@
+ #include <sysdolphin/baselib/gobj.h>
+ #include <sysdolphin/baselib/jobj.h>
+ #include <sysdolphin/baselib/objalloc.h>
++#ifdef MU_NATIVE
++/* shim/mu_skin_visual.c: skins drawn online over the disc's costumes. */
++void mu_skin_costume_load(int kind, int costume, const char* dat_name, const char* joint_name,
++                          const char* matanim_name);
++void mu_skin_costume_clear_all(void);
++#endif
+ 
+ typedef struct ft_8045993C_t {
+     /* +0 */ u32 pad_x0;
+@@ -140,9 +149,9 @@ typedef struct ft_8045993C_t {
      /* +6:1-2 */ u16 x6_b1_b2 : 2;
  } ft_8045993C_t;
  
@@ -61692,7 +61731,7 @@ index c3135ae97..88ec7ebbd 100644
  
  /// @todo All one struct maybe?
  #ifdef MUST_MATCH
-@@ -169,18 +172,31 @@ void ft_8008521C(HSD_GObj* gobj)
+@@ -169,18 +178,31 @@ void ft_8008521C(HSD_GObj* gobj)
  static inline void ft_800852B0_Reset_ft_8045993C(ftData** list, int i)
  {
      /// @todo Bitfields seem off
@@ -61724,7 +61763,7 @@ index c3135ae97..88ec7ebbd 100644
      int i;
      int new_var = 0;
  
-@@ -200,6 +216,23 @@ void ft_800852B0(void)
+@@ -200,11 +222,31 @@ void ft_800852B0(void)
          unk0[i].data = NULL;
          pairs[i].data = NULL;
      }
@@ -61748,7 +61787,15 @@ index c3135ae97..88ec7ebbd 100644
      ft_800852B0_Reset_ft_8045993C(list, new_var);
      ft_800852B0_Reset_ft_8045993C(list, 1);
      ft_800852B0_Reset_ft_8045993C(list, 2);
-@@ -214,10 +247,15 @@ void ft_8008549C(void)
+     ft_800852B0_Reset_ft_8045993C(list, 3);
+     ft_800852B0_Reset_ft_8045993C(list, 4);
++#ifdef MU_NATIVE
++    mu_skin_costume_clear_all();   /* the skins drawn online go with the costume files */
++#endif
+     ft_800852B0_Reset_ft_8045993C(list, 5);
+ }
+ 
+@@ -214,10 +256,15 @@ void ft_8008549C(void)
      for (i = 0; i < Ft_Kind_Max; i++) {
          ft_8045996C[i] = 0;
      }
@@ -61765,7 +61812,7 @@ index c3135ae97..88ec7ebbd 100644
          { ftMr_CostumeList, ARRAY_SIZE(ftMr_CostumeList) },
          { ftFx_CostumeList, ARRAY_SIZE(ftFx_CostumeList) },
          { ftCa_CostumeList, ARRAY_SIZE(ftCa_CostumeList) },
-@@ -253,7 +291,7 @@ void ft_8008549C(void)
+@@ -253,7 +300,7 @@ void ft_8008549C(void)
          { ftSb_CostumeList, ARRAY_SIZE(ftSb_CostumeList) }
      };
  
@@ -61774,7 +61821,7 @@ index c3135ae97..88ec7ebbd 100644
      { 0, 303 }, { 0, 327 }, { 0, 318 }, { 0, 337 }, { 0, 479 }, { 0, 316 },
      { 0, 314 }, { 0, 317 }, { 0, 326 }, { 0, 318 }, { 0, 321 }, { 0, 321 },
      { 0, 320 }, { 0, 313 }, { 0, 314 }, { 0, 327 }, { 0, 314 }, { 0, 312 },
-@@ -262,7 +300,7 @@ ftData_UnkCountStruct ftData_Table_Unk0[Ft_Kind_Max] = {
+@@ -262,7 +309,7 @@ ftData_UnkCountStruct ftData_Table_Unk0[Ft_Kind_Max] = {
      { 0, 295 }, { 0, 316 }, { 0, 296 },
  };
  
@@ -61783,7 +61830,7 @@ index c3135ae97..88ec7ebbd 100644
      NULL,
      NULL,
      NULL,
-@@ -298,7 +336,7 @@ Event ftData_Table_Unk1[Ft_Kind_Max] = {
+@@ -298,7 +345,7 @@ Event ftData_Table_Unk1[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61792,7 +61839,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnLoad, ftFx_Init_OnLoad, ftCa_Init_OnLoad, ftDk_Init_OnLoad,
      ftKb_Init_OnLoad, ftKp_Init_OnLoad, ftLk_Init_OnLoad, ftSk_Init_OnLoad,
      ftNs_Init_OnLoad, ftPe_Init_OnLoad, ftPp_Init_OnLoad, ftNn_Init_OnLoad,
-@@ -310,7 +348,7 @@ HSD_GObjEvent ftData_OnLoad[Ft_Kind_Max] = {
+@@ -310,7 +357,7 @@ HSD_GObjEvent ftData_OnLoad[Ft_Kind_Max] = {
      ftSb_Init_OnLoad,
  };
  
@@ -61801,7 +61848,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnDeath, ftFx_Init_OnDeath, ftCa_Init_OnDeath, ftDk_Init_OnDeath,
      ftKb_Init_OnDeath, ftKp_Init_OnDeath, ftLk_Init_OnDeath, ftSk_Init_OnDeath,
      ftNs_Init_OnDeath, ftPe_Init_OnDeath, ftPp_Init_OnDeath, ftNn_Init_OnDeath,
-@@ -322,7 +360,7 @@ HSD_GObjEvent ftData_OnDeath[Ft_Kind_Max] = {
+@@ -322,7 +369,7 @@ HSD_GObjEvent ftData_OnDeath[Ft_Kind_Max] = {
      ftSb_Init_OnDeath,
  };
  
@@ -61810,7 +61857,7 @@ index c3135ae97..88ec7ebbd 100644
      NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
      NULL, NULL, NULL, NULL, NULL, NULL, NULL, ftPr_Init_OnUserDataRemove,
      NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-@@ -330,7 +368,7 @@ HSD_GObjEvent ftData_OnUserDataRemove[Ft_Kind_Max] = {
+@@ -330,7 +377,7 @@ HSD_GObjEvent ftData_OnUserDataRemove[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61819,7 +61866,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_MotionStateTable,
      ftFx_Init_MotionStateTable,
      ftCa_Init_MotionStateTable,
-@@ -366,7 +404,7 @@ MotionState* ftData_CharacterStateTables[Ft_Kind_Max] = {
+@@ -366,7 +413,7 @@ MotionState* ftData_CharacterStateTables[Ft_Kind_Max] = {
      ftSb_Init_MotionStateTable,
  };
  
@@ -61828,7 +61875,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_UnkMotionStates0,
      NULL,
      NULL,
-@@ -402,7 +440,7 @@ MotionState* ftData_UnkMotionStates0[Ft_Kind_Max] = {
+@@ -402,7 +449,7 @@ MotionState* ftData_UnkMotionStates0[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61837,7 +61884,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_SpecialS_Enter,
      ftFx_SpecialSStart_Enter,
      ftCa_SpecialS_Enter,
-@@ -438,7 +476,7 @@ HSD_GObjEvent ftData_SpecialS[Ft_Kind_Max] = {
+@@ -438,7 +485,7 @@ HSD_GObjEvent ftData_SpecialS[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61846,7 +61893,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_SpecialAirHi_Enter,
      ftFx_SpecialAirHiStart_Enter,
      ftCa_SpecialAirHi_Enter,
-@@ -474,7 +512,7 @@ HSD_GObjEvent ftData_SpecialAirHi[Ft_Kind_Max] = {
+@@ -474,7 +521,7 @@ HSD_GObjEvent ftData_SpecialAirHi[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61855,7 +61902,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_SpecialAirLw_Enter,
      ftFx_SpecialAirLw_Enter,
      ftCa_SpecialAirLw_Enter,
-@@ -510,7 +548,7 @@ HSD_GObjEvent ftData_SpecialAirLw[Ft_Kind_Max] = {
+@@ -510,7 +557,7 @@ HSD_GObjEvent ftData_SpecialAirLw[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61864,7 +61911,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_SpecialAirS_Enter,
      ftFx_SpecialAirSStart_Enter,
      ftCa_SpecialAirS_Enter,
-@@ -546,7 +584,7 @@ HSD_GObjEvent ftData_SpecialAirS[Ft_Kind_Max] = {
+@@ -546,7 +593,7 @@ HSD_GObjEvent ftData_SpecialAirS[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61873,7 +61920,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_SpecialAirN_Enter,
      ftFx_SpecialAirN_Enter,
      ftCa_SpecialAirN_Enter,
-@@ -582,7 +620,7 @@ HSD_GObjEvent ftData_SpecialAirN[Ft_Kind_Max] = {
+@@ -582,7 +629,7 @@ HSD_GObjEvent ftData_SpecialAirN[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61882,7 +61929,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_SpecialN_Enter,
      ftFx_SpecialN_Enter,
      ftCa_SpecialN_Enter,
-@@ -618,7 +656,7 @@ HSD_GObjEvent ftData_SpecialN[Ft_Kind_Max] = {
+@@ -618,7 +665,7 @@ HSD_GObjEvent ftData_SpecialN[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61891,7 +61938,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_SpecialLw_Enter,
      ftFx_SpecialLw_Enter,
      ftCa_SpecialLw_Enter,
-@@ -654,7 +692,7 @@ HSD_GObjEvent ftData_SpecialLw[Ft_Kind_Max] = {
+@@ -654,7 +701,7 @@ HSD_GObjEvent ftData_SpecialLw[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61900,7 +61947,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_SpecialHi_Enter,
      ftFx_SpecialHi_Enter,
      ftCa_SpecialHi_Enter,
-@@ -690,7 +728,7 @@ HSD_GObjEvent ftData_SpecialHi[Ft_Kind_Max] = {
+@@ -690,7 +737,7 @@ HSD_GObjEvent ftData_SpecialHi[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61909,7 +61956,7 @@ index c3135ae97..88ec7ebbd 100644
      NULL,
      NULL,
      NULL,
-@@ -726,7 +764,7 @@ HSD_GObjEvent ftData_OnAbsorb[Ft_Kind_Max] = {
+@@ -726,7 +773,7 @@ HSD_GObjEvent ftData_OnAbsorb[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61918,7 +61965,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnItemPickup,
      ftFx_Init_OnItemPickup,
      ftCa_Init_OnItemPickup,
-@@ -762,7 +800,7 @@ Fighter_ItemEvent ftData_OnItemPickupExt[Ft_Kind_Max] = {
+@@ -762,7 +809,7 @@ Fighter_ItemEvent ftData_OnItemPickupExt[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61927,7 +61974,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnItemInvisible,
      ftFx_Init_OnItemInvisible,
      ftCa_Init_OnItemInvisible,
-@@ -798,7 +836,7 @@ HSD_GObjEvent ftData_OnItemInvisible[Ft_Kind_Max] = {
+@@ -798,7 +845,7 @@ HSD_GObjEvent ftData_OnItemInvisible[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61936,7 +61983,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnItemVisible,
      ftFx_Init_OnItemVisible,
      ftCa_Init_OnItemVisible,
-@@ -834,7 +872,7 @@ HSD_GObjEvent ftData_OnItemVisible[Ft_Kind_Max] = {
+@@ -834,7 +881,7 @@ HSD_GObjEvent ftData_OnItemVisible[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61945,7 +61992,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnItemDrop,
      ftFx_Init_OnItemDrop,
      ftCa_Init_OnItemDrop,
-@@ -870,7 +908,7 @@ Fighter_ItemEvent ftData_OnItemDropExt[Ft_Kind_Max] = {
+@@ -870,7 +917,7 @@ Fighter_ItemEvent ftData_OnItemDropExt[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61954,7 +62001,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnItemPickup,
      ftFx_Init_OnItemPickup,
      ftCa_Init_OnItemPickup,
-@@ -906,7 +944,7 @@ Fighter_ItemEvent ftData_OnItemPickup[Ft_Kind_Max] = {
+@@ -906,7 +953,7 @@ Fighter_ItemEvent ftData_OnItemPickup[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61963,7 +62010,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnItemDrop,
      ftFx_Init_OnItemDrop,
      ftCa_Init_OnItemDrop,
-@@ -942,7 +980,7 @@ Fighter_ItemEvent ftData_OnItemDrop[Ft_Kind_Max] = {
+@@ -942,7 +989,7 @@ Fighter_ItemEvent ftData_OnItemDrop[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61972,7 +62019,7 @@ index c3135ae97..88ec7ebbd 100644
      NULL,
      NULL,
      NULL,
-@@ -978,7 +1016,7 @@ HSD_GObjEvent ftData_UnkMotionStates1[Ft_Kind_Max] = {
+@@ -978,7 +1025,7 @@ HSD_GObjEvent ftData_UnkMotionStates1[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61981,7 +62028,7 @@ index c3135ae97..88ec7ebbd 100644
      NULL,
      NULL,
      NULL,
-@@ -1014,7 +1052,7 @@ HSD_GObjEvent ftData_UnkMotionStates2[Ft_Kind_Max] = {
+@@ -1014,7 +1061,7 @@ HSD_GObjEvent ftData_UnkMotionStates2[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -61990,7 +62037,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnKnockbackEnter,
      ftFx_Init_OnKnockbackEnter,
      NULL,
-@@ -1050,7 +1088,7 @@ HSD_GObjEvent ftData_OnKnockbackEnter[Ft_Kind_Max] = {
+@@ -1050,7 +1097,7 @@ HSD_GObjEvent ftData_OnKnockbackEnter[Ft_Kind_Max] = {
      ftSb_Init_OnKnockbackEnter,
  };
  
@@ -61999,7 +62046,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_OnKnockbackExit,
      ftFx_Init_OnKnockbackExit,
      NULL,
-@@ -1086,7 +1124,7 @@ HSD_GObjEvent ftData_OnKnockbackExit[Ft_Kind_Max] = {
+@@ -1086,7 +1133,7 @@ HSD_GObjEvent ftData_OnKnockbackExit[Ft_Kind_Max] = {
      ftSb_Init_OnKnockbackExit,
  };
  
@@ -62008,7 +62055,7 @@ index c3135ae97..88ec7ebbd 100644
      NULL,
      NULL,
      NULL,
-@@ -1122,7 +1160,7 @@ HSD_GObjEvent ftData_UnkMotionStates3[Ft_Kind_Max] = {
+@@ -1122,7 +1169,7 @@ HSD_GObjEvent ftData_UnkMotionStates3[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -62017,7 +62064,7 @@ index c3135ae97..88ec7ebbd 100644
      NULL,
      NULL,
      NULL,
-@@ -1158,7 +1196,7 @@ HSD_GObjEvent ftData_UnkMotionStates4[Ft_Kind_Max] = {
+@@ -1158,7 +1205,7 @@ HSD_GObjEvent ftData_UnkMotionStates4[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -62026,7 +62073,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_LoadSpecialAttrs, ftFx_Init_LoadSpecialAttrs,
      ftCa_Init_LoadSpecialAttrs, ftDk_Init_LoadSpecialAttrs,
      ftKb_Init_LoadSpecialAttrs, ftKp_Init_LoadSpecialAttrs,
-@@ -1184,7 +1222,7 @@ struct StringPair {
+@@ -1184,7 +1231,7 @@ struct StringPair {
      char* b;
  };
  
@@ -62035,7 +62082,7 @@ index c3135ae97..88ec7ebbd 100644
      { ftMr_Init_DatFilename, ftMr_Init_DataName },
      { ftFx_Init_DatFilename, ftFx_Init_DataName },
      { ftCa_Init_DatFilename, ftCa_Init_DataName },
-@@ -1220,7 +1258,7 @@ struct StringPair ftData_803C1F40[Ft_Kind_Max] = {
+@@ -1220,7 +1267,7 @@ struct StringPair ftData_803C1F40[Ft_Kind_Max] = {
      { ftSb_Init_DatFilename, ftSb_Init_DataName },
  };
  
@@ -62044,7 +62091,7 @@ index c3135ae97..88ec7ebbd 100644
      NULL, NULL, NULL, NULL, ftKb_Init_UnkMotionStates5,
      NULL, NULL, NULL, NULL, NULL,
      NULL, NULL, NULL, NULL, NULL,
-@@ -1230,7 +1268,7 @@ Event ftData_UnkMotionStates5[Ft_Kind_Max] = {
+@@ -1230,7 +1277,7 @@ Event ftData_UnkMotionStates5[Ft_Kind_Max] = {
      NULL, NULL, NULL,
  };
  
@@ -62053,7 +62100,7 @@ index c3135ae97..88ec7ebbd 100644
      NULL,
      NULL,
      NULL,
-@@ -1344,7 +1382,7 @@ ftData_UnkModelStruct ftData_UnkIntBoolFunc0 = {
+@@ -1344,7 +1391,7 @@ ftData_UnkModelStruct ftData_UnkIntBoolFunc0 = {
  struct {
      HSD_GObjEvent x0;
      void (*x4)(Fighter_GObj*, int, float frame);
@@ -62062,7 +62109,7 @@ index c3135ae97..88ec7ebbd 100644
      { NULL, NULL },
      { NULL, NULL },
      { NULL, NULL },
-@@ -1353,7 +1391,7 @@ struct {
+@@ -1353,7 +1400,7 @@ struct {
  };
  
  /// Costume and Joint Strings
@@ -62071,7 +62118,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_CostumeStrings, ftFx_Init_CostumeStrings,
      ftCa_Init_CostumeStrings, ftDk_Init_CostumeStrings,
      ftKb_Init_CostumeStrings, ftKp_Init_CostumeStrings,
-@@ -1374,7 +1412,7 @@ Fighter_CostumeStrings* ftData_803C2360[Ft_Kind_Max] = {
+@@ -1374,7 +1421,7 @@ Fighter_CostumeStrings* ftData_803C2360[Ft_Kind_Max] = {
  
  };
  
@@ -62080,7 +62127,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_AnimDatFilename, ftFx_Init_AnimDatFilename,
      ftCa_Init_AnimDatFilename, ftDk_Init_AnimDatFilename,
      ftKb_Init_AnimDatFilename, ftKp_Init_AnimDatFilename,
-@@ -1395,7 +1433,7 @@ char* ftData_803C23E4[Ft_Kind_Max] = {
+@@ -1395,7 +1442,7 @@ char* ftData_803C23E4[Ft_Kind_Max] = {
  };
  
  /// Demo Lookup Strings
@@ -62089,7 +62136,7 @@ index c3135ae97..88ec7ebbd 100644
      &ftMr_Init_DemoMotionFilenames,
      &ftFx_Init_DemoMotionFilenames,
      &ftCa_Init_DemoMotionFilenames,
-@@ -1431,7 +1469,7 @@ Fighter_DemoStrings* ftData_803C2468[Ft_Kind_Max] = {
+@@ -1431,7 +1478,7 @@ Fighter_DemoStrings* ftData_803C2468[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -62098,7 +62145,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_GetMotionFileString,
      NULL,
      NULL,
-@@ -1467,7 +1505,7 @@ Fighter_MotionFileStringGetter ftData_803C24EC[Ft_Kind_Max] = {
+@@ -1467,7 +1514,7 @@ Fighter_MotionFileStringGetter ftData_803C24EC[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -62107,7 +62154,7 @@ index c3135ae97..88ec7ebbd 100644
      ftMr_Init_UnkDemoCallbacks0,
      NULL,
      NULL,
-@@ -1503,7 +1541,7 @@ Fighter_UnkPtrEvent ftData_UnkDemoCallbacks0[Ft_Kind_Max] = {
+@@ -1503,7 +1550,7 @@ Fighter_UnkPtrEvent ftData_UnkDemoCallbacks0[Ft_Kind_Max] = {
      NULL,
  };
  
@@ -62116,7 +62163,7 @@ index c3135ae97..88ec7ebbd 100644
      { 0, 16 }, { 0, 14 }, { 0, 14 }, { 0, 14 }, { 0, 18 }, { 0, 14 },
      { 0, 14 }, { 0, 14 }, { 0, 14 }, { 0, 14 }, { 0, 14 }, { 0, 14 },
      { 0, 14 }, { 0, 14 }, { 0, 14 }, { 0, 14 }, { 0, 14 }, { 0, 16 },
-@@ -1512,7 +1550,7 @@ ftData_UnkCountStruct ftData_UnkIntPairs[Ft_Kind_Max] = {
+@@ -1512,7 +1559,7 @@ ftData_UnkCountStruct ftData_UnkIntPairs[Ft_Kind_Max] = {
      { 0, 14 }, { 0, 15 }, { 0, 14 },
  };
  
@@ -62125,7 +62172,7 @@ index c3135ae97..88ec7ebbd 100644
      1,  3,  4,  8, 5, 12, 6, 17, 10, 15, 14, 14, 7,  2,  9,  11, 13,
      18, 16, 17, 6, 1, 3,  7, -1, 19, 49, -1, -1, -1, -1, 12, -1,
  };
-@@ -1529,6 +1567,20 @@ void ftData_80085560(int idx, int increment)
+@@ -1529,6 +1576,20 @@ void ftData_80085560(int idx, int increment)
  char ftData_assert_msg_0[] = "cant get corps model array!\n";
  char ftData_assert_msg_1[] = "HSD_ArchiveParse error!\n";
  
@@ -62146,7 +62193,7 @@ index c3135ae97..88ec7ebbd 100644
  void ftData_800855C8(FighterKind kind, u8 color)
  {
      int i;
-@@ -1568,7 +1620,7 @@ void ftData_8008572C(FighterKind kind)
+@@ -1568,7 +1629,7 @@ void ftData_8008572C(FighterKind kind)
  {
      if (gFtDataList[kind] == NULL) {
          lbArchive_80017040(NULL, ftData_803C1F40[kind].a, &gFtDataList[kind],
@@ -62155,7 +62202,7 @@ index c3135ae97..88ec7ebbd 100644
      }
  }
  
-@@ -1600,7 +1652,7 @@ void ftData_80085820(FighterKind kind, int costume_id)
+@@ -1600,7 +1661,7 @@ void ftData_80085820(FighterKind kind, int costume_id)
                  &temp_r5->x14_archive,
                  ftData_803C2360[kind][costume_id].dat_filename, temp_r5,
                  ftData_803C2360[kind][costume_id].joint_name, &temp_r5->x4,
@@ -62164,7 +62211,20 @@ index c3135ae97..88ec7ebbd 100644
          } else {
              lbArchive_80017040(
                  &temp_r5->x14_archive,
-@@ -1623,7 +1675,7 @@ void ftData_800858E4(FighterKind kind, int costume_id)
+@@ -1610,6 +1671,12 @@ void ftData_80085820(FighterKind kind, int costume_id)
+             CostumeListsForeachCharacter[kind].costume_list[costume_id].x4 =
+                 NULL;
+         }
++#ifdef MU_NATIVE
++        /* Online: the skin's own file, drawn over the disc's costume (shim/mu_skin_visual.c). */
++        mu_skin_costume_load(kind, costume_id, ftData_803C2360[kind][costume_id].dat_filename,
++                             ftData_803C2360[kind][costume_id].joint_name,
++                             ftData_803C2360[kind][costume_id].matanim_joint_name);
++#endif
+     }
+ }
+ 
+@@ -1623,7 +1690,7 @@ void ftData_800858E4(FighterKind kind, int costume_id)
                  &temp_r5->x14_archive,
                  ftData_803C2360[kind][costume_id].dat_filename, temp_r5,
                  ftData_803C2360[kind][costume_id].joint_name, &temp_r5->x4,
@@ -62173,7 +62233,20 @@ index c3135ae97..88ec7ebbd 100644
          } else {
              lbArchive_80017040(
                  &temp_r5->x14_archive,
-@@ -1667,18 +1719,30 @@ void ftData_80085A14(FighterKind kind)
+@@ -1633,6 +1700,12 @@ void ftData_800858E4(FighterKind kind, int costume_id)
+             CostumeListsForeachCharacter[kind].costume_list[costume_id].x4 =
+                 NULL;
+         }
++#ifdef MU_NATIVE
++        /* Online: the skin's own file, drawn over the disc's costume (shim/mu_skin_visual.c). */
++        mu_skin_costume_load(kind, costume_id, ftData_803C2360[kind][costume_id].dat_filename,
++                             ftData_803C2360[kind][costume_id].joint_name,
++                             ftData_803C2360[kind][costume_id].matanim_joint_name);
++#endif
+     }
+ }
+ 
+@@ -1667,18 +1740,30 @@ void ftData_80085A14(FighterKind kind)
      PAD_STACK(4);
  
      if (ftData_Table_Unk0[kind].data == NULL) {
@@ -62207,7 +62280,7 @@ index c3135ae97..88ec7ebbd 100644
              }
          }
          ftData_Table_Unk0[kind].data = a_head;
-@@ -1690,20 +1754,20 @@ void ftData_80085B10(Fighter* fp)
+@@ -1690,20 +1775,20 @@ void ftData_80085B10(Fighter* fp)
      FighterKind kind = fp->kind;
      fp->x59C = HSD_ObjAlloc(&fighter_x59C_alloc_data);
      fp->x5A0 = HSD_ObjAlloc(&fighter_x59C_alloc_data);
@@ -62232,7 +62305,7 @@ index c3135ae97..88ec7ebbd 100644
      fp->x59C = HSD_ObjAlloc(&fighter_x59C_alloc_data);
      fp->x5A0 = HSD_ObjAlloc(&fighter_x59C_alloc_data);
      fp->x5A4 = 0;
-@@ -1714,14 +1778,14 @@ void ftData_80085B98(Fighter* fp, int arg1, int arg2)
+@@ -1714,14 +1799,14 @@ void ftData_80085B98(Fighter* fp, int arg1, int arg2)
      }
      if (temp_r30 != 0U) {
          for (i = arg1; i <= arg2; i++) {
@@ -62249,7 +62322,101 @@ index c3135ae97..88ec7ebbd 100644
                  temp_r3->x14 = temp_r30 + temp_r3->x4;
              }
          }
-@@ -1737,18 +1801,16 @@ void ftData_80085CD8(Fighter* fp, Fighter* arg1, int msid)
+@@ -1729,6 +1814,93 @@ void ftData_80085B98(Fighter* fp, int arg1, int arg2)
+     }
+ }
+ 
++#ifdef MU_NATIVE
++/* Native (B-1571): a fighter's animation table holds absolute addresses into its animation file
++ * (ftData_80085A14), taken when the file was handed out. When the preloader has moved the file since
++ * (lbDvd_FollowPreloadedFile: a compaction of the animation heap), the table follows it, so the
++ * fighter reads its own animation and not the bytes left at the old place. */
++static void ftData_FollowAnimFile(Fighter* fp, struct Fighter_WaitAnimData* anim, int msid)
++{
++    static u8 logged[FT_KIND_TABLE_MAX];
++    int kind = fp->kind;
++    ftData* data;
++    u8* was;
++    u8* now;
++    u32 i;
++
++    if (fp->ft_data == NULL || fp->x24 != DP(fp->ft_data->xC)) {
++        return;   /* a demo fighter's table (its own demo file) */
++    }
++    if (anim != &fp->x24[msid]) {
++        kind = Ft_Kind_Popo;   /* Nana plays Popo's animation (ftData_80085FD4) */
++    }
++    if (kind < 0 || kind >= FT_KIND_TABLE_MAX) {
++        return;
++    }
++    data = gFtDataList[kind];
++    was = ftData_Table_Unk0[kind].data;
++    if (data == NULL || was == NULL || ftData_803C23E4[kind] == NULL) {
++        return;
++    }
++    now = lbDvd_FollowPreloadedFile(ftData_803C23E4[kind], was);
++    if (now == was || now == NULL) {
++        return;
++    }
++    for (i = 0; i < (u32) ftData_Table_Unk0[kind].count; i++) {
++        struct Fighter_WaitAnimData* entry = &DP(data->xC)[i];
++        if (entry->x8 != 0) {
++            entry->x14 = (uintptr_t) (now + entry->x4);
++        }
++    }
++    ftData_Table_Unk0[kind].data = now;
++    if (!logged[kind]) {
++        logged[kind] = 1;
++        OSReport("fighter kind %d: %s moved in the animation heap (%x to %x); its animation "
++                 "table follows it\n",
++                 kind, ftData_803C23E4[kind], (unsigned) (uintptr_t) was,
++                 (unsigned) (uintptr_t) now);
++    }
++}
++
++/* Native (B-1571): the animation copy just read for a fighter (from the animation heap in ARAM or
++ * from main memory) is not the archive its table entry names: the archive header's file size is not
++ * the entry's size at +8 ("HSD_ArchiveParse: byte-order mismatch"), and the game stopped here. The
++ * animation is read again straight from the fighter's animation file (PlXxAJ.dat) on the disc,
++ * past the animation heap. When that copy is not the archive either (a mod's PlXx.dat whose table
++ * does not match its PlXxAJ.dat), the fighter plays without this animation, as for a table entry
++ * that has none, and the log says so once per fighter. The figatree, or NULL. */
++static FigaTree* ftData_RecoverAnimation(Fighter* fp, int msid,
++                                         struct Fighter_WaitAnimData* anim,
++                                         struct Fighter_x59C_t* buf,
++                                         HSD_Archive* archive)
++{
++    static u8 logged[FT_KIND_TABLE_MAX];
++    const int kind = fp->kind;
++    const char* file =
++        kind >= 0 && kind < FT_KIND_TABLE_MAX ? ftData_803C23E4[kind] : NULL;
++    const bool own =
++        fp->ft_data != NULL && anim == &DP(fp->ft_data->xC)[msid];
++    const u32 header = ((u32) buf->x0[0] << 24) | ((u32) buf->x0[1] << 16) |
++                       ((u32) buf->x0[2] << 8) | buf->x0[3];
++    const bool reread =
++        own && file != NULL && (u32) anim->x8 <= sizeof(buf->x0) &&
++        lbFile_ReadRange(file, (u32) anim->x4, buf->x0, (size_t) anim->x8) &&
++        HSD_ArchiveParse(archive, buf->x0, (size_t) anim->x8) != -1;
++    if (kind >= 0 && kind < FT_KIND_TABLE_MAX && !logged[kind]) {
++        logged[kind] = 1;
++        OSReport("fighter kind %d: animation %d (%x bytes at %x of %s) was not "
++                 "an archive in memory (header %x); %s\n",
++                 kind, msid, (unsigned) anim->x8, (unsigned) anim->x4,
++                 file != NULL ? file : "no animation file",
++                 (unsigned) header,
++                 reread ? "it was read again from the disc file"
++                        : "the fighter plays without it (the fighter file "
++                          "does not match its animation file)");
++    }
++    return reread ? HSD_ArchiveGetPublicAddress(archive, DP(anim->x0)) : NULL;
++}
++#endif
++
+ void ftData_80085CD8(Fighter* fp, Fighter* arg1, int msid)
+ {
+     HSD_Archive sp14;
+@@ -1737,17 +1909,21 @@ void ftData_80085CD8(Fighter* fp, Fighter* arg1, int msid)
      s32 temp_ret_2;
      struct Fighter_x59C_t* temp_r4;
      struct Fighter_WaitAnimData* temp_r3;
@@ -62267,14 +62434,22 @@ index c3135ae97..88ec7ebbd 100644
                  temp_r3_3 = ftData_80086060(fp);
 -                if ((temp_r3_3 != NULL) &&
 -                    (temp_r3->x14 == (u32) temp_r3_3->x5A4))
--                {
-+                if ((temp_r3_3 != NULL) && (temp_r3->x14 == temp_r3_3->x5A4)) {
++#ifdef MU_NATIVE
++                if ((temp_r3_3 != NULL) && (temp_r3->x14 == temp_r3_3->x5A4) &&
++                    temp_r3_3->x590 != NULL)
++#else
++                if ((temp_r3_3 != NULL) && (temp_r3->x14 == temp_r3_3->x5A4))
++#endif
+                 {
                      memcpy(fp->x59C, temp_r3_3->x59C, temp_r3->x8);
                      temp_r4 = fp->x59C;
-                     temp_ret = lbArchiveRelocate(
-@@ -1760,11 +1822,11 @@ void ftData_80085CD8(Fighter* fp, Fighter* arg1, int msid)
+@@ -1759,25 +1935,35 @@ void ftData_80085CD8(Fighter* fp, Fighter* arg1, int msid)
+                             0x9FA, 0, "lbArchiveRelocate error! %x\n", msid);
                      }
                  } else {
++#ifdef MU_NATIVE
++                    ftData_FollowAnimFile(arg1, temp_r3, msid);
++#endif
                      temp_r4_2 = temp_r3->x14;
 -                    if (temp_r4_2 < 0x80000000) {
 +                    if (temp_r4_2 < 0x80000000UL) {
@@ -62286,8 +62461,16 @@ index c3135ae97..88ec7ebbd 100644
                      }
                      temp_ret_2 =
                          HSD_ArchiveParse(&sp14, fp->x59C->x0, temp_r3->x8);
-@@ -1773,11 +1835,11 @@ void ftData_80085CD8(Fighter* fp, Fighter* arg1, int msid)
+                     if (temp_ret_2 == -1) {
++#ifdef MU_NATIVE
++                        fp->x590 = ftData_RecoverAnimation(arg1, msid, temp_r3,
++                                                           fp->x59C, &sp14);
++                        fp->x5A4 = temp_r3->x14;
++                        return;
++#else
+                         HSD_ASSERTREPORT(0xA0F, 0,
                                           "HSD_ArchiveParse error! %x\n", msid);
++#endif
                      }
                  }
 -                fp->x590 = HSD_ArchiveGetPublicAddress(&sp14, temp_r3->x0);
@@ -62300,7 +62483,7 @@ index c3135ae97..88ec7ebbd 100644
          }
      }
  }
-@@ -1789,19 +1851,17 @@ FigaTree* ftData_80085E50(Fighter* arg0, int msid)
+@@ -1789,18 +1975,22 @@ FigaTree* ftData_80085E50(Fighter* arg0, int msid)
      int temp_ret;
      int temp_ret_2;
      struct Fighter_x59C_t* temp_r4;
@@ -62321,14 +62504,22 @@ index c3135ae97..88ec7ebbd 100644
                  temp_r3_3 = ftData_80086060(arg0);
 -                if ((temp_r3_3 != NULL) &&
 -                    (temp_r3->x14 == (u32) temp_r3_3->x5A4))
--                {
-+                if ((temp_r3_3 != NULL) && (temp_r3->x14 == temp_r3_3->x5A4)) {
++#ifdef MU_NATIVE
++                if ((temp_r3_3 != NULL) && (temp_r3->x14 == temp_r3_3->x5A4) &&
++                    temp_r3_3->x590 != NULL)
++#else
++                if ((temp_r3_3 != NULL) && (temp_r3->x14 == temp_r3_3->x5A4))
++#endif
+                 {
                      memcpy(arg0->x59C, temp_r3_3->x59C, temp_r3->x8);
                      temp_r4 = arg0->x59C;
-                     temp_ret = lbArchiveRelocate(
-@@ -1813,11 +1873,11 @@ FigaTree* ftData_80085E50(Fighter* arg0, int msid)
+@@ -1812,25 +2002,35 @@ FigaTree* ftData_80085E50(Fighter* arg0, int msid)
+                             0xA30, 0, "lbArchiveRelocate error! %x\n", msid);
                      }
                  } else {
++#ifdef MU_NATIVE
++                    ftData_FollowAnimFile(arg0, temp_r3, msid);
++#endif
                      temp_r4_2 = temp_r3->x14;
 -                    if (temp_r4_2 < 0x80000000) {
 +                    if (temp_r4_2 < 0x80000000UL) {
@@ -62340,8 +62531,16 @@ index c3135ae97..88ec7ebbd 100644
                      }
                      temp_ret_2 =
                          HSD_ArchiveParse(&sp10, arg0->x5A0->x0, temp_r3->x8);
-@@ -1826,11 +1886,11 @@ FigaTree* ftData_80085E50(Fighter* arg0, int msid)
+                     if (temp_ret_2 == -1) {
++#ifdef MU_NATIVE
++                        arg0->x598 = ftData_RecoverAnimation(arg0, msid, temp_r3,
++                                                             arg0->x5A0, &sp10);
++                        arg0->x5A8 = temp_r3->x14;
++                        return arg0->x598;
++#else
+                         HSD_ASSERTREPORT(0xA45, 0,
                                           "HSD_ArchiveParse error! %x\n", msid);
++#endif
                      }
                  }
 -                arg0->x598 = HSD_ArchiveGetPublicAddress(&sp10, temp_r3->x0);
@@ -62354,7 +62553,7 @@ index c3135ae97..88ec7ebbd 100644
          }
          return arg0->x598;
      }
-@@ -1840,11 +1900,11 @@ FigaTree* ftData_80085E50(Fighter* arg0, int msid)
+@@ -1840,11 +2040,11 @@ FigaTree* ftData_80085E50(Fighter* arg0, int msid)
  struct ftData_80085FD4_ret* ftData_80085FD4(Fighter* fp, int msid)
  {
      if (fp->kind == Ft_Kind_Nana &&
@@ -62369,7 +62568,7 @@ index c3135ae97..88ec7ebbd 100644
      }
      return (struct ftData_80085FD4_ret*) &fp->x24[msid];
  }
-@@ -1852,9 +1912,9 @@ struct ftData_80085FD4_ret* ftData_80085FD4(Fighter* fp, int msid)
+@@ -1852,9 +2052,9 @@ struct ftData_80085FD4_ret* ftData_80085FD4(Fighter* fp, int msid)
  Fighter* ftData_80086060(Fighter* fp)
  {
      if (fp->kind == Ft_Kind_Nana &&
@@ -62622,17 +62821,23 @@ index 2b0f190f4..22a6c7b46 100644
  
  #endif
 diff --git a/src/melee/ft/ftdrawcommon.c b/src/melee/ft/ftdrawcommon.c
-index cd8f9169e..b2eabf633 100644
+index cd8f9169e..36929899c 100644
 --- a/src/melee/ft/ftdrawcommon.c
 +++ b/src/melee/ft/ftdrawcommon.c
-@@ -1,3 +1,6 @@
+@@ -1,4 +1,12 @@
 +#if MU_ROGUE  /* rogueMelee + Melee Maker */
 +#include <mu_bm.h>
 +#endif
  #include "ftdrawcommon.h"
++#ifdef MU_NATIVE
++/* shim/mu_skin_visual.c: online, a skin's own model drawn in place of the disc's costume. */
++void mu_skin_draw_begin(HSD_GObj* gobj);
++void mu_skin_draw_end(HSD_GObj* gobj);
++#endif
  
  #include <Runtime/platform.h>
-@@ -22,6 +25,10 @@
+ 
+@@ -22,6 +30,10 @@
  #include <sysdolphin/baselib/cobj.h>
  #include <sysdolphin/baselib/gobj.h>
  #include <sysdolphin/baselib/state.h>
@@ -62643,7 +62848,7 @@ index cd8f9169e..b2eabf633 100644
  
  static U8Vec4 ftDrawCommon_804D3A88 = { 0xFF, 0xFF, 0xFF, 0x80 };
  static U8Vec4 ftDrawCommon_804D3A8C = { 0x80, 0x80, 0xFF, 0x80 };
-@@ -75,6 +82,17 @@ MtxPtr ftDrawCommon_8008051C(HSD_GObj* arg1, MtxPtr arg2)
+@@ -75,6 +87,17 @@ MtxPtr ftDrawCommon_8008051C(HSD_GObj* arg1, MtxPtr arg2)
      return NULL;
  }
  
@@ -62661,7 +62866,7 @@ index cd8f9169e..b2eabf633 100644
  static const GXColor ftDrawCommon_804D836C = { 0xFF, 0xFF, 0xFF, 0xFE };
  static const GXColor ftDrawCommon_804D8370 = { 0xFF, 0xFF, 0xFF, 0xFF };
  
-@@ -98,13 +116,55 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
+@@ -98,13 +121,55 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
  
      fighter = GET_FIGHTER(gobj);
      do_invalidate = false;
@@ -62717,7 +62922,7 @@ index cd8f9169e..b2eabf633 100644
          if (fighter->x221D_b6) {
              for (i = 0; i < (unsigned) fighter->hurt_capsules_len; i++) {
                  if (lbColl_8000A584(&fighter->hurt_capsules[i].capsule, 1,
-@@ -117,6 +177,12 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
+@@ -117,6 +182,12 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
          } else {
              fighter_2 = fighter->x1988;
              if (fighter_2 == 0 && fighter->x198C == 0) {
@@ -62730,7 +62935,7 @@ index cd8f9169e..b2eabf633 100644
                  for (i = 0; i < (unsigned) fighter->hurt_capsules_len; i++) {
                      if (lbColl_8000A244(&fighter->hurt_capsules[i].capsule,
                                          arg1, ftCommon_8007F804(fighter),
-@@ -125,6 +191,11 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
+@@ -125,6 +196,11 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
                          do_invalidate = true;
                      }
                  }
@@ -62742,7 +62947,7 @@ index cd8f9169e..b2eabf633 100644
              } else {
                  if (fighter->x198C == 2 || fighter_2 == 2) {
                      phi_r24 = 2;
-@@ -187,21 +258,23 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
+@@ -187,21 +263,23 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
      }
      if (fighter->x21FC_flag.b2 != 0) {
          itPickup* temp_r24 = &fighter->x294_itPickup;
@@ -62770,7 +62975,7 @@ index cd8f9169e..b2eabf633 100644
                                   arg1, fighter->facing_dir))
          {
              do_invalidate = true;
-@@ -231,6 +304,29 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
+@@ -231,6 +309,29 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
      }
  
      if (!fighter->invisible && !fighter->x221E_b5 && arg2) {
@@ -62800,7 +63005,7 @@ index cd8f9169e..b2eabf633 100644
          ftParts_800750C8(fighter, 1, 0);
          ftParts_800750C8(fighter, 4, 0);
          if (fighter->is_metal || fighter->x2226_b5 || fighter->x2227_b3) {
-@@ -240,6 +336,7 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
+@@ -240,6 +341,7 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
              ftParts_800750C8(fighter, 2, 0);
              ftParts_800750C8(fighter, 0, 1);
          }
@@ -62808,7 +63013,7 @@ index cd8f9169e..b2eabf633 100644
          ftCo_8009F5AC(fighter);
          fighter->x2223_b2 = false;
          fighter->x2227_b7 = true;
-@@ -247,9 +344,22 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
+@@ -247,9 +349,22 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
  
          mtx = ftDrawCommon_8008051C_inline(gobj, &sp54, &v, sp18, sp78);
  
@@ -62831,7 +63036,7 @@ index cd8f9169e..b2eabf633 100644
          }
          ftCo_800C8AF0(fighter);
          ftCo_8009F7F8(fighter);
-@@ -261,7 +371,7 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
+@@ -261,7 +376,7 @@ void ftDrawCommon_800805C8(HSD_GObj* gobj, s32 arg1, bool arg2)
      ftCo_800C2600(gobj, arg1);
  }
  
@@ -62840,7 +63045,17 @@ index cd8f9169e..b2eabf633 100644
  {
      Mtx sp70;
      Mtx sp18;
-@@ -293,9 +403,22 @@ void ftDrawCommon_80080C28(HSD_GObj* gobj, int flag_index)
+@@ -276,6 +391,9 @@ void ftDrawCommon_80080C28(HSD_GObj* gobj, int flag_index)
+     PAD_STACK(4);
+ 
+     fighter = GET_FIGHTER(gobj);
++#ifdef MU_NATIVE
++    mu_skin_draw_begin(gobj);
++#endif
+     if (fighter->x21FC_flag.b7 != 0) {
+         if (!fighter->invisible && !fighter->x221E_b5 && !fighter->x2226_b5) {
+             ftCo_8009F5AC(fighter);
+@@ -293,9 +411,22 @@ void ftDrawCommon_80080C28(HSD_GObj* gobj, int flag_index)
              vmtx = ftDrawCommon_8008051C_inline(gobj, &v1, &v2, sp18, sp70);
  
              jobj = GET_JOBJ(gobj);
@@ -62863,7 +63078,17 @@ index cd8f9169e..b2eabf633 100644
              }
              ftCo_800C8AF0(fighter);
              ftCo_8009F7F8(fighter);
-@@ -368,6 +491,17 @@ static inline void ftDrawCommon_80080E18_inline2(HSD_GObj* gobj, Fighter* old)
+@@ -305,6 +436,9 @@ void ftDrawCommon_80080C28(HSD_GObj* gobj, int flag_index)
+                             HSD_GObj_80390EB8(flag_index), 0);
+         }
+     }
++#ifdef MU_NATIVE
++    mu_skin_draw_end(gobj);
++#endif
+ }
+ 
+ static inline void ftDrawCommon_80080E18_inline0(HSD_GObj* gobj,
+@@ -368,6 +502,17 @@ static inline void ftDrawCommon_80080E18_inline2(HSD_GObj* gobj, Fighter* old)
      Vec3* pos;
  
      MtxPtr matrix = HSD_CObjGetInvViewingMtxPtr(Camera_800310B8());
@@ -62881,7 +63106,7 @@ index cd8f9169e..b2eabf633 100644
      /// @todo this seems to be using the wrong common attributes
      PSMTXMultVec(matrix, (Vec3*) &old->mv.co.walk.fast_anim_frame,
                   &fp->cur_pos);
-@@ -376,11 +510,111 @@ static inline void ftDrawCommon_80080E18_inline2(HSD_GObj* gobj, Fighter* old)
+@@ -376,11 +521,112 @@ static inline void ftDrawCommon_80080E18_inline2(HSD_GObj* gobj, Fighter* old)
      HSD_JObjSetTranslate(jobj, pos);
  }
  
@@ -62990,17 +63215,19 @@ index cd8f9169e..b2eabf633 100644
 +        if (melee_draws) {
 +            mu_refresh_part_matrices(fp);
 +        }
++        mu_skin_draw_begin(gobj);
 +#else
 +    if (!fp->is_sleeping && ftLib_80086A8C(gobj)) {
 +#endif
          switch (Camera_80031060()) {
          case 1:
              if (fp->x2220_b7) {
-@@ -397,7 +631,15 @@ void ftDrawCommon_80080E18(HSD_GObj* gobj, int arg1)
+@@ -397,7 +643,16 @@ void ftDrawCommon_80080E18(HSD_GObj* gobj, int arg1)
              ftDrawCommon_800805C8(gobj, arg1,
                                    fp->x5AC.xC[4] != NULL ? false : true);
          }
 +#ifdef MU_NATIVE
++        mu_skin_draw_end(gobj);
 +        if (widescreen_draws) {
 +            ftDrawCommon_SnapshotRestore(fp);
 +        }
@@ -63012,7 +63239,7 @@ index cd8f9169e..b2eabf633 100644
  }
  
  void ftDrawCommon_80081118(void)
-@@ -412,10 +654,22 @@ void ftDrawCommon_80081118(void)
+@@ -412,10 +667,22 @@ void ftDrawCommon_80081118(void)
  void ftDrawCommon_80081140(void)
  {
      HSD_GObj* gobj = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER];
@@ -95715,10 +95942,10 @@ index 9b1d85cb5..5fecee5ea 100644
  
  union ftPp_MotionVars {
 diff --git a/src/melee/ft/kinds/ftPurin/ftpurin.c b/src/melee/ft/kinds/ftPurin/ftpurin.c
-index 5781099cc..2243d142b 100644
+index 5781099cc..3e7fd3072 100644
 --- a/src/melee/ft/kinds/ftPurin/ftpurin.c
 +++ b/src/melee/ft/kinds/ftPurin/ftpurin.c
-@@ -1,4 +1,17 @@
+@@ -1,4 +1,24 @@
 +#if MU_ROGUE  /* rogueMelee + Melee Maker */
 +#include <mu_bm.h>
 +#endif
@@ -95729,6 +95956,13 @@ index 5781099cc..2243d142b 100644
 +#ifdef MU_NATIVE
 +#include <melee/gm/gm_1601.h>
 +#include <melee/pl/player.h>
++/* shim/mu_skin_visual.c: online, the skin's own hat drawn in place of the costume's. */
++#include <melee/ft/dobjlist.h>
++void mu_skin_accessory_create(HSD_GObj* gobj, HSD_JObj* disc_hat, const char* joint_name, FtPartsDesc* parts);
++void mu_skin_accessory_part(Fighter* fp, int part, int on);
++void mu_skin_accessory_destroy(HSD_GObj* gobj);
++int mu_skin_accessory_draw(HSD_GObj* gobj, HSD_JObj* disc_hat, DObjList* disc_dobjs, MtxPtr mtx, MtxPtr vmtx,
++                           u32 rendermode);
 +#endif
 +#if MU_ROGUE  /* rogueMelee + Melee Maker */
 +#include <mu_bm.h>
@@ -95736,7 +95970,7 @@ index 5781099cc..2243d142b 100644
  
  #include <melee/ft/kinds/ftCommon/forward.h>
  
-@@ -457,51 +470,115 @@ void ftPr_Init_OnUserDataRemove(HSD_GObj* gobj)
+@@ -457,51 +477,126 @@ void ftPr_Init_OnUserDataRemove(HSD_GObj* gobj)
      ftPr_Init_8013C494(gobj);
  }
  
@@ -95834,6 +96068,14 @@ index 5781099cc..2243d142b 100644
 +                         fp->costume_id, &fp->u.pr.x2240, &fp->u.pr.x2240);
 +#endif
          ftCo_8009DC54(fp);
++#ifdef MU_NATIVE
++#if MU_ROGUE  /* rogueMelee */
++        mu_skin_accessory_create(gobj, MU_BMR_Vars(fp, Ft_Kind_Purin)->pr.x223C, ftPr_Init_803D05B4[fp->costume_id],
++                                 &items_shifted->x4);
++#else
++        mu_skin_accessory_create(gobj, fp->u.pr.x223C, ftPr_Init_803D05B4[fp->costume_id], &items_shifted->x4);
++#endif
++#endif
          return;
      }
  
@@ -95847,7 +96089,11 @@ index 5781099cc..2243d142b 100644
  void ftPr_Init_8013C494(HSD_GObj* gobj)
  {
      Fighter* fp = GET_FIGHTER(gobj);
- 
+-
++#ifdef MU_NATIVE
++    mu_skin_accessory_destroy(gobj);
++#endif
++
 +#if MU_ROGUE  /* rogueMelee */
 +    if (MU_BM_Vars(fp, Ft_Kind_Purin)->pr.x223C != NULL) {
 +        HSD_JObjRemoveAll(MU_BM_Vars(fp, Ft_Kind_Purin)->pr.x223C);
@@ -95864,7 +96110,7 @@ index 5781099cc..2243d142b 100644
      }
  }
  
-@@ -509,25 +586,50 @@ void ftPr_Init_UnkMtxFunc0(HSD_GObj* gobj, int arg1, Mtx vmtx)
+@@ -509,25 +604,65 @@ void ftPr_Init_UnkMtxFunc0(HSD_GObj* gobj, int arg1, Mtx vmtx)
  {
      Fighter* fp = GET_FIGHTER(gobj);
  
@@ -95884,6 +96130,18 @@ index 5781099cc..2243d142b 100644
          jobj->flags |=
              JOBJ_USER_DEF_MTX | JOBJ_MTX_INDEP_PARENT | JOBJ_MTX_INDEP_SRT;
          HSD_JObjSetMtxDirty(jobj);
++#ifdef MU_NATIVE
++        /* Online with a skin: the skin's own hat (shim/mu_skin_visual.c). */
++#if MU_ROGUE  /* rogueMelee */
++        if (mu_skin_accessory_draw(gobj, jobj, &MU_BM_Vars(fp, Ft_Kind_Purin)->pr.x2240, mtx, vmtx,
++                                   HSD_GObj_80390EB8(arg1)))
++#else
++        if (mu_skin_accessory_draw(gobj, jobj, &fp->u.pr.x2240, mtx, vmtx, HSD_GObj_80390EB8(arg1)))
++#endif
++        {
++            return;
++        }
++#endif
  
 +#if MU_ROGUE  /* rogueMelee */
 +        HSD_JObjDispAll(MU_BM_Vars(fp, Ft_Kind_Purin)->pr.x223C, vmtx, HSD_GObj_80390EB8(arg1), 0);
@@ -95895,6 +96153,9 @@ index 5781099cc..2243d142b 100644
  
  void ftPr_Init_UnkIntBoolFunc0(Fighter* fp, int arg1, bool arg2)
  {
++#ifdef MU_NATIVE
++    mu_skin_accessory_part(fp, arg1, arg2);   /* online: the skin's hat, by its own tables */
++#endif
 +#if MU_ROGUE  /* rogueMelee */
 +    if (MU_BM_Vars(fp, Ft_Kind_Purin)->pr.x223C) {
 +#else
@@ -95915,7 +96176,7 @@ index 5781099cc..2243d142b 100644
          }
      }
  }
-@@ -536,11 +638,17 @@ HSD_JObj* ftPr_Init_UnkMotionStates6(HSD_GObj* gobj)
+@@ -536,11 +671,17 @@ HSD_JObj* ftPr_Init_UnkMotionStates6(HSD_GObj* gobj)
  {
      Fighter* fp = GET_FIGHTER(gobj);
  
@@ -107879,7 +108140,7 @@ index 4bafe4ed5..93dc8193d 100644
  
  #endif
 diff --git a/src/melee/gm/gm_1A3F.c b/src/melee/gm/gm_1A3F.c
-index 9fc7d6b09..19c2003c0 100644
+index 9fc7d6b09..675cb8ca5 100644
 --- a/src/melee/gm/gm_1A3F.c
 +++ b/src/melee/gm/gm_1A3F.c
 @@ -1,9 +1,15 @@
@@ -107999,7 +108260,7 @@ index 9fc7d6b09..19c2003c0 100644
      lbSnap_8001E27C();
      Toy_803127D4();
      tyDisplay_8031C8B8();
-@@ -129,30 +191,77 @@ void gm_801A4014(GameMode* mode)
+@@ -129,30 +191,81 @@ void gm_801A4014(GameMode* mode)
      GameModeState* state;
      struct stateMachine* sm;
      struct GameSceneInfo* info;
@@ -108025,6 +108286,10 @@ index 9fc7d6b09..19c2003c0 100644
 +        scene = gm_FindGameSceneHandler(info->scene_kind);
 +        goto mu_origin_scene_body;
 +    }
++#endif
++#ifdef MU_NATIVE
++    /* A content view the host changed inside this major (shim/mu_content.c). */
++    mu_content_begin_state(mode->kind);
 +#endif
      preloadState(state);
      if (state->on_enter != NULL) {
@@ -108081,7 +108346,7 @@ index 9fc7d6b09..19c2003c0 100644
      if (!gmMainLib_8046B0F0.resetting) {
          if (state->on_exit != NULL) {
              state->on_exit(state);
-@@ -161,24 +270,38 @@ void gm_801A4014(GameMode* mode)
+@@ -161,24 +274,38 @@ void gm_801A4014(GameMode* mode)
          state_machine.routing.prev_state_id = sm->routing.curr_state_id;
  
          if (sm->routing.next_state_id) {
@@ -108123,7 +108388,7 @@ index 9fc7d6b09..19c2003c0 100644
          gmMainLib_8015FBA4();
          gm_GetAllGameModes();
          memzero(&state_machine, sizeof(state_machine));
-@@ -228,11 +351,17 @@ void gm_SetNewGameModePending(void)
+@@ -228,11 +355,17 @@ void gm_SetNewGameModePending(void)
  
  void gm_SetPendingGameMode(u8 pending_mode)
  {
@@ -108141,7 +108406,7 @@ index 9fc7d6b09..19c2003c0 100644
      state_machine.routing.pending_mode = pending_mode;
      state_machine.pending_mode_change = true;
  }
-@@ -291,6 +420,16 @@ u8 runGameMode(u8 mode_kind)
+@@ -291,6 +424,16 @@ u8 runGameMode(u8 mode_kind)
      struct stateMachine* sm = &state_machine;
      PAD_STACK(2 * 4);
  
@@ -108158,7 +108423,7 @@ index 9fc7d6b09..19c2003c0 100644
      mode = findMode(mode_kind);
  
      state_machine.pending_mode_change = false;
-@@ -298,6 +437,13 @@ u8 runGameMode(u8 mode_kind)
+@@ -298,6 +441,13 @@ u8 runGameMode(u8 mode_kind)
      state_machine.routing.prev_state_id = 0;
      state_machine.routing.next_state_id = 0;
      lbDvd_80018F58(mode->preloaded);
@@ -108172,7 +108437,7 @@ index 9fc7d6b09..19c2003c0 100644
      if (mode->on_load != NULL) {
          mode->on_load();
      }
-@@ -316,13 +462,24 @@ u8 runGameMode(u8 mode_kind)
+@@ -316,13 +466,24 @@ u8 runGameMode(u8 mode_kind)
                  state_machine.routing = state_machine.backup_routing;
              }
          } else {
@@ -108197,7 +108462,7 @@ index 9fc7d6b09..19c2003c0 100644
  }
  
  /// UnclePunch: Scene_Main
-@@ -348,8 +505,33 @@ void gm_801A4510(void)
+@@ -348,8 +509,33 @@ void gm_801A4510(void)
      } else {
          state_machine.routing.curr_mode = GM_BOOT;
      }
@@ -108231,7 +108496,7 @@ index 9fc7d6b09..19c2003c0 100644
      while (true) {
          u8 next_mode = runGameMode(state_machine.routing.curr_mode);
          if (gmMainLib_8046B0F0.resetting) {
-@@ -358,4 +540,13 @@ void gm_801A4510(void)
+@@ -358,4 +544,13 @@ void gm_801A4510(void)
          gamestate->routing.prev_mode = gamestate->routing.curr_mode;
          gamestate->routing.curr_mode = next_mode;
      }
@@ -132577,13 +132842,16 @@ index e5ff149f4..6d9ac4ad2 100644
  
  bool grOnett_801E5768(Vec3* a, int b, HSD_JObj* jobj)
 diff --git a/src/melee/gr/ground.c b/src/melee/gr/ground.c
-index ad559ea8f..7bcb17db6 100644
+index ad559ea8f..7bd89cc89 100644
 --- a/src/melee/gr/ground.c
 +++ b/src/melee/gr/ground.c
-@@ -4,6 +4,10 @@
+@@ -4,6 +4,13 @@
  
  #include <math.h>
  
++#ifdef MU_NATIVE
++void mu_stage_skin_anims(HSD_JObj* root, int model);
++#endif
 +#ifdef MU_NATIVE
 +#include <mu_hp.h>
 +#endif
@@ -132591,7 +132859,7 @@ index ad559ea8f..7bcb17db6 100644
  #include "grbattle.h"
  #include "grbigblue.h"
  #include "grbigblueroute.h"
-@@ -126,10 +130,10 @@
+@@ -126,10 +133,10 @@
  /* 1C0C2C */ static void Ground_801C0C2C(HSD_GObj*);
  /* 1C1CD0 */ static void Ground_801C1CD0(HSD_GObj*);
  /* 1C1D38 */ static void Ground_801C1D38(HSD_GObj*);
@@ -132605,7 +132873,7 @@ index ad559ea8f..7bcb17db6 100644
  /* 1C24F8 */ static bool Ground_801C24F8(StKind stkind, u32, s32*);
  /* 1C28CC */ static void Ground_801C28CC(s32*, StKind stkind);
  /* 1C2BBC */ static void Ground_801C2BBC(Ground_GObj* map_gobj, int index);
-@@ -197,6 +201,46 @@ static StageData* stage_datas[] = {
+@@ -197,6 +204,46 @@ static StageData* stage_datas[] = {
      &grTe_StageData,       &grTe_StageData,       &grTe_StageData,
  };
  
@@ -132652,7 +132920,7 @@ index ad559ea8f..7bcb17db6 100644
  static u8* Ground_804D6950;
  
  static ssize_t const buffer_size = 64;
-@@ -430,13 +474,34 @@ GXColor* Ground_801C06A4(void)
+@@ -430,13 +477,34 @@ GXColor* Ground_801C06A4(void)
      return &x->xC8;
  }
  
@@ -132690,7 +132958,7 @@ index ad559ea8f..7bcb17db6 100644
      }
      switch (arg0) {
      case Gr_Kind_Izumi:
-@@ -456,9 +521,14 @@ void Ground_801C0754(StageIdPair* pair)
+@@ -456,9 +524,14 @@ void Ground_801C0754(StageIdPair* pair)
      s32 arg3;
      Ground_801BFFB0();
      stage_info.grkind = pair->grkind;
@@ -132706,7 +132974,7 @@ index ad559ea8f..7bcb17db6 100644
      Ground_801C28CC(&stage_info.xA0, pair->stkind);
      stage_info.on_touch_line = stage->on_touch_line;
      stage_info.on_check_shadow_render = stage->on_check_shadow_render;
-@@ -467,7 +537,7 @@ void Ground_801C0754(StageIdPair* pair)
+@@ -467,7 +540,7 @@ void Ground_801C0754(StageIdPair* pair)
  
  void Ground_801C0800(StageIdPair* pair)
  {
@@ -132715,7 +132983,7 @@ index ad559ea8f..7bcb17db6 100644
      Ground_801C38D0(stage_info.param->x8, stage_info.param->x14,
                      stage_info.param->x1C, stage_info.param->x18);
      Ground_801C38EC(stage_info.param->x10, stage_info.param->xC);
-@@ -484,17 +554,17 @@ void Ground_801C0800(StageIdPair* pair)
+@@ -484,17 +557,17 @@ void Ground_801C0800(StageIdPair* pair)
      {
          int i;
          if (stage_info.itemdata != NULL) {
@@ -132740,7 +133008,7 @@ index ad559ea8f..7bcb17db6 100644
              }
          }
      }
-@@ -687,7 +757,7 @@ void Ground_801C0C2C(HSD_GObj* arg0)
+@@ -687,7 +760,7 @@ void Ground_801C0C2C(HSD_GObj* arg0)
  
  void Ground_OnLoad(StageIdPair* pair)
  {
@@ -132749,7 +133017,7 @@ index ad559ea8f..7bcb17db6 100644
  }
  
  void Ground_801C0FB8(StageIdPair* pair)
-@@ -698,7 +768,7 @@ void Ground_801C0FB8(StageIdPair* pair)
+@@ -698,7 +771,7 @@ void Ground_801C0FB8(StageIdPair* pair)
          void (*unk8)(s32);
      }* cur;
      void* next;
@@ -132758,7 +133026,7 @@ index ad559ea8f..7bcb17db6 100644
      for (cur = stage_info.x6A4; cur != NULL; cur = next) {
          next = cur->unk0;
          cur->unk8(cur->unk4);
-@@ -711,7 +781,7 @@ void Ground_801C0FB8(StageIdPair* pair)
+@@ -711,7 +784,7 @@ void Ground_801C0FB8(StageIdPair* pair)
  
  void Ground_DemoInit(StageIdPair* pair, s32 arg1)
  {
@@ -132767,7 +133035,7 @@ index ad559ea8f..7bcb17db6 100644
  }
  
  void Ground_801C10B8(HSD_GObj* arg0, HSD_GObjEvent arg1)
-@@ -769,13 +839,13 @@ static HSD_Joint* Ground_801C126C(HSD_Joint* node, s32* depth)
+@@ -769,13 +842,13 @@ static HSD_Joint* Ground_801C126C(HSD_Joint* node, s32* depth)
      if (*depth < 0) {
          return node;
      }
@@ -132785,7 +133053,7 @@ index ad559ea8f..7bcb17db6 100644
              return result;
          }
      }
-@@ -789,11 +859,11 @@ HSD_JObj* Ground_801C13D0(s32 arg0, s32 depth)
+@@ -789,11 +862,11 @@ HSD_JObj* Ground_801C13D0(s32 arg0, s32 depth)
      if (archive != NULL && arg0 < archive->unk4->unkC) {
          HSD_Joint* joint;
          if (depth == 0) {
@@ -132799,7 +133067,7 @@ index ad559ea8f..7bcb17db6 100644
          }
          result = HSD_JObjLoadJoint(joint);
      }
-@@ -803,7 +873,16 @@ HSD_JObj* Ground_801C13D0(s32 arg0, s32 depth)
+@@ -803,7 +876,16 @@ HSD_JObj* Ground_801C13D0(s32 arg0, s32 depth)
  static HSD_JObj* get_jobj_inline(float phi_f0)
  {
      HSD_JObj* jobj;
@@ -132816,7 +133084,7 @@ index ad559ea8f..7bcb17db6 100644
      sp14.scale.x = sp14.scale.y = sp14.scale.z = phi_f0;
      jobj = HSD_JObjLoadJoint(&sp14);
      if (jobj == NULL) {
-@@ -828,7 +907,7 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
+@@ -828,7 +910,7 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
      UnkArchiveStruct* archive;
      HSD_JObj* temp_r3_8;
      Ground* gp;
@@ -132825,7 +133093,7 @@ index ad559ea8f..7bcb17db6 100644
      int phi_r24;
      int i;
  
-@@ -843,6 +922,14 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
+@@ -843,6 +925,14 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
       * @c on_init writes it sees stale heap contents.
       */
      gp = alloc_user_data_ground();
@@ -132840,7 +133108,7 @@ index ad559ea8f..7bcb17db6 100644
      if (gp == NULL) {
          HSD_GObjFree(gobj);
          return NULL;
-@@ -875,7 +962,7 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
+@@ -875,7 +965,7 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
  
      if (map_id < archive->unk4->unkC) {
          archive = grDatFiles_801C6330(map_id);
@@ -132849,7 +133117,7 @@ index ad559ea8f..7bcb17db6 100644
          temp_r23 = HSD_JObjLoadJoint(temp_r24);
          Ground_801C34AC(map_id, temp_r23, temp_r24);
          if (stageinfo->param != NULL) {
-@@ -890,11 +977,11 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
+@@ -890,11 +980,11 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
              OSReport("%s:%d: couldn t get jobj\n", __FILE__, 0x55D);
              return NULL;
          }
@@ -132864,12 +133132,15 @@ index ad559ea8f..7bcb17db6 100644
              new_var2 = temp_r23_2;
              HSD_GObjObject_80390A70(temp_r23_2, HSD_GObj_CameraKind, temp_r27);
              GObj_SetupGXLinkMax(new_var2, &grDisplay_801C5F60, 5);
-@@ -903,10 +990,10 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
+@@ -903,10 +993,13 @@ Ground_GObj* Ground_GetStageGObj(int map_id)
              Ground_801C2BD4(temp_r27);
          }
          HSD_GObjObject_80390A70(gobj, HSD_GObj_JObjKind, new_var);
 -        phi_r24 = archive->unk4->unk8[map_id].x30;
 -        phi_r23 = archive->unk4->unk8[map_id].x2C;
++#ifdef MU_NATIVE
++        mu_stage_skin_anims(temp_r23, map_id);   /* shim/mu_skin_visual.c */
++#endif
 +        phi_r24 = DP(archive->unk4->unk8)[map_id].x30;
 +        phi_r23 = DP(DP(archive->unk4->unk8)[map_id].x2C);
          for (; phi_r24 != 0; phi_r24--, phi_r23++) {
@@ -132878,7 +133149,18 @@ index ad559ea8f..7bcb17db6 100644
                  lb_8000F9F8(temp_r3_8);
              }
          }
-@@ -1053,7 +1140,7 @@ s32 Ground_801C1E18(void)
+@@ -981,6 +1074,10 @@ HSD_GObj* Ground_801C1A20(HSD_Joint* arg0, s32 arg1)
+         return NULL;
+     }
+     HSD_GObjObject_80390A70(temp_r30, HSD_GObj_JObjKind, temp_r3_4);
++#ifdef MU_NATIVE
++    /* A skin drawn over the stage online: its own animations on its copies (shim/mu_skin_visual.c). */
++    mu_stage_skin_anims(temp_r29, arg1);
++#endif
+     HSD_GObj_SetupProc(temp_r30, Ground_801C1CD0, 1);
+     HSD_GObj_SetupProc(temp_r30, Ground_801C1D38, 4);
+     return temp_r30;
+@@ -1053,7 +1150,7 @@ s32 Ground_801C1E18(void)
      return stage_info.unk8C.b2;
  }
  
@@ -132887,7 +133169,7 @@ index ad559ea8f..7bcb17db6 100644
  {
      bool stage_is_something;
      HSD_JObj* jobj;
-@@ -1077,7 +1164,7 @@ HSD_GObj* Ground_801C1E84(void)
+@@ -1077,7 +1174,7 @@ HSD_GObj* Ground_801C1E84(void)
  
  /// void Camera_SetBackgroundColor(u8, u8, u8);     /* extern */
  /// UnkStruct3* grDatFiles_801C6330(int); /* extern */
@@ -132896,7 +133178,7 @@ index ad559ea8f..7bcb17db6 100644
  /// extern s8 HSD_GObj_FogKind;
  /// extern float @330;
  
-@@ -1093,13 +1180,19 @@ static inline HSD_FogDesc* foo(void)
+@@ -1093,13 +1190,19 @@ static inline HSD_FogDesc* foo(void)
      grDatFiles_GetArchive();
      archive = grDatFiles_GetArchive();
      kind = stage_info.grkind;
@@ -132918,7 +133200,7 @@ index ad559ea8f..7bcb17db6 100644
          }
      }
      return NULL;
-@@ -1175,13 +1268,13 @@ f32 Ground_801C20D0(void)
+@@ -1175,13 +1278,13 @@ f32 Ground_801C20D0(void)
  }
  
  typedef struct LightOverrideEntry {
@@ -132934,7 +133216,7 @@ index ad559ea8f..7bcb17db6 100644
  
  static inline bool find_light_override(UnkArchiveStruct* archive,
                                         HSD_LightDesc* desc, bool* b6, bool* b7,
-@@ -1193,8 +1286,8 @@ static inline bool find_light_override(UnkArchiveStruct* archive,
+@@ -1193,8 +1296,8 @@ static inline bool find_light_override(UnkArchiveStruct* archive,
  
      if (count != 0) {
          for (i = 0; i < count; i++) {
@@ -132945,7 +133227,7 @@ index ad559ea8f..7bcb17db6 100644
                  *b6 = arr[i].b;
                  *b7 = arr[i].a;
                  *b5 = arr[i].c;
-@@ -1216,8 +1309,8 @@ static inline bool find_light_override_in_dat(UnkStageDat* dat,
+@@ -1216,8 +1319,8 @@ static inline bool find_light_override_in_dat(UnkStageDat* dat,
      (void) dat;
      if (count != 0) {
          for (i = 0; i < count; i++) {
@@ -132956,7 +133238,7 @@ index ad559ea8f..7bcb17db6 100644
                  *b6 = arr[i].b;
                  *b7 = arr[i].a;
                  *b5 = arr[i].c;
-@@ -1228,21 +1321,22 @@ static inline bool find_light_override_in_dat(UnkStageDat* dat,
+@@ -1228,21 +1331,22 @@ static inline bool find_light_override_in_dat(UnkStageDat* dat,
      return false;
  }
  
@@ -132986,7 +133268,7 @@ index ad559ea8f..7bcb17db6 100644
                  0 &&
              (b6 != 0 || b7 != 0 || b5 != 0))
          {
-@@ -1257,11 +1351,10 @@ LightList** Ground_801C20E0(UnkArchiveStruct* archive, LightList** lightset)
+@@ -1257,11 +1361,10 @@ LightList** Ground_801C20E0(UnkArchiveStruct* archive, LightList** lightset)
      }
  
      out = lightset;
@@ -133001,7 +133283,7 @@ index ad559ea8f..7bcb17db6 100644
              dat = archive->unk4;
              if (find_light_override_in_dat(dat, archive->unk4, desc, &b6, &b7,
                                             &b5) == 0 ||
-@@ -1269,7 +1362,7 @@ LightList** Ground_801C20E0(UnkArchiveStruct* archive, LightList** lightset)
+@@ -1269,7 +1372,7 @@ LightList** Ground_801C20E0(UnkArchiveStruct* archive, LightList** lightset)
              {
                  clean = out;
                  do {
@@ -133010,7 +133292,7 @@ index ad559ea8f..7bcb17db6 100644
                          break;
                      }
                      clean++;
-@@ -1277,19 +1370,19 @@ LightList** Ground_801C20E0(UnkArchiveStruct* archive, LightList** lightset)
+@@ -1277,19 +1380,19 @@ LightList** Ground_801C20E0(UnkArchiveStruct* archive, LightList** lightset)
                  out--;
              } else {
                  if (b6) {
@@ -133036,7 +133318,7 @@ index ad559ea8f..7bcb17db6 100644
                  }
              }
          }
-@@ -1329,7 +1422,7 @@ HSD_Spline* Ground_801C247C(s32 arg0, s32 arg1)
+@@ -1329,7 +1432,7 @@ HSD_Spline* Ground_801C247C(s32 arg0, s32 arg1)
      UnkArchiveStruct* archive = grDatFiles_801C6330(arg0);
      HSD_ASSERT(2017, archive);
      if (archive->unk4 != NULL && arg1 < archive->unk4->unk14) {
@@ -133045,7 +133327,7 @@ index ad559ea8f..7bcb17db6 100644
      } else {
          return NULL;
      }
-@@ -1341,16 +1434,80 @@ static const int BGM_Undefined = -1;
+@@ -1341,16 +1444,80 @@ static const int BGM_Undefined = -1;
  
  static bool Ground_801C24F8(StKind stkind, u32 arg1, s32* arg2)
  {
@@ -133128,7 +133410,7 @@ index ad559ea8f..7bcb17db6 100644
              if (arg1 & 4) {
                  temp_r25 = arg1 & 0x40;
                  switch (phi_r30->x14) {
-@@ -1406,8 +1563,19 @@ static bool Ground_801C24F8(StKind stkind, u32 arg1, s32* arg2)
+@@ -1406,8 +1573,19 @@ static bool Ground_801C24F8(StKind stkind, u32 arg1, s32* arg2)
                      }
                      break;
                  case 6:
@@ -133148,7 +133430,7 @@ index ad559ea8f..7bcb17db6 100644
                      {
                          arg1 |= 2;
                      } else {
-@@ -1415,8 +1583,14 @@ static bool Ground_801C24F8(StKind stkind, u32 arg1, s32* arg2)
+@@ -1415,8 +1593,14 @@ static bool Ground_801C24F8(StKind stkind, u32 arg1, s32* arg2)
                      }
                      break;
                  case 7:
@@ -133163,7 +133445,7 @@ index ad559ea8f..7bcb17db6 100644
                      {
                          arg1 |= 2;
                      } else {
-@@ -1468,9 +1642,41 @@ static bool Ground_801C24F8(StKind stkind, u32 arg1, s32* arg2)
+@@ -1468,9 +1652,41 @@ static bool Ground_801C24F8(StKind stkind, u32 arg1, s32* arg2)
                      stage_info.unk8C.b0 = false;
                  }
              }
@@ -133205,7 +133487,7 @@ index ad559ea8f..7bcb17db6 100644
      HSD_ASSERT(2242, bgm!=BGM_Undefined);
      if (bgm == -2) {
          *arg2 = lbAudioAx_8002305C(Player_GetPlayerCharacter(0), HSD_Randi(2));
-@@ -1493,7 +1699,7 @@ static void panicMissingStageParam(StKind stkind, s32 count)
+@@ -1493,7 +1709,7 @@ static void panicMissingStageParam(StKind stkind, s32 count)
      OSReport("             check StageParam.csv or StageItem.csv, stdata.c\n");
      {
          ssize_t i;
@@ -133214,7 +133496,7 @@ index ad559ea8f..7bcb17db6 100644
          for (i = 0; i < count; i++, p++) {
              OSReport(" stageid=%d\n", p->stkind);
          }
-@@ -1504,7 +1710,7 @@ static void panicMissingStageParam(StKind stkind, s32 count)
+@@ -1504,7 +1720,7 @@ static void panicMissingStageParam(StKind stkind, s32 count)
  
  void Ground_801C28CC(s32* arg0, StKind stkind)
  {
@@ -133223,7 +133505,7 @@ index ad559ea8f..7bcb17db6 100644
      ssize_t count = stage_info.param->stage_param_count;
      ssize_t i;
  
-@@ -1512,14 +1718,33 @@ void Ground_801C28CC(s32* arg0, StKind stkind)
+@@ -1512,14 +1728,33 @@ void Ground_801C28CC(s32* arg0, StKind stkind)
          if (param->stkind == stkind) {
              s32 j;
              for (j = 0; 35 > j; j++) {
@@ -133257,7 +133539,7 @@ index ad559ea8f..7bcb17db6 100644
      panicMissingStageParam(stkind, count);
  }
  
-@@ -1530,7 +1755,7 @@ s32* Ground_801C2AD8(void)
+@@ -1530,7 +1765,7 @@ s32* Ground_801C2AD8(void)
  
  float Ground_801C2AE8(StKind stkind)
  {
@@ -133266,7 +133548,7 @@ index ad559ea8f..7bcb17db6 100644
      int i;
      for (i = 0; i < stage_info.param->stage_param_count; i++) {
          if (phi_r5->stkind == stkind) {
-@@ -1538,6 +1763,15 @@ float Ground_801C2AE8(StKind stkind)
+@@ -1538,6 +1773,15 @@ float Ground_801C2AE8(StKind stkind)
          }
          phi_r5 += 1;
      }
@@ -133282,7 +133564,7 @@ index ad559ea8f..7bcb17db6 100644
      OSReport("%s:%d: not found stage param in DAT\n", __FILE__, 0x927);
      while (1) {
      }
-@@ -1639,7 +1873,7 @@ bool Ground_801C2D24(enum_t arg0, Vec3* arg1)
+@@ -1639,7 +1883,7 @@ bool Ground_801C2D24(enum_t arg0, Vec3* arg1)
      return false;
  }
  
@@ -133291,7 +133573,7 @@ index ad559ea8f..7bcb17db6 100644
  {
      u8 _[4];
      bool result = false;
-@@ -1648,8 +1882,8 @@ bool Ground_801C2ED0(HSD_JObj* jobj, s32 arg1)
+@@ -1648,8 +1892,8 @@ bool Ground_801C2ED0(HSD_JObj* jobj, s32 arg1)
      int i;
      int max;
      if (temp_r3 != NULL) {
@@ -133302,7 +133584,7 @@ index ad559ea8f..7bcb17db6 100644
          for (i = 0; i < max; i++, cur++) {
              mpLib_800552B0(cur->x, jobj, cur->z);
              mpLib_80055E9C(cur->x);
-@@ -1657,8 +1891,8 @@ bool Ground_801C2ED0(HSD_JObj* jobj, s32 arg1)
+@@ -1657,8 +1901,8 @@ bool Ground_801C2ED0(HSD_JObj* jobj, s32 arg1)
              result = true;
          }
      }
@@ -133313,7 +133595,7 @@ index ad559ea8f..7bcb17db6 100644
      for (i = 0; i < max; i++, cur++) {
          if (cur->y == arg1) {
              mpLib_800552B0(cur->x, jobj, cur->z);
-@@ -1673,7 +1907,7 @@ bool Ground_801C2ED0(HSD_JObj* jobj, s32 arg1)
+@@ -1673,7 +1917,7 @@ bool Ground_801C2ED0(HSD_JObj* jobj, s32 arg1)
  
  static s16 Ground_804D6954;
  
@@ -133322,7 +133604,7 @@ index ad559ea8f..7bcb17db6 100644
  {
      StageData* stagedata;
      UnkArchiveStruct* archive;
-@@ -1696,7 +1930,7 @@ bool Ground_801C2FE0(Ground_GObj* arg0)
+@@ -1696,7 +1940,7 @@ bool Ground_801C2FE0(Ground_GObj* arg0)
  
          temp_r3 = mpGetGroundCollJoint();
          Ground_804D6954++;
@@ -133331,7 +133613,7 @@ index ad559ea8f..7bcb17db6 100644
          count = stagedata->joint_count;
          vec = stagedata->joints;
  
-@@ -1712,8 +1946,8 @@ bool Ground_801C2FE0(Ground_GObj* arg0)
+@@ -1712,8 +1956,8 @@ bool Ground_801C2FE0(Ground_GObj* arg0)
          if (archive != NULL) {
              int temp_r30;
  
@@ -133342,7 +133624,7 @@ index ad559ea8f..7bcb17db6 100644
              count = dat->unk24;
  
              for (i = 0; i < count; i++, vec++) {
-@@ -1742,8 +1976,8 @@ bool Ground_801C3128(int gobj_id, void (*arg1)(int))
+@@ -1742,8 +1986,8 @@ bool Ground_801C3128(int gobj_id, void (*arg1)(int))
          /// @todo @c cur cannot be swapped below @c max, hinting at a missing
          /// @c inline function.
          GrJoint* cur;
@@ -133353,7 +133635,7 @@ index ad559ea8f..7bcb17db6 100644
          {
              int i;
              for (i = 0; i < max; i++, cur++) {
-@@ -1755,8 +1989,8 @@ bool Ground_801C3128(int gobj_id, void (*arg1)(int))
+@@ -1755,8 +1999,8 @@ bool Ground_801C3128(int gobj_id, void (*arg1)(int))
              {
                  UnkArchiveStruct* tmp = grDatFiles_801C6330(gobj_id);
                  if (tmp != NULL) {
@@ -133364,7 +133646,7 @@ index ad559ea8f..7bcb17db6 100644
                      for (i = 0; i < max; i++, cur++) {
                          arg1(cur->x);
                          result = true;
-@@ -1802,8 +2036,8 @@ s32 Ground_801C32D4(s32 arg0, s32 arg1)
+@@ -1802,8 +2046,8 @@ s32 Ground_801C32D4(s32 arg0, s32 arg1)
      int i;
      mpGetGroundCollJoint();
      /// @todo Might be an @c inline starting here.
@@ -133375,7 +133657,7 @@ index ad559ea8f..7bcb17db6 100644
      result = -1;
      for (i = 0; i < max; cur++, i++) {
          if (cur->y == arg0 && cur->z == arg1) {
-@@ -1814,8 +2048,8 @@ s32 Ground_801C32D4(s32 arg0, s32 arg1)
+@@ -1814,8 +2058,8 @@ s32 Ground_801C32D4(s32 arg0, s32 arg1)
          UnkArchiveStruct* tmp;
          tmp = grDatFiles_801C6330(arg0);
          if (tmp != NULL) {
@@ -133386,7 +133668,7 @@ index ad559ea8f..7bcb17db6 100644
              for (i = 0; i < max; cur++, i++) {
                  if (cur->z == arg1) {
                      result = cur->x;
-@@ -1837,8 +2071,8 @@ s32 Ground_801C33C0(s32 arg0, s32 arg1)
+@@ -1837,8 +2081,8 @@ s32 Ground_801C33C0(s32 arg0, s32 arg1)
      int i;
      mpGetGroundCollJoint();
      /// @todo Might be an @c inline starting here.
@@ -133397,7 +133679,7 @@ index ad559ea8f..7bcb17db6 100644
      result = -1;
      for (i = 0; i < max; cur++, i++) {
          if (cur->y == arg0 && cur->x == arg1) {
-@@ -1849,8 +2083,8 @@ s32 Ground_801C33C0(s32 arg0, s32 arg1)
+@@ -1849,8 +2093,8 @@ s32 Ground_801C33C0(s32 arg0, s32 arg1)
          UnkArchiveStruct* tmp;
          tmp = grDatFiles_801C6330(arg0);
          if (tmp != NULL) {
@@ -133408,7 +133690,7 @@ index ad559ea8f..7bcb17db6 100644
              for (i = 0; i < max; cur++, i++) {
                  if (cur->x == arg1) {
                      result = cur->z;
-@@ -1906,12 +2140,12 @@ void Ground_801C34AC(s32 map_id, HSD_JObj* root, struct HSD_Joint* joint)
+@@ -1906,12 +2150,12 @@ void Ground_801C34AC(s32 map_id, HSD_JObj* root, struct HSD_Joint* joint)
      int entry_count;
      int i;
      struct {
@@ -133425,7 +133707,7 @@ index ad559ea8f..7bcb17db6 100644
      int prev_index;
      int target;
      int j;
-@@ -1933,10 +2167,10 @@ void Ground_801C34AC(s32 map_id, HSD_JObj* root, struct HSD_Joint* joint)
+@@ -1933,10 +2177,10 @@ void Ground_801C34AC(s32 map_id, HSD_JObj* root, struct HSD_Joint* joint)
          return;
      }
      i = 0;
@@ -133438,7 +133720,7 @@ index ad559ea8f..7bcb17db6 100644
                  break;
              }
          } else {
-@@ -1946,9 +2180,9 @@ void Ground_801C34AC(s32 map_id, HSD_JObj* root, struct HSD_Joint* joint)
+@@ -1946,9 +2190,9 @@ void Ground_801C34AC(s32 map_id, HSD_JObj* root, struct HSD_Joint* joint)
          i++;
      }
      count = entry->pair_count;
@@ -133450,7 +133732,7 @@ index ad559ea8f..7bcb17db6 100644
          if (prev_index > target || prev_index == -1) {
              jobj = root;
              i = 0;
-@@ -1981,7 +2215,7 @@ void Ground_801C34AC(s32 map_id, HSD_JObj* root, struct HSD_Joint* joint)
+@@ -1981,7 +2225,7 @@ void Ground_801C34AC(s32 map_id, HSD_JObj* root, struct HSD_Joint* joint)
              i++;
          }
          prev_index = i;
@@ -133459,7 +133741,7 @@ index ad559ea8f..7bcb17db6 100644
          pair += 2;
      }
  }
-@@ -1993,9 +2227,9 @@ void Ground_801C36F4(int map_id, HSD_JObj* root, UNK_T joint)
+@@ -1993,9 +2237,9 @@ void Ground_801C36F4(int map_id, HSD_JObj* root, UNK_T joint)
      UnkArchiveStruct* archive;
      int entry_count;
      struct {
@@ -133471,7 +133753,7 @@ index ad559ea8f..7bcb17db6 100644
      int i;
      u32 unused[4];
  
-@@ -2012,21 +2246,19 @@ void Ground_801C36F4(int map_id, HSD_JObj* root, UNK_T joint)
+@@ -2012,21 +2256,19 @@ void Ground_801C36F4(int map_id, HSD_JObj* root, UNK_T joint)
          return;
      }
      i = 0;
@@ -133503,7 +133785,7 @@ index ad559ea8f..7bcb17db6 100644
      for (i = 0; i < 0x57 * 3; i++) {
          jobj = stage_info.x280[i];
          (void) jobj;
-@@ -2511,11 +2743,11 @@ bool Ground_801C43C4(void* arg0)
+@@ -2511,11 +2753,11 @@ bool Ground_801C43C4(void* arg0)
      struct GroundShadowEntry* phi_r4;
      int i;
      tmp = grDatFiles_GetArchive()->unk4;
@@ -133517,7 +133799,7 @@ index ad559ea8f..7bcb17db6 100644
                  if (phi_r4->flag) {
                      return true;
                  } else {
-@@ -2582,7 +2814,7 @@ static void Ground_801C461C(HSD_GObj* gobj)
+@@ -2582,7 +2824,7 @@ static void Ground_801C461C(HSD_GObj* gobj)
      Ground_801C445C(gobj->hsd_obj);
  }
  
@@ -133526,7 +133808,7 @@ index ad559ea8f..7bcb17db6 100644
  {
      HSD_LObj_803668EC(gobj->hsd_obj);
      HSD_LObjSetupInit(HSD_CObjGetCurrent());
-@@ -2595,12 +2827,12 @@ static void Ground_801C4640(HSD_GObj* gobj, int unused)
+@@ -2595,12 +2837,12 @@ static void Ground_801C4640(HSD_GObj* gobj, int unused)
      NULL,
  };
  
@@ -133543,7 +133825,7 @@ index ad559ea8f..7bcb17db6 100644
  
  /* 3E0680 */ static HSD_LightDesc Ground_803E0680 = {
      NULL,
-@@ -2608,9 +2840,9 @@ static void Ground_801C4640(HSD_GObj* gobj, int unused)
+@@ -2608,9 +2850,9 @@ static void Ground_801C4640(HSD_GObj* gobj, int unused)
      (1 << 0) | (1 << 2) | (1 << 3),
      0,
      { 0xFF, 0xFF, 0xFF, 0xFF },
@@ -133555,7 +133837,7 @@ index ad559ea8f..7bcb17db6 100644
  };
  
  /* 3E069C */ static HSD_LightAnim Ground_803E069C[] = { 0 };
-@@ -2619,27 +2851,27 @@ static void Ground_801C4640(HSD_GObj* gobj, int unused)
+@@ -2619,27 +2861,27 @@ static void Ground_801C4640(HSD_GObj* gobj, int unused)
  };
  
  /* 4D450C */ static LightList Ground_804D450C = {
@@ -133595,7 +133877,7 @@ index ad559ea8f..7bcb17db6 100644
          void* callback;
      } r28_carrier;
      Vec3 sp10; /* compiler-managed */
-@@ -2647,25 +2879,31 @@ void Ground_801C466C(void)
+@@ -2647,25 +2889,31 @@ void Ground_801C466C(void)
      int count;
      HSD_GObj* temp_r3;
      HSD_LObj* temp_r3_2;
@@ -133632,7 +133914,7 @@ index ad559ea8f..7bcb17db6 100644
              goto light_selected;
          }
          callbacks++;
-@@ -2720,10 +2958,10 @@ light_selected:
+@@ -2720,10 +2968,10 @@ light_selected:
                      AOBJ_ARG_AF, 1.0);
      var_r27_2 = r28_carrier.lights;
      var_r26_2 = temp_r3_2;
@@ -133645,7 +133927,7 @@ index ad559ea8f..7bcb17db6 100644
                  if (var_r26_2->aobj != NULL) {
                      HSD_AObjSetFlags(var_r26_2->aobj, AOBJ_LOOP);
                  }
-@@ -2763,7 +3001,7 @@ HSD_GObj* Ground_801C498C(void)
+@@ -2763,7 +3011,7 @@ HSD_GObj* Ground_801C498C(void)
      return gobj;
  }
  
@@ -133654,7 +133936,7 @@ index ad559ea8f..7bcb17db6 100644
  {
      UnkArchiveStruct* archive = grDatFiles_GetArchive();
      if (stage_info.map_plit != NULL) {
-@@ -2822,7 +3060,7 @@ void Ground_801C4A08(HSD_GObj* gobj)
+@@ -2822,7 +3070,7 @@ void Ground_801C4A08(HSD_GObj* gobj)
          archive = grDatFiles_801C6330(gp->map_id);
          if (archive != NULL) {
              Ground_801C36F4(gp->map_id, jobj,
@@ -133663,7 +133945,7 @@ index ad559ea8f..7bcb17db6 100644
          }
      }
      HSD_GObjFree(gobj);
-@@ -3041,7 +3279,7 @@ void Ground_801C4FAC(HSD_CObj* cobj)
+@@ -3041,7 +3289,7 @@ void Ground_801C4FAC(HSD_CObj* cobj)
                  dz = sp2C.z;
                  dz -= sp20.z;
                  dx2 = dx * dx;
@@ -133672,7 +133954,7 @@ index ad559ea8f..7bcb17db6 100644
                  dz2 = dz * dz;
                  phi_f30 = sqrtf_store(dx2 + dy2 + dz2, &sqrt_tmp[0]);
                  if (phi_f30 < 10) {
-@@ -3227,30 +3465,24 @@ s32 Ground_801C5840(void)
+@@ -3227,30 +3475,24 @@ s32 Ground_801C5840(void)
      return stage_info.x6E4[i];
  }
  
@@ -133712,7 +133994,7 @@ index ad559ea8f..7bcb17db6 100644
  
  Item_GObj* Ground_801C58E0(s32 arg0, s32 arg1)
  {
-@@ -3263,23 +3495,13 @@ Item_GObj* Ground_801C58E0(s32 arg0, s32 arg1)
+@@ -3263,23 +3505,13 @@ Item_GObj* Ground_801C58E0(s32 arg0, s32 arg1)
      return result;
  }
  
@@ -133738,7 +134020,7 @@ index ad559ea8f..7bcb17db6 100644
      int i, j, out_idx;
      UnkArchiveStruct* archive;
      const size_t vals_count = 32;
-@@ -3290,11 +3512,11 @@ int Ground_801C5940(void)
+@@ -3290,11 +3522,11 @@ int Ground_801C5940(void)
      if (archive->unk4->unk4 == 0) {
          return -1;
      }
@@ -133752,7 +134034,7 @@ index ad559ea8f..7bcb17db6 100644
              if (val >= 220 && val < 252 && (unsigned) out_idx < vals_count) {
                  vals[out_idx] = val;
                  out_idx++;
-@@ -3341,6 +3563,13 @@ bool Ground_801C5ABC(void)
+@@ -3341,6 +3573,13 @@ bool Ground_801C5ABC(void)
  
  u32 Ground_801C5AD0(s32 i)
  {
@@ -133766,7 +134048,7 @@ index ad559ea8f..7bcb17db6 100644
      return stage_datas[i]->flags2;
  }
  
-@@ -3360,3 +3589,19 @@ void Ground_801C5AEC(Vec3* v, Vec3* arg1, Vec3* arg2, Vec3* arg3)
+@@ -3360,3 +3599,19 @@ void Ground_801C5AEC(Vec3* v, Vec3* arg1, Vec3* arg2, Vec3* arg3)
  
  /// @todo Is this used by base pointer anywhere? Not stripped by mwcc.
  static int unused_ints[] = { 1, 1, 0, 0, 0, 180, 0, 0, 0 };
@@ -175921,7 +176203,7 @@ index 5ea9c63cc..1e01ce507 100644
  
  /// SetTimerAnimation
 diff --git a/src/melee/lb/lbdvd.c b/src/melee/lb/lbdvd.c
-index 116b1407a..e794061a0 100644
+index 116b1407a..55ecfb094 100644
 --- a/src/melee/lb/lbdvd.c
 +++ b/src/melee/lb/lbdvd.c
 @@ -1,10 +1,19 @@
@@ -175945,7 +176227,7 @@ index 116b1407a..e794061a0 100644
  #include "types.h"
  #include <dolphin/dvd.h>
  #include <melee/db/db.h>
-@@ -15,6 +24,47 @@
+@@ -15,6 +24,83 @@
  #include <melee/pl/player.h>
  #include <sysdolphin/baselib/debug.h>
  
@@ -175988,12 +176270,48 @@ index 116b1407a..e794061a0 100644
 +    }
 +    return false;
 +}
++
++/* Native (B-1571): where a raw preloaded file (a fighter's PlXxAJ.dat in the AllA heap) is now.
++ * Before the preloader caches the next file into a heap it compacts that heap (cleanupPreloadHeap),
++ * and only parsed archives stay in place (lbDvd_IsPreloadBlockPinned): a raw file a fighter already
++ * reads from can move toward the heap start under it, and while the move runs its new place is not
++ * written yet. The fighter kept the address it was handed (its animation table, ftdata.c) and read
++ * zeros or another file's bytes there ("HSD_ArchiveParse: byte-order mismatch", ftdata.c:1885).
++ * This waits for a running compaction of the file's heap and returns where the file is; addr
++ * itself when the file is not a raw preloaded one. */
++void* lbDvd_FollowPreloadedFile(const char* basename, void* addr)
++{
++    int entry_num = DVDConvertPathToEntrynum(lbFileGetFullName(basename));
++    int i;
++
++    if (entry_num == -1) {
++        return addr;
++    }
++    for (i = 0; i < (int) ARRAY_SIZE(preloadCache.entries); i++) {
++        PreloadEntry* entry = &preloadCache.entries[i];
++        if (entry->state != 3 || entry->entry_num != entry_num ||
++            entry->raw_data == NULL || entry->archive != NULL)
++        {
++            continue;
++        }
++        while (preloadCache.persistent_heap == entry->heap) {
++            lb_800195D0();
++        }
++        if (entry->state != 3 || entry->entry_num != entry_num ||
++            entry->raw_data == NULL)
++        {
++            return addr;
++        }
++        return entry->raw_data->addr;
++    }
++    return addr;
++}
 +#endif
 +
  /* 0189EC */ static void lbDvd_800189EC(int);
  
  void lbDvd_SetupVsPreloadCache(void)
-@@ -24,13 +74,8 @@ void lbDvd_SetupVsPreloadCache(void)
+@@ -24,13 +110,8 @@ void lbDvd_SetupVsPreloadCache(void)
      lbDvd_80017700(4);
  }
  
@@ -176008,7 +176326,7 @@ index 116b1407a..e794061a0 100644
      if (entry->archive != NULL) {
          lbHeap_80015CA8(entry->heap, entry->archive->addr);
      }
-@@ -39,6 +84,16 @@ void lbDvd_800174E8(int index)
+@@ -39,6 +120,16 @@ void lbDvd_800174E8(int index)
      }
      *entry = lbDvd_803BA68C;
  }
@@ -176025,7 +176343,7 @@ index 116b1407a..e794061a0 100644
  #ifdef MUST_MATCH
  #pragma pop
  #endif
-@@ -222,6 +277,10 @@ void lbDvd_80017960(void)
+@@ -222,6 +313,10 @@ void lbDvd_80017960(void)
              }
          }
      }
@@ -176036,7 +176354,7 @@ index 116b1407a..e794061a0 100644
  }
  
  static void lbDvd_80017A80(u32 unused)
-@@ -230,27 +289,24 @@ static void lbDvd_80017A80(u32 unused)
+@@ -230,27 +325,24 @@ static void lbDvd_80017A80(u32 unused)
      lbDvd_80017CC4();
  }
  
@@ -176073,7 +176391,7 @@ index 116b1407a..e794061a0 100644
      return lbHeap_80015D6C(heap, lbDvd_80017A80, heap);
  }
  
-@@ -262,7 +318,7 @@ void lbDvd_CachePreloadedFile(s32 index)
+@@ -262,7 +354,7 @@ void lbDvd_CachePreloadedFile(s32 index)
      entry = &preloadCache.entries[index];
      preloadEntry = entry;
  
@@ -176082,7 +176400,7 @@ index 116b1407a..e794061a0 100644
  
      if (heap == 0) {
          preloadCache.persistent_heap = 6;
-@@ -272,6 +328,37 @@ void lbDvd_CachePreloadedFile(s32 index)
+@@ -272,6 +364,37 @@ void lbDvd_CachePreloadedFile(s32 index)
          if (preloadEntry->size == 0) {
              preloadEntry->size = lbFile_8001634C(preloadEntry->entry_num);
          }
@@ -176120,7 +176438,7 @@ index 116b1407a..e794061a0 100644
          preloadEntry->raw_data = lbHeap_80015BD0(
              preloadEntry->heap, OSRoundUp32B(preloadEntry->size));
          if (preloadEntry->type == 2 || preloadEntry->type == 3 ||
-@@ -290,7 +377,7 @@ void lbDvd_CachePreloadedFile(s32 index)
+@@ -290,7 +413,7 @@ void lbDvd_CachePreloadedFile(s32 index)
              lbFile_800164A4(preloadEntry->entry_num,
                              (uintptr_t) preloadEntry->raw_data->addr,
                              &preloadEntry->size, 2, lbDvd_80017E64,
@@ -176129,7 +176447,7 @@ index 116b1407a..e794061a0 100644
          }
      }
  }
-@@ -332,7 +419,7 @@ void lbDvd_80017CC4(void)
+@@ -332,7 +455,7 @@ void lbDvd_80017CC4(void)
      }
  }
  
@@ -176138,7 +176456,7 @@ index 116b1407a..e794061a0 100644
  {
      PreloadEntry* preloadEntry = &preloadCache.entries[index];
      if (cancelflag != 0) {
-@@ -361,7 +448,13 @@ void* lbDvd_GetPreloadedArchive(ssize_t entry_num)
+@@ -361,7 +484,13 @@ void* lbDvd_GetPreloadedArchive(ssize_t entry_num)
          }
      }
  
@@ -176153,7 +176471,7 @@ index 116b1407a..e794061a0 100644
          OSRestoreInterrupts(interrupt);
          return 0;
      }
-@@ -372,25 +465,30 @@ void* lbDvd_GetPreloadedArchive(ssize_t entry_num)
+@@ -372,25 +501,30 @@ void* lbDvd_GetPreloadedArchive(ssize_t entry_num)
  
      OSRestoreInterrupts(interrupt);
      lbDvd_800189EC(entry_num);
@@ -176191,7 +176509,7 @@ index 116b1407a..e794061a0 100644
              break;
  
          default:
-@@ -401,60 +499,48 @@ void* lbDvd_GetPreloadedArchive(ssize_t entry_num)
+@@ -401,60 +535,48 @@ void* lbDvd_GetPreloadedArchive(ssize_t entry_num)
          entry->load_state = 2;
      }
      if (entry->archive) {
@@ -176273,7 +176591,7 @@ index 116b1407a..e794061a0 100644
          }
      }
  }
-@@ -482,12 +568,11 @@ void lbDvd_8001823C(void)
+@@ -482,12 +604,11 @@ void lbDvd_8001823C(void)
          preloadCache.new_scene.mode_scene_changes + 1;
  }
  
@@ -176287,7 +176605,7 @@ index 116b1407a..e794061a0 100644
      for (i = 0; i < (signed) ARRAY_SIZE(preloadCache.entries); i++) {
          entry = &preloadCache.entries[i];
          if (entry->state != 0) {
-@@ -498,18 +583,14 @@ static inline void inline_preload_entries(bool* enabled)
+@@ -498,18 +619,14 @@ static inline void inline_preload_entries(bool* enabled)
      }
  }
  
@@ -176299,18 +176617,18 @@ index 116b1407a..e794061a0 100644
      u8 pad[0x10];
      (void) pad;
 -}
- 
+-
 -static inline void inline_cleanup_entries(void)
 -{
 -    PreloadEntry* cleanup_entry;
 -    int j = 0;
--
+ 
 -    for (; j < (signed) ARRAY_SIZE(preloadCache.entries); j++) {
 +    for (j = 0; j < (signed) ARRAY_SIZE(preloadCache.entries); j++) {
          cleanup_entry = &preloadCache.entries[j];
          if (cleanup_entry->load_score < 0) {
              if (cleanup_entry->state == 1) {
-@@ -540,53 +621,32 @@ void lbDvd_80018254(void)
+@@ -540,53 +657,32 @@ void lbDvd_80018254(void)
      }
  
      preloadCache.new_scene = preloadCache.scene;
@@ -176372,7 +176690,7 @@ index 116b1407a..e794061a0 100644
  int lbDvd_800187F4(int entry_num)
  {
      int result = 0;
-@@ -594,10 +654,10 @@ int lbDvd_800187F4(int entry_num)
+@@ -594,10 +690,10 @@ int lbDvd_800187F4(int entry_num)
      int i;
  
      bool enabled = OSDisableInterrupts();
@@ -176387,7 +176705,7 @@ index 116b1407a..e794061a0 100644
  
      for (i = 0; i < (signed) ARRAY_SIZE(preloadCache.entries); i++) {
          entry = &preloadCache.entries[i];
-@@ -613,7 +673,7 @@ int lbDvd_800187F4(int entry_num)
+@@ -613,7 +709,7 @@ int lbDvd_800187F4(int entry_num)
              continue;
          }
  
@@ -176396,7 +176714,7 @@ index 116b1407a..e794061a0 100644
              result = 1;
              break;
          }
-@@ -624,8 +684,22 @@ int lbDvd_800187F4(int entry_num)
+@@ -624,8 +720,22 @@ int lbDvd_800187F4(int entry_num)
              result = 1;
              break;
          case 3:
@@ -176421,7 +176739,7 @@ index 116b1407a..e794061a0 100644
                  result = 1;
                  break;
              }
-@@ -662,7 +736,13 @@ int lbDvd_80018A2C(u8 arg0)
+@@ -662,7 +772,13 @@ int lbDvd_80018A2C(u8 arg0)
      bool enabled = OSDisableInterrupts();
      int i;
  
@@ -176436,7 +176754,7 @@ index 116b1407a..e794061a0 100644
          entry = &preloadCache.entries[i];
          if (entry->state == 0) {
              continue;
-@@ -748,7 +828,16 @@ void lbDvd_80018C6C(void)
+@@ -748,7 +864,16 @@ void lbDvd_80018C6C(void)
  
  static s32 lbDvd_804D37F4[2] = { 4, 5 };
  
@@ -176454,7 +176772,7 @@ index 116b1407a..e794061a0 100644
  {
      int i;
      int tmp;
-@@ -807,17 +896,9 @@ void lbDvd_80018CF4(int arg0)
+@@ -807,17 +932,9 @@ void lbDvd_80018CF4(int arg0)
          }
          break;
      }
@@ -176476,21 +176794,23 @@ index 116b1407a..e794061a0 100644
  }
  
 diff --git a/src/melee/lb/lbdvd.h b/src/melee/lb/lbdvd.h
-index 6981ae003..c8eeec2c7 100644
+index 6981ae003..126195fe7 100644
 --- a/src/melee/lb/lbdvd.h
 +++ b/src/melee/lb/lbdvd.h
-@@ -6,6 +6,10 @@
+@@ -6,6 +6,12 @@
  
  typedef void (*lbDvd_Callback)(int, int index, int, int);
  
 +#ifdef MU_NATIVE
 +bool lbDvd_IsPreloadBlockPinned(HSD_AllocEntry* block);
++/* Where the raw preloaded file handed out at addr is now (B-1571); addr when it is not one. */
++void* lbDvd_FollowPreloadedFile(const char* basename, void* addr);
 +#endif
 +
  /* 015BD0 */ void* lbDvd_80015BD0(s8, s32);
  /* 01634C */ u32 lbDvd_8001634C(s16);
  /* 0174BC */ void lbDvd_SetupVsPreloadCache(void);
-@@ -20,7 +24,7 @@ typedef void (*lbDvd_Callback)(int, int index, int, int);
+@@ -20,7 +26,7 @@ typedef void (*lbDvd_Callback)(int, int index, int, int);
  /* 017960 */ void lbDvd_80017960(void);
  /* 017AB0 */ void lbDvd_CachePreloadedFile(s32 index);
  /* 017CC4 */ void lbDvd_80017CC4(void);
@@ -176543,7 +176863,7 @@ index 95eec2c2d..000000000
 -
 -#endif
 diff --git a/src/melee/lb/lbfile.c b/src/melee/lb/lbfile.c
-index b3a812755..fcfa0f402 100644
+index b3a812755..64046f6ca 100644
 --- a/src/melee/lb/lbfile.c
 +++ b/src/melee/lb/lbfile.c
 @@ -13,7 +13,8 @@
@@ -176564,12 +176884,28 @@ index b3a812755..fcfa0f402 100644
      } while (!discIsDone());
  }
  
-@@ -116,20 +118,18 @@ size_t lbFileGetSize(const char* basename)
+@@ -116,20 +118,35 @@ size_t lbFileGetSize(const char* basename)
      return lbFile_8001634C(entry_num);
  }
  
 -#define ROUND_UP_32(x) (((x) + 31) & ~31)
--
++#ifdef MU_NATIVE
++bool lbFile_ReadRange(const char* basename, u32 offset, void* dst, size_t size)
++{
++    int entry_num = DVDConvertPathToEntrynum(lbFileGetFullName(basename));
++    size_t length;
++    if (entry_num == -1 || size == 0 || (offset % 32) != 0 || ((uintptr_t) dst % 32) != 0) {
++        return false;
++    }
++    length = lbFile_8001634C(entry_num);
++    if ((size_t) offset >= length || OSRoundUp32B(size) > OSRoundUp32B(length) - offset) {
++        return false;
++    }
++    lbFile_800161C4(entry_num, offset, (uintptr_t) dst, OSRoundUp32B(size), 0x21, 1);
++    return true;
++}
++#endif
+ 
  void lbFile_800164A4(int file, uintptr_t dst, size_t* size, int pri,
 -                     HSD_DevComCallback callback, void* args)
 +                     HSD_DevComCallback callback, uintptr_t args)
@@ -176588,7 +176924,7 @@ index b3a812755..fcfa0f402 100644
  {
      char* filename = lbFileGetFullName(basename);
      int entry_num = DVDConvertPathToEntrynum(filename);
-@@ -144,23 +144,23 @@ void lbFile_80016580(const char* basename, void* dst, size_t* size,
+@@ -144,23 +161,23 @@ void lbFile_80016580(const char* basename, void* dst, size_t* size,
  void lbFile_8001668C(const char* basename, void* dst, size_t* size)
  {
      cancel = false;
@@ -176618,7 +176954,7 @@ index b3a812755..fcfa0f402 100644
  }
  
  bool lbFile_800168A0(int heap_id, const char* basename, void** dst,
-@@ -171,7 +171,7 @@ bool lbFile_800168A0(int heap_id, const char* basename, void** dst,
+@@ -171,7 +188,7 @@ bool lbFile_800168A0(int heap_id, const char* basename, void** dst,
          return true;
      } else {
          cancel = false;
@@ -176677,7 +177013,7 @@ index 12f213951..000000000
 - */
 -void lbFile_80016760(const char* basename, void** dst, size_t* size);
 diff --git a/src/melee/lb/lbfile.h b/src/melee/lb/lbfile.h
-index 427fada1b..71d32b9ba 100644
+index 427fada1b..78ba56c55 100644
 --- a/src/melee/lb/lbfile.h
 +++ b/src/melee/lb/lbfile.h
 @@ -1,3 +1,13 @@
@@ -176694,7 +177030,7 @@ index 427fada1b..71d32b9ba 100644
  #ifndef MELEE_LB_FILE_H
  #define MELEE_LB_FILE_H
  
-@@ -7,15 +17,35 @@
+@@ -7,15 +17,41 @@
  
  void lbFile_800161C4(int file, uintptr_t src, uintptr_t dest, size_t size,
                       int type, int pri);
@@ -176706,6 +177042,12 @@ index 427fada1b..71d32b9ba 100644
 +
 +/// @returns The size in bytes of a specified file
  size_t lbFileGetSize(const char* basename);
++
++#ifdef MU_NATIVE
++/// Native: reads @p size bytes at @p offset of a disc file straight into main memory,
++/// past the preload cache and ARAM. False when the range is not inside the file.
++bool lbFile_ReadRange(const char* basename, u32 offset, void* dst, size_t size);
++#endif
 +
  void lbFile_800164A4(int file, uintptr_t dest, size_t* size, int pri,
 -                     HSD_DevComCallback callback, void* args);
@@ -178400,19 +178742,23 @@ index cb2904eda..2de8b4d75 100644
  
  #endif
 diff --git a/src/melee/lb/lbshadow.c b/src/melee/lb/lbshadow.c
-index 1c015b8bc..d776438c1 100644
+index 1c015b8bc..c072f5b2d 100644
 --- a/src/melee/lb/lbshadow.c
 +++ b/src/melee/lb/lbshadow.c
-@@ -21,7 +21,7 @@
+@@ -20,8 +20,11 @@
+ #include <sysdolphin/baselib/tev.h>
  #include <sysdolphin/baselib/util.h>
  #include <sysdolphin/baselib/video.h>
++#ifdef MU_NATIVE
++HSD_JObj* mu_skin_shadow_jobj(HSD_GObj* gobj);   /* shim/mu_skin_visual.c */
++#endif
  
 -static void splGetCardinalTangent(Vec3* p, Vec3* cp, f32 tension, f32 u)
 +static void splGetCardinalTangent(Vec3* p, Vec3_BE* cp, f32 tension, f32 u)
  {
      f32 u2 = u * u;
      f32 car0, car1, car2, car3;
-@@ -40,7 +40,7 @@ static void splGetCardinalTangent(Vec3* p, Vec3* cp, f32 tension, f32 u)
+@@ -40,7 +43,7 @@ static void splGetCardinalTangent(Vec3* p, Vec3* cp, f32 tension, f32 u)
             (cp[3].z * car3);
  }
  
@@ -178421,7 +178767,7 @@ index 1c015b8bc..d776438c1 100644
  {
      f32 u2 = u * u;
      f32 u_1 = 1.0F - u;
-@@ -55,7 +55,7 @@ static void splGetBSplineTangent(Vec3* p, Vec3* cp, f32 u)
+@@ -55,7 +58,7 @@ static void splGetBSplineTangent(Vec3* p, Vec3* cp, f32 u)
      p->z = (cp[0].z * b0) + (cp[1].z * b1) + (cp[2].z * b2) + (cp[3].z * b3);
  }
  
@@ -178430,7 +178776,7 @@ index 1c015b8bc..d776438c1 100644
  {
      f32 u_1 = u - 1.0F;
      f32 u2 = u * u;
-@@ -74,7 +74,7 @@ static void splGetBezierTangent(Vec3* p, Vec3* cp, f32 u)
+@@ -74,7 +77,7 @@ static void splGetBezierTangent(Vec3* p, Vec3* cp, f32 u)
  
  void lbShadow_8000E9F0(Vec3* p, HSD_Spline* spline, f32 u)
  {
@@ -178439,7 +178785,7 @@ index 1c015b8bc..d776438c1 100644
      s16 idx;
      f32 orig_u;
  
-@@ -94,21 +94,21 @@ void lbShadow_8000E9F0(Vec3* p, HSD_Spline* spline, f32 u)
+@@ -94,21 +97,21 @@ void lbShadow_8000E9F0(Vec3* p, HSD_Spline* spline, f32 u)
          if (orig_u == 1.0F) {
              idx -= 1;
          }
@@ -178465,7 +178811,7 @@ index 1c015b8bc..d776438c1 100644
          splGetCardinalTangent(p, cp, spline->tension, u);
          break;
      }
-@@ -336,7 +336,7 @@ void lbShadow_8000F38C(s32 arg0)
+@@ -336,7 +339,7 @@ void lbShadow_8000F38C(s32 arg0)
      PAD_STACK(0x10);
  
      noLight = 0;
@@ -178474,7 +178820,7 @@ index 1c015b8bc..d776438c1 100644
  
      for (
  #ifdef MUST_MATCH
-@@ -352,13 +352,13 @@ void lbShadow_8000F38C(s32 arg0)
+@@ -352,13 +355,13 @@ void lbShadow_8000F38C(s32 arg0)
      }
  
      {
@@ -178490,16 +178836,21 @@ index 1c015b8bc..d776438c1 100644
                  while (lobj != NULL) {
                      if (lobj->flags & 3) {
                          fallback = lobj;
-@@ -465,7 +465,7 @@ void lbShadow_8000F38C(s32 arg0)
+@@ -465,7 +468,12 @@ void lbShadow_8000F38C(s32 arg0)
                          if (!fp2->invisible && !fp2->x221E_b5 &&
                              fp2->x5AC.xC[1] != NULL)
                          {
 -                            HSD_JObj* jobj = (HSD_JObj*) gobj->hsd_obj;
++#ifdef MU_NATIVE
++                            /* online, a skin's own model (shim/mu_skin_visual.c) */
++                            HSD_JObj* jobj = mu_skin_shadow_jobj(gobj);
++#else
 +                            HSD_JObj* jobj = gobj->hsd_obj;
++#endif
                              HSD_ShadowAddObject(fp2->x20A4.shadow, jobj);
                              lobj = (HSD_LObj*) 1;
                          }
-@@ -518,8 +518,7 @@ void lbShadow_8000F38C(s32 arg0)
+@@ -518,8 +526,7 @@ void lbShadow_8000F38C(s32 arg0)
                                          0);
  
                      {
@@ -178509,7 +178860,7 @@ index 1c015b8bc..d776438c1 100644
                              f32 scale = cm->target_ext.v.z;
                              f32 top = 1.2f * scale;
                              f32 bot = 1.2f * -scale;
-@@ -528,8 +527,7 @@ void lbShadow_8000F38C(s32 arg0)
+@@ -528,8 +535,7 @@ void lbShadow_8000F38C(s32 arg0)
                              if (HSD_ViewingRectCheck(&rect) != 0) {
                                  break;
                              }

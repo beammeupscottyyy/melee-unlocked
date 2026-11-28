@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 import os
+import random
 import socket
 import socketserver
 import struct
@@ -43,6 +44,8 @@ class State:
         self.next_room = 1
         self.allowed = None      # /api/native/builds: None answers 404 (YouGame said nothing)
         self.lobby_seats = 'four'   # how a six-seat ask is answered (fake_lobby.py)
+        self.queue_tickets = {}  # Doubles: a home's queue ticket -> {user, home, generation, ...}
+        self.dqueue = []         # Doubles: the searching homes' queue sockets, oldest first
 
     def log(self, **entry):
         entry['at'] = round(time.time(), 3)
@@ -169,6 +172,28 @@ class Handler(socketserver.BaseRequestHandler):
             lobby = q.get('lobby') or {}
             friends = q.get('queue') == 'private' and isinstance(q.get('room'), str) and \
                 'friends-lobby-1' in str(lobby.get('compatibility', ''))
+            doubles_home = q.get('queue') == 'private' and isinstance(q.get('room'), str) and \
+                str(lobby.get('compatibility', '')).startswith('doubles-lobby-1:')
+            if doubles_home:
+                with s.lock:
+                    room = s.rooms.setdefault(q['room'], {'conns': []})
+                    if 'lobby' not in room:
+                        room['lobby'] = fake_lobby.DoublesHome(s.log)
+                        s.log(route='doubles-home', room=q['room'])
+                host = headers.get('host', '127.0.0.1')
+                return 200, {'url': f'ws://{host}', 'ticket': 'tk-' + user['id'], 'room': q['room'], 'queue': 'private',
+                             'player': {'id': user['id']}, 'rank': 'Unranked'}
+            if isinstance(q.get('party_room'), str) and str(lobby.get('compatibility', '')).startswith('doubles-lobby-1:'):
+                # The home's search (friends::doubles_queue_ticket): a ticket for the queue socket, no room.
+                with s.lock:
+                    s.next_conn = getattr(s, 'next_conn', 0) + 1
+                    tk = f"tk-{user['id']}~q{s.next_conn}"
+                    s.queue_tickets[tk] = {'user': user['id'], 'home': q['party_room'], 'generation': q.get('partySearch'),
+                                           'humans': (q.get('party') or {}).get('n', 1), 'local_partner': q.get('local_partner')}
+                s.log(route='doubles-queue-ticket', user=user['id'], home=q['party_room'], party=q.get('party'),
+                      local_partner=q.get('local_partner'), max_local=lobby.get('maxLocalPlayers'))
+                host = headers.get('host', '127.0.0.1')
+                return 200, {'url': f'ws://{host}', 'ticket': tk, 'queue': 'casual', 'player': {'id': user['id']}, 'rank': 'Unranked'}
             if friends:
                 asked = lobby.get('seats') == 6
                 if asked and s.lobby_seats == 'refuse':
@@ -182,6 +207,16 @@ class Handler(socketserver.BaseRequestHandler):
                         s.log(route='lobby-room', room=q['room'], seats=seats, asked_six=asked)
                 host = headers.get('host', '127.0.0.1')
                 return 200, {'url': f'ws://{host}', 'ticket': 'tk-' + user['id'], 'room': q['room'], 'queue': 'private',
+                             'player': {'id': user['id']}, 'rank': 'Unranked'}
+            if q.get('queue') == 'private' and isinstance(q.get('room'), str):
+                # A room named by its code that is not a Friends lobby (the arena's room, a Lobby, a door): that
+                # room itself. Each ticket opens its own connection (one player may hold a door and a lobby).
+                with s.lock:
+                    s.next_conn = getattr(s, 'next_conn', 0) + 1
+                    serial = s.next_conn
+                s.log(route='room-ticket', user=user['id'], room=q['room'], public=bool(q.get('public')))
+                host = headers.get('host', '127.0.0.1')
+                return 200, {'url': f'ws://{host}', 'ticket': f"tk-{user['id']}~{serial}", 'room': q['room'], 'queue': 'private',
                              'player': {'id': user['id']}, 'rank': 'Unranked'}
             with s.lock:
                 if 'direct' in q:   # Direct: both name each other's code
@@ -212,16 +247,28 @@ class Handler(socketserver.BaseRequestHandler):
         code = path.rsplit('/', 1)[-1]
         ticket = query.get('ticket', '')
         conn = Conn(sock, ticket.replace('tk-', 'c-'))
+        if code == 'match':
+            return doubles_queue(sock, conn, ticket)
         with s.lock:
             room = s.rooms.setdefault(code, {'conns': []})
             room['conns'] = [c for c in room['conns'] if c.id != conn.id] + [conn]
             conns = list(room['conns'])
         s.log(route='room-open', room=code, conn=conn.id, seats=len(conns))
 
-        def roster(cs):
-            return [{'id': c.id, 'connectionId': c.id, 'slot': i, 'localIndex': 0, 'user': c.id, 'hn': True, 'name': c.id}
-                    for i, c in enumerate(cs)]
         lobby = room.get('lobby')
+
+        def player_of(cid):
+            return cid[2:].split('~')[0] if cid.startswith('c-') else cid
+
+        def roster(cs):
+            if lobby:
+                return [{'id': c.id, 'connectionId': c.id, 'slot': i, 'localIndex': 0, 'user': c.id, 'hn': True, 'name': c.id}
+                        for i, c in enumerate(cs)]
+            return [{'id': player_of(c.id), 'connectionId': c.id, 'slot': i, 'localIndex': 0, 'user': player_of(c.id), 'hn': True,
+                     'name': player_of(c.id).replace('user-', '').split('@')[0]} for i, c in enumerate(cs)]
+        with s.lock:
+            if not room.get('host') or room['host'] not in [c.id for c in room['conns']]:
+                room['host'] = conns[0].id   # the room's host: the first one in, then the next (Rooms moves it on)
 
         def everyone(frames):
             if not frames: return
@@ -230,17 +277,22 @@ class Handler(socketserver.BaseRequestHandler):
             for f in frames if isinstance(frames, list) else [frames]:
                 for c in cs:
                     c.send(f)
-        welcome = {'t': 'welcome', 'me': conn.id, 'room': {'code': code}, 'participants': roster(conns), 'revision': len(conns)}
+        welcome = {'t': 'welcome', 'me': conn.id, 'room': {'code': code}, 'participants': roster(conns), 'revision': len(conns),
+                   'host': room.get('host')}
+        setup = None
         if lobby:
             with s.lock:
                 seated = lobby.join(conn.id, conn.id.replace('c-user-', '').split('@')[0][:15])
-                welcome['muLobby'] = lobby.state()
+                if lobby.state() is not None: welcome['muLobby'] = lobby.state()
+                if isinstance(lobby, fake_lobby.DoublesHome): welcome['party'] = lobby.party()
+                if isinstance(lobby, fake_lobby.DoublesMatch): setup = lobby.ready_setup()
             s.log(route='lobby-join', room=code, conn=conn.id, seated=seated, seats=lobby.size)
         conn.send(welcome)
         for other in conns:
             if other is not conn:
                 other.send({'t': 'join', 'participants': roster(conns), 'revision': len(conns)})
-                if lobby: other.send(welcome['muLobby'])
+                if 'muLobby' in welcome: other.send(welcome['muLobby'])
+        if setup: everyone(setup)
         sock.settimeout(None)
         try:
             while True:
@@ -262,6 +314,8 @@ class Handler(socketserver.BaseRequestHandler):
                     for f in mine:
                         conn.send(f)
                     everyone(out)
+                    if out and isinstance(lobby, fake_lobby.DoublesMatch):
+                        for home_code in lobby.home_codes: home_broadcast(home_code)
                     continue
                 if lobby and t == 'leave':
                     with s.lock:
@@ -271,7 +325,8 @@ class Handler(socketserver.BaseRequestHandler):
                     continue
                 if t == 'msg':
                     with s.lock:
-                        targets = [c for c in s.rooms[code]['conns'] if c.id == m.get('to')]
+                        to = m.get('to')
+                        targets = [c for c in s.rooms[code]['conns'] if (c.id == to if to else c is not conn)]
                     for c in targets:
                         c.send({'t': 'msg', 'from': conn.id, 'd': m.get('d')})
                     if (m.get('d') or {}).get('kind') == 'mu-cand':
@@ -281,12 +336,104 @@ class Handler(socketserver.BaseRequestHandler):
         except (ConnectionError, OSError, ValueError):
             pass
         s.log(route='room-close', room=code, conn=conn.id)
+        if not lobby:
+            with s.lock:
+                r = s.rooms.get(code, {'conns': []})
+                r['conns'] = [c for c in r['conns'] if c is not conn]
+                left = list(r['conns'])
+                if r.get('host') == conn.id:
+                    r['host'] = left[0].id if left else None
+                frame = {'t': 'leave', 'player': conn.id, 'participants': roster(left), 'players': roster(left),
+                         'host': r.get('host'), 'reason': 'left'}
+            for c in left:
+                c.send(frame)
+            if frame['host'] and frame['host'] != room.get('host_said'):
+                room['host_said'] = frame['host']
+                for c in left:
+                    c.send({'t': 'host', 'host': frame['host']})
         if lobby:
             with s.lock:
                 s.rooms[code]['conns'] = [c for c in s.rooms[code]['conns'] if c is not conn]
                 lobby.leave(conn.id)
                 out = lobby.state()
             everyone(out)
+
+
+def home_broadcast(code):
+    """The home's state and party to everyone in it (a placement, a finish)."""
+    s = STATE
+    with s.lock:
+        room = s.rooms.get(code) or {}
+        home = room.get('lobby')
+        cs = list(room.get('conns', []))
+        frames = [home.state(), home.lobby_frame()] if isinstance(home, fake_lobby.DoublesHome) else []
+    for f in frames:
+        for c in cs: c.send(f)
+
+
+def doubles_place():
+    """Searching homes placed four seats at a time: two homes of two, or one of two and two of one, or four of
+    one; each home of two (a friend, a CPU or a second controller) is one team. Called under the lock."""
+    s = STATE
+    entries = [e for e in s.dqueue if isinstance(s.rooms.get(e['home'], {}).get('lobby'), fake_lobby.DoublesHome)]
+    size = {id(e): len(s.rooms[e['home']]['lobby'].seats_used()) for e in entries}
+    pairs = [e for e in entries if size[id(e)] == 2]
+    solos = [e for e in entries if size[id(e)] == 1]
+    if len(pairs) >= 2: teams = [[pairs[0]], [pairs[1]]]
+    elif len(pairs) == 1 and len(solos) >= 2: teams = [[pairs[0]], solos[:2]]
+    elif len(solos) >= 4: teams = [solos[:2], solos[2:4]]
+    else: return None
+    s.next_room += 1
+    code = f'dbl{s.next_room}'
+    match_id = f'doubles-{random.randrange(1 << 30):08x}'
+    conn_of = {e['owner']: e['match_conn'] for t in teams for e in t}
+    setup = fake_lobby.doubles_setup(match_id, [[(s.rooms[e['home']]['lobby'], e['owner']) for e in t] for t in teams], conn_of)
+    homes = [s.rooms[e['home']]['lobby'] for t in teams for e in t]
+    match = fake_lobby.DoublesMatch(code, setup, [e['match_conn'] for t in teams for e in t], homes, s.log)
+    match.home_codes = [e['home'] for t in teams for e in t]
+    s.rooms[code] = {'conns': [], 'lobby': match}
+    placed = [e for t in teams for e in t]
+    s.dqueue = [e for e in s.dqueue if e not in placed]
+    for h in homes:
+        h.searching = False; h.generation = None; h.playing = True; h.rev += 1
+    s.log(route='doubles-placed', room=code, match=match_id,
+          teams=[[{'home': e['home'], 'seats': size[id(e)], 'conn': e['match_conn']} for e in t] for t in teams])
+    return code, placed
+
+
+def doubles_queue(sock, conn, ticket):
+    """One home's search socket: searching until placed (matched {room}), a cancel, or the socket's close."""
+    s = STATE
+    with s.lock:
+        info = s.queue_tickets.get(ticket)
+    if not info:
+        conn.send({'t': 'search-error', 'code': 'bad_ticket'}); return
+    entry = {'conn': conn, 'user': info['user'], 'home': info['home'], 'owner': 'c-' + info['user'],
+             'match_conn': conn.id, 'generation': info['generation']}
+    with s.lock:
+        s.dqueue.append(entry)
+        waiting = len(s.dqueue)
+        placed = doubles_place()
+    s.log(route='doubles-queue-open', conn=conn.id, home=info['home'], waiting=waiting)
+    conn.send({'t': 'searching', 'waiting': waiting})
+    if placed:
+        code, entries = placed
+        for e in entries: e['conn'].send({'t': 'matched', 'room': code})
+        for e in entries: home_broadcast(e['home'])
+    sock.settimeout(None)
+    try:
+        while True:
+            op, data = read_frame(sock)
+            if op == 8: break
+            if op != 1: continue
+            m = json.loads(data.decode('utf-8', 'replace'))
+            if m.get('t') == 'cancel':
+                with s.lock: s.dqueue = [e for e in s.dqueue if e is not entry]
+                s.log(route='doubles-queue-cancel', conn=conn.id)
+    except (ConnectionError, OSError, ValueError):
+        pass
+    with s.lock: s.dqueue = [e for e in s.dqueue if e is not entry]
+    s.log(route='doubles-queue-close', conn=conn.id)
 
 
 class Server(socketserver.ThreadingTCPServer):

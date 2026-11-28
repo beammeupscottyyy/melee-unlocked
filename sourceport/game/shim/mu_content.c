@@ -85,6 +85,39 @@ void mu_content_begin_major(int mode)
     preload_view = view;
 }
 
+/* A view the host changed inside an online major. In Direct, when the opponent turns out to be on
+ * Slippi Dolphin (no build message in the wait, slippi_online.cpp), the host switches this side to
+ * the retail files at match setup (plain_opponent in source_host.cpp), while the online CSS still
+ * runs: the major's load had picked the mod view, and nothing else followed. The splash and the
+ * match then read the retail files through the mod view's tables and preload cache: m-ex costume
+ * file names the retail disc does not have ("Cannot open file no=-1", lbfile.c:102, from the
+ * splash's preload), the m-ex fighter common file layout over the retail PlCo.dat (the special
+ * kinds' shift in Fighter_LoadCommonData: the thrown animations' part table read past the retail
+ * table, a null read on the first throw, ftparts.c:810), and preload entries numbered for the
+ * other file table. Before a state of the online major preloads, a changed view gets what a major
+ * boundary gives it: every preloaded archive released (the previous state has exited and the new
+ * one has loaded nothing yet), then the m-ex tables of the new view. The same in the match major of
+ * a launcher or harness Direct match (GM_DEBUG_VS: its waiting state, then the match). Nothing
+ * happens while the view stays, and nothing in any other major (a view picked there applies at the
+ * next major). */
+void mu_content_begin_state(int mode)
+{
+    int view;
+    if ((mode != GM_HANYU_CSS && mode != GM_DEBUG_VS) || preload_view < 0) {
+        return;
+    }
+    view = mu_content_vanilla();
+    if (view == preload_view) {
+        return;
+    }
+    lbDvd_80018CF4(0);
+    lbDvd_80018F68();
+    preload_view = view;
+    mu_mex_boot();
+    OSReport("[content] %s view inside the online mode: preloads released, tables follow it\n",
+             view ? "retail" : "mod");
+}
+
 /* Character select, L / R on a highlighted costume (mn/mncharsel.c): the host steps that costume
  * slot through its installed skins (the standard costume, then each skin in the catalog's order),
  * saves the pick like a Mods tab choice and serves the slot's file from the new skin under a new

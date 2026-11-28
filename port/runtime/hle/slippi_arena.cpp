@@ -1,6 +1,7 @@
 // Arena rooms for Slippi Direct (see slippi_arena.h).
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "slippi_arena.h"
+#include "../host/mu_plugin.h"
 #include "arena_feed.h"
 #include "slippi_net.h"
 #include "slippi_online.h"
@@ -35,6 +36,7 @@
 namespace slippi::arena {
 namespace feed = slippi::arena_feed;
 void watch_feed(const uint8_t* data, size_t size);
+extern std::atomic<int> g_css_mode;
 
 namespace {
 
@@ -59,7 +61,15 @@ enum Msg : uint8_t { kHello = 1, kWelcome = 2, kRoomState = 3, kAction = 4, kRep
                      kWarmup = 10,    // member -> host: this member is in Training (1) or back (0)
                      kWarming = 11,   // host -> everyone: who is warming up, a bit per member id (older builds ignore both)
                      kMeshReady = 12, // fighter -> host: a free-for-all of three on Slippi: my pairs met, my port is free (then the games count)
-                     kMeshGo = 13 };  // host -> the fighters: everyone is ready, start the match now (the games count)
+                     kMeshGo = 13,    // host -> the fighters: everyone is ready, start the match now (the games count)
+                     // The Lobby (owner 11-27), YouGame with no app, by connect code:
+                     kRedirect = 14,  // a door -> whoever arrives on its owner's code room: the lobby that owner is in
+                     kKicked = 15,    // host -> member: the host removed this member
+                     kInvite = 16,    // a messenger -> everyone in the invited player's code room: come to this lobby
+                     kReady = 17,     // member -> host: this player is locked in on the select (1) or not (0)
+                     kHostHere = 18,  // host -> everyone in the room, every few seconds: this connection holds it
+                     kMedia = 19 };   // Together (the SHFFL plugin): member -> host the message; host -> everyone
+                                      // origin id + message. Taken only while the plugin is loaded (else ignored, as before).
 enum Report : uint8_t { kStarted = 1, kEnded = 2 };
 constexpr uint64_t kRetryMs = 1500;
 
@@ -139,6 +149,39 @@ bool g_yg_seen_host = false;      // a member: the host was in the room's roster
 bool g_yg_invite = false;         // the host asked to invite while the room was still opening
 int g_yg_invite_seen = 0;         // the invite's last state shown
 uint64_t g_yg_close_at = 0;       // a room left: closed once the goodbye has gone out
+// ---- the Lobby (owner 11-27): YouGame with no app, everyone by connect code ----
+// Every player's own code names a room (arena_by_code_room): their lobby, open while they are on the select. A
+// friend's code takes this player to wherever that friend is: the friend's door (a second connection on their own
+// code's room while they are in another lobby) sends them on. Nobody answers anything. The host is the lowest
+// member left; leaving hands it on. Members find the host by a hello to everyone (whoever holds the room answers).
+bool g_lobby = false;                 // this room is a by-code lobby
+std::string g_room_code;              // the YouGame room it is in
+std::string g_host_conn, g_host_code; // a member: the host's connection and its player id
+uint64_t g_hello_since = 0, g_hello_at = 0, g_hostmsg_at = 0;
+struct LobbyJoin { std::string code; int hops = 0; uint64_t retry_at = 0; } g_join;   // the friend this player went to
+bool g_home_left = false;             // left a lobby on this visit to the select: no lobby of its own again yet
+uint64_t g_home_retry_at = 0;
+struct LobbyInvite { std::string from, from_code, room; uint64_t until = 0; } g_invite;   // a friend's, waiting
+struct LobbyMessenger { std::string target, room; uint64_t until = 0, next_at = 0; int sent = 0; } g_msgr;
+std::map<std::string, uint64_t> g_kicked;   // host: the players it removed, refused until then
+std::string g_kicked_room;                  // this player was removed from that room, until g_kicked_until
+uint64_t g_kicked_until = 0;
+std::map<std::string, uint64_t> g_door_told;   // the door: when each connection was last sent on (for g_door_room)
+std::map<std::string, std::string> g_member_yg; // host: each member's YouGame code (their hello), by member code
+std::string g_door_room;
+uint64_t g_door_retry_at = 0;
+std::array<bool, kMaxMembers> g_ready{};    // host: who is locked in on the select (kReady)
+bool g_ready_sent = false;
+uint64_t g_ready_at = 0;
+std::string g_afk_key;
+uint64_t g_afk_since = 0;
+std::string g_toast;                        // a short line the panel shows over the match too
+uint64_t g_toast_until = 0;
+void lobby_member_links(const std::vector<yougame::arena_room::Seat>& seats, const std::string& me);
+void lobby_member_message(const std::string& from, const std::vector<uint8_t>& m, const std::vector<yougame::arena_room::Seat>& seats);
+bool lobby_host_message(const std::string& from, const std::vector<uint8_t>& m, const std::vector<yougame::arena_room::Seat>& seats);
+void lobby_note_join(const std::string& name);
+std::string upper(std::string s);
 // Warm-up room: this member is in Training; the viewer window waits for the way back (unless the
 // setting keeps it open). The game's score from the first fighter (kScore), for the room's strip.
 bool g_warming = false;
@@ -511,6 +554,11 @@ void host_message(Link& from, const std::vector<uint8_t>& m) {
       const bool they_host = at + 2 <= m.size() && m[at] != 0;
       const size_t their_count = at + 2 <= m.size() ? m[at + 1] : 1;
       const uint8_t wire = at + 3 <= m.size() ? m[at + 2] : kWireLegacy;   // builds before free-for-all say nothing
+      {
+        size_t yg_at = at + 3;
+        std::string yg;
+        if (yg_at < m.size() && get_str(m, yg_at, yg) && !yg.empty()) g_member_yg[code] = upper(yg);
+      }
       bool full = g_room.members.size() >= (size_t)room_limit();
       // A free-for-all is on (or voted on): a build that cannot read it waits outside; between games it
       // joins and the room goes back to what every build plays (set_ffa_allowed).
@@ -529,7 +577,14 @@ void host_message(Link& from, const std::vector<uint8_t>& m) {
           return;
         }
       }
-      const uint8_t id = full || ffa_busy ? kNone : join(g_room, code, name);
+      const bool kicked = g_kicked.count(code) && g_kicked[code] > now_ms();
+      uint8_t id = full || ffa_busy || kicked ? kNone : join(g_room, code, name);
+      bool again = false;
+      if (id == kNone && !full && !ffa_busy && !kicked && g_lobby)
+        for (const Member& mm : g_room.members)
+          if (!is_bot(mm) && mm.code == code) { id = mm.id; again = true; }
+      if (again) for (Link& other : g_links) if (&other != &from && other.id == id) other.id = kNone;
+      if (id != kNone && !again && g_lobby) lobby_note_join(name);
       from.id = id;
       from.wire = wire;
       if (id != kNone && wire < kWireVersion && has_cpu_bot(g_room)) {
@@ -542,6 +597,7 @@ void host_message(Link& from, const std::vector<uint8_t>& m) {
       std::vector<uint8_t> w = {kWelcome, id};
       if (full) w.push_back(1);   // why: the room is full (older members ignore the extra byte)
       else if (ffa_busy) w.push_back(2);   // why: a free-for-all their build cannot play
+      else if (kicked) w.push_back(3);     // why: the host removed them (the Lobby)
       send(from, w);
       g_sent_rev = 0xFFFFFFFFu;   // everyone gets the room with the new member
       if (ffa_busy) {
@@ -615,6 +671,15 @@ void host_message(Link& from, const std::vector<uint8_t>& m) {
         g_warming_mask = m[1] ? (uint16_t)(g_warming_mask | bit) : (uint16_t)(g_warming_mask & ~bit);
       }
       return;
+    case kMedia: {
+      // A member's Together message: passed on to everyone else with who sent it, and taken here too (plugin loaded).
+      if (!mu_plugin::media_loaded() || from.id == kNone || m.size() < 2 || m.size() > 200) return;
+      std::vector<uint8_t> out = {kMedia, from.id};
+      out.insert(out.end(), m.begin() + 1, m.end());
+      for (Link& l : g_links) if (&l != &from && l.id != kNone) send(l, out);
+      mu_plugin::room_message(2, from.id, m.data() + 1, m.size() - 1);
+      return;
+    }
     case kScore: {
       // The first fighter's score of the game it is sending: passed on like the feed.
       if (from.id == kNone || m.size() < 5 || from.id != g_relay_from || get32(&m[1]) != g_relay_tag) return;
@@ -1015,6 +1080,12 @@ void member_message(const std::vector<uint8_t>& m) {
           g_notice = "That room is playing a free-for-all this build cannot join";
           g_notice_until = now_ms() + 10000;
           g_close_room = true;
+        } else if (g_self == kNone && m.size() >= 3 && m[2] == 3 && !g_test.on) {
+          g_notice = "The host removed you from that lobby";
+          g_notice_until = now_ms() + 10000;
+          g_kicked_room = g_room_code;
+          g_kicked_until = now_ms() + 10 * 60 * 1000;
+          g_close_room = true;
         }
       }
       return;
@@ -1022,6 +1093,9 @@ void member_message(const std::vector<uint8_t>& m) {
       Room r;
       if (!decode(m.data() + 1, m.size() - 1, r)) { event("room message refused"); return; }
       if (r.rev != g_room.rev) {
+        if (g_lobby && g_self != kNone)
+          for (const Member& nm : r.members)
+            if (!is_bot(nm) && nm.id != g_self && !find(g_room, nm.id)) lobby_note_join(nm.name);
         g_room = r;
         if (!r.in_game) g_wait_room = false;
         event("room rev %u: ring %d %d, line %zu, games %u%s", r.rev, (int)r.ring[0], (int)r.ring[1], r.line.size(), r.games,
@@ -1040,6 +1114,9 @@ void member_message(const std::vector<uint8_t>& m) {
       return;
     case kScore:
       take_score(m);
+      return;
+    case kMedia:
+      if (mu_plugin::media_loaded() && m.size() > 2 && m.size() <= 202 && m[1] != g_self) mu_plugin::room_message(2, m[1], m.data() + 2, m.size() - 2);
       return;
     case kMeshGo:
       if (m.size() >= 5) mesh_go(get32(&m[1]));
@@ -1103,6 +1180,7 @@ void room_over_here(const char* why, bool end_search) {
     g_yg_close_at = now_ms() + 800;
   }
   g_active = false; g_hosting = false; g_room = Room{}; g_self = kNone; g_status.clear();
+  g_lobby = false; g_room_code.clear(); g_host_conn.clear(); g_host_code.clear(); g_hello_since = 0; g_ready.fill(false);
   g_wait_room = false; g_pair_code.clear(); g_yield_to = nullptr; g_sent_rev = 0xFFFFFFFFu;
   g_next_match_ms = 0; g_test_wait_since = 0; g_relay_tag = 0; g_relay_from = kNone; g_pending_end_tag = 0;
   mesh_reset();
@@ -1173,6 +1251,11 @@ void yg_open(const std::string& room, bool own = false) {
     g_active = true; g_hosting = false; g_room = Room{}; g_self = kNone;
     event("joining the arena %s", room.c_str());
   }
+  g_lobby = yougame::session() && yg_by_code() && !g_test.on && launcher_room.empty();
+  g_room_code = code;
+  g_host_conn.clear(); g_host_code.clear();
+  g_hello_since = 0; g_hello_at = 0; g_hostmsg_at = 0;
+  g_ready.fill(false);
   yougame::arena_room::open(code);
 }
 
@@ -1212,8 +1295,489 @@ void yg_by_code_tick() {
   }
 }
 
+// ---- the Lobby ----
+bool lobby_mode() { return yougame::session() && yg_by_code() && !g_test.on && launcher_room.empty(); }
+std::string upper(std::string s) { for (char& c : s) c = (char)std::toupper((unsigned char)c); return s; }
+std::string my_yg_code() { return upper(yougame::identity().code); }
+std::string home_room() { const std::string c = my_yg_code(); return c.empty() ? std::string() : arena_by_code_room(c); }
+void toast(const std::string& line, uint64_t ms = 6000) { g_toast = line; g_toast_until = now_ms() + ms; }
+std::vector<uint8_t> hello_bytes() {
+  std::vector<uint8_t> h = {kHello};
+  put_str(h, g_code);
+  put_str(h, g_name);
+  h.push_back(0);
+  h.push_back(1);
+  h.push_back(kWireVersion);
+  put_str(h, my_yg_code());   // the Lobby: who this is by YouGame code (older builds stop at the wire byte)
+  return h;
+}
+void lobby_note_join(const std::string& name) {
+  const bool fighting = g_room.in_game && ring_slot(g_room, g_self) >= 0;
+  toast(name + (fighting ? " is watching your match" : " joined the lobby"));
+  event("%s %s", name.c_str(), fighting ? "is watching (came in during the match)" : "joined the lobby");
+}
+
+// Out of this lobby on the way to another: a host with people hands it on (they make the lowest member left the
+// host themselves), a member just goes (the host sees the seat leave).
+void lobby_leave_for_move() {
+  if (!g_active) return;
+  if (!g_hosting && !g_links.empty()) send(g_links[0], std::vector<uint8_t>{kAction, (uint8_t)Act::Leave, 0});
+  room_over_here(g_hosting && people(g_room) > 1 ? "left the lobby: it goes on with a new host" : "left the lobby", false);
+}
+
+// This player's own lobby, on their code's room.
+void lobby_open_home() {
+  if (g_active) lobby_leave_for_move();
+  g_join = {};
+  event("this player's own lobby opens (their code's room)");
+  yg_open({});
+}
+
+// To wherever `other` is: their code's room, where they are, or their door that sends this player on. A room with
+// nobody in it yet is this player's to hold until the friend comes (they join it then).
+void lobby_go(std::string other) {
+  other = upper(other);
+  const std::string mine = my_yg_code();
+  if (other.empty() || other == mine) return;
+  const std::string room = arena_by_code_room(other);
+  if (g_kicked_until > now_ms() && g_kicked_room == room) {
+    g_notice = "The host removed you from that lobby";
+    g_notice_until = now_ms() + 6000;
+    return;
+  }
+  if (g_active && g_room_code == room) return;
+  if (g_active && g_hosting)
+    for (const Member& mm : g_room.members) {
+      if (is_bot(mm) || mm.id == g_self) continue;
+      const auto it = g_member_yg.find(mm.code);
+      if (it == g_member_yg.end() || it->second != other) continue;
+      event("%s is already in this lobby: staying", other.c_str());
+      g_notice = mm.name + " is already in your lobby";
+      g_notice_until = now_ms() + 5000;
+      return;
+    }
+  if (g_active) lobby_leave_for_move();
+  g_join = {other, 0, 0};
+  event("going to %s's lobby", other.c_str());
+  g_notice = "Going to " + other + "'s lobby";
+  g_notice_until = now_ms() + 6000;
+  yg_open(room);
+}
+
+void lobby_take_over(const char* why) {
+  g_hosting = true;
+  g_room = Room{};
+  g_self = join(g_room, g_code, g_name);
+  g_links.clear();
+  g_host_conn.clear(); g_host_code.clear();
+  g_sent_rev = 0xFFFFFFFFu;
+  g_ready.fill(false);
+  event("%s: this game holds the lobby %s", why, g_room_code.c_str());
+  g_status = g_join.code.empty() ? std::string("Waiting for friends") : "Waiting for " + g_join.code;
+}
+
+void lobby_adopt_host(const std::string& conn, const std::vector<yougame::arena_room::Seat>& seats, bool hello_now) {
+  g_host_conn = conn;
+  g_host_code.clear();
+  for (const auto& s : seats) if (s.conn == conn) g_host_code = s.id;
+  g_links.clear();
+  Link l;
+  l.yg = conn;
+  l.was_ready = true;
+  l.hello_sent = !hello_now;
+  l.ready_at = now_ms();
+  g_links.push_back(std::move(l));
+  g_yg_seen_host = true;
+}
+
+// The host's seat left the room: the lowest member left hosts (every member works it out the same way from the
+// room they all have), with the games, the line and the scores as they were.
+void lobby_host_gone(const std::vector<yougame::arena_room::Seat>& seats, const std::string& me) {
+  Room r = g_room;
+  uint8_t old = kNone;
+  for (const Member& m : r.members) if (!is_bot(m) && m.code == g_host_code) old = m.id;
+  if (old == kNone) old = owner(r);
+  const Member* om = find(r, old);
+  const std::string old_name = om ? om->name : std::string("The host");
+  if (old != kNone) {
+    if (r.in_game && ring_slot(r, old) >= 0) game_end(r, kNone);
+    leave(r, old);
+  }
+  std::vector<uint8_t> gone;   // whoever's seat is gone too (left with the host, or dropped)
+  for (const Member& m : r.members) {
+    if (is_bot(m) || m.id == g_self) continue;
+    bool there = false;
+    for (const auto& s : seats) there |= s.id == m.code;
+    if (!there) gone.push_back(m.id);
+  }
+  for (uint8_t id : gone) leave(r, id);
+  const uint8_t next = owner(r);
+  const Member* nm = find(r, next);
+  if (!nm) { lobby_take_over("the lobby emptied"); return; }
+  g_room = r;
+  g_ready.fill(false);
+  if (next == g_self) {
+    g_hosting = true;
+    g_host_conn.clear(); g_host_code.clear();
+    g_links.clear();
+    for (const auto& s : seats) {
+      if (s.conn == me) continue;
+      for (const Member& m : g_room.members)
+        if (!is_bot(m) && m.code == s.id) {
+          Link l;
+          l.yg = s.conn; l.id = m.id; l.wire = kWireVersion; l.was_ready = true; l.hello_sent = true;
+          g_links.push_back(std::move(l));
+        }
+    }
+    ++g_room.rev;
+    g_sent_rev = 0xFFFFFFFFu;
+    event("%s left: this game hosts the lobby now (%d people)", old_name.c_str(), people(g_room));
+    toast(old_name + " left: you're the host now");
+    return;
+  }
+  std::string conn;
+  for (const auto& s : seats) if (s.id == nm->code) conn = s.conn;
+  event("%s left: %s hosts the lobby now", old_name.c_str(), nm->name.c_str());
+  toast(old_name + " left: " + nm->name + " is the host now");
+  g_links.clear();
+  if (conn.empty()) { g_host_conn.clear(); g_host_code.clear(); g_hello_since = 0; return; }   // their seat shows next
+  g_host_conn = conn;
+  g_host_code = nm->code;
+  Link l;
+  l.yg = conn; l.was_ready = true; l.hello_sent = true; l.ready_at = now_ms();
+  g_links.push_back(std::move(l));
+}
+
+// A member each frame, before the room's messages: the host, a hello until it answers (to everyone while nobody has),
+// a lobby nobody holds taken over, a host that left followed.
+void lobby_member_links(const std::vector<yougame::arena_room::Seat>& seats, const std::string& me) {
+  namespace ar = yougame::arena_room;
+  const uint64_t now = now_ms();
+  const auto present = [&seats](const std::string& conn) {
+    for (const auto& s : seats) if (s.conn == conn) return true;
+    return false;
+  };
+  if (!g_host_conn.empty() && !present(g_host_conn)) {
+    if (g_self != kNone) { lobby_host_gone(seats, me); return; }
+    g_host_conn.clear(); g_host_code.clear(); g_links.clear();   // it answered, then went before the room came
+  }
+  if (!g_host_conn.empty() && !g_links.empty()) {
+    Link& l = g_links[0];
+    if (g_self == kNone && (!l.hello_sent || now - l.ready_at > 3000)) {
+      l.hello_sent = send(l, hello_bytes());
+      l.ready_at = now;
+    }
+    g_hello_since = 0;
+    return;
+  }
+  if (!g_hello_since) g_hello_since = now;
+  if (now - g_hello_at > 1500) { g_hello_at = now; ar::send("", hello_bytes()); }
+  g_status = g_join.code.empty() ? std::string("Joining the lobby") : "Looking for " + g_join.code;
+  if (now - g_hello_since > 5000) lobby_take_over("nobody holds this lobby yet");
+}
+
+// A door's word: the friend this player came for is in another lobby. Followed only for that friend, and only while
+// this player has nobody else here.
+void lobby_redirect(const std::vector<uint8_t>& m) {
+  size_t at = 1;
+  std::string owner_code, room;
+  if (!get_str(m, at, owner_code) || !get_str(m, at, room) || room.empty()) return;
+  owner_code = upper(owner_code);
+  if (!g_lobby || g_join.code.empty() || owner_code != g_join.code) return;
+  if (g_self != kNone && people(g_room) > 1) return;
+  if (room == g_room_code) return;
+  if (g_join.hops >= 4) {
+    if (g_join.hops == 4) { event("%s's lobby keeps moving: staying here", owner_code.c_str()); g_join.hops = 5; }
+    return;
+  }
+  if (room == home_room()) {
+    // They went to this player's code while this player went to theirs (both typed the other's): the lower code
+    // holds the lobby at home, the other comes to it a moment later.
+    if (my_yg_code() < owner_code) {
+      event("%s is coming to this player's code: holding the lobby here", owner_code.c_str());
+      lobby_open_home();
+    } else if (!g_join.retry_at) {
+      g_join.retry_at = now_ms() + 2500;
+      event("%s is on the way here: going to them again in a moment", owner_code.c_str());
+    }
+    return;
+  }
+  const LobbyJoin keep{g_join.code, g_join.hops + 1, 0};
+  event("%s is in another lobby: going there", owner_code.c_str());
+  lobby_leave_for_move();
+  g_join = keep;
+  yg_open(room);
+}
+
+void lobby_invite_in(const std::vector<uint8_t>& m) {
+  size_t at = 1;
+  std::string target, from, room, from_code;
+  if (!get_str(m, at, target) || !get_str(m, at, from) || !get_str(m, at, room)) return;
+  get_str(m, at, from_code);
+  if (upper(target) != my_yg_code() || room.empty() || room == g_room_code) return;
+  if (g_invite.room == room && now_ms() < g_invite.until) return;   // the same invite again
+  g_invite = {from.empty() ? from_code : from, upper(from_code), room, now_ms() + 120000};
+  event("%s invites this player to their lobby", g_invite.from.c_str());
+  toast(g_invite.from + " invites you to their lobby", 10000);
+}
+
+void lobby_accept_invite() {
+  if (g_invite.room.empty() || now_ms() > g_invite.until) return;
+  const LobbyInvite inv = g_invite;
+  g_invite = {};
+  if (g_active) lobby_leave_for_move();
+  g_join = {inv.from_code, 0, 0};
+  event("going to %s's lobby (their invite)", inv.from.c_str());
+  yg_open(inv.room);
+}
+
+void lobby_send_invite(std::string code) {
+  code = upper(code);
+  if (code.empty() || code == my_yg_code()) return;
+  if (!g_active) lobby_open_home();
+  g_msgr = {code, arena_by_code_room(code), now_ms() + 15000, 0, 0};
+  yougame::arena_room::side_open(1, g_msgr.room);
+  event("inviting %s to this lobby", code.c_str());
+  g_notice = "Inviting " + code;
+  g_notice_until = now_ms() + 6000;
+}
+
+void lobby_kick(uint8_t id) {
+  if (!g_hosting || id == g_self) return;
+  const Member* m = find(g_room, id);
+  if (!m || is_bot(*m)) return;
+  const std::string name = m->name, code = m->code;
+  if (Link* l = link_of(id)) { send(*l, std::vector<uint8_t>{kKicked}); l->id = kNone; }
+  g_kicked[code] = now_ms() + 10 * 60 * 1000;
+  member_gone(id);
+  event("removed %s from the lobby", name.c_str());
+  g_notice = "Removed " + name;
+  g_notice_until = now_ms() + 5000;
+}
+
+void lobby_set_kind(Ring kind) {
+  if (!g_hosting) return;
+  std::string why;
+  if (kind == g_room.kind) return;
+  if (!switch_offered(g_room, kind, &why)) {
+    g_notice = why.empty() ? std::string("Not now") : why;
+    g_notice_until = now_ms() + 4000;
+    return;
+  }
+  if (propose_switch(g_room, g_self, kind))
+    for (uint8_t v : switch_voters(g_room)) vote_switch(g_room, v, true);
+  event("the host set the lobby to %s", ring_name(kind));
+}
+
+bool lobby_host_message(const std::string& from, const std::vector<uint8_t>& m, const std::vector<yougame::arena_room::Seat>& seats) {
+  switch (m[0]) {
+    case kRedirect: if (people(g_room) <= 1) lobby_redirect(m); return true;
+    case kInvite: lobby_invite_in(m); return true;
+    case kHostHere: {
+      // Two games hold one room (both came in first): the one with fewer people, then the higher id, goes over.
+      if (m.size() < 2) return true;
+      size_t at = 2;
+      std::string their_id;
+      get_str(m, at, their_id);
+      const int theirs = m[1], mine = people(g_room);
+      if (mine <= 1 && (theirs > mine || (theirs == mine && !their_id.empty() && their_id < g_code))) {
+        event("another game holds this lobby: joining it");
+        g_hosting = false; g_room = Room{}; g_self = kNone; g_sent_rev = 0xFFFFFFFFu;
+        lobby_adopt_host(from, seats, true);
+      }
+      return true;
+    }
+    case kReady:
+      for (Link& l : g_links) if (l.yg == from && l.id < kMaxMembers && m.size() >= 2) g_ready[l.id] = m[1] != 0;
+      return true;
+    default:
+      return false;
+  }
+}
+
+void lobby_member_message(const std::string& from, const std::vector<uint8_t>& m, const std::vector<yougame::arena_room::Seat>& seats) {
+  switch (m[0]) {
+    case kRedirect: lobby_redirect(m); return;
+    case kInvite: lobby_invite_in(m); return;
+    case kHello: return;   // another arrival's hello to everyone
+    case kHostHere: if (g_host_conn.empty()) lobby_adopt_host(from, seats, true); return;
+    case kWelcome:
+      if (!g_host_conn.empty() && from != g_host_conn) return;
+      if (g_host_conn.empty() && m.size() >= 2 && m[1] != kNone) lobby_adopt_host(from, seats, false);
+      member_message(m);
+      return;
+    case kKicked:
+      if (from != g_host_conn) return;
+      g_kicked_room = g_room_code;
+      g_kicked_until = now_ms() + 10 * 60 * 1000;
+      room_over_here("the host removed this player from the lobby", true);
+      g_notice = "The host removed you from the lobby";
+      g_notice_until = now_ms() + 8000;
+      g_home_left = false;
+      return;
+    default:
+      if (from == g_host_conn) member_message(m);
+      return;
+  }
+}
+
+// The door: while this player is in someone else's lobby, a connection on their own code's room that sends whoever
+// arrives there on to them, and hears invites meant for them.
+void lobby_door_tick() {
+  namespace ar = yougame::arena_room;
+  const std::string home = home_room();
+  const bool want = g_lobby && g_active && g_yg && !home.empty() && !g_room_code.empty() && g_room_code != home;
+  if (!want) {
+    if (ar::side_state(0) != 0) { ar::side_close(0); g_door_told.clear(); event("the door on this player's code closed"); }
+    return;
+  }
+  const int st = ar::side_state(0);
+  if (ar::side_code(0) != home || st == 0) {
+    if (now_ms() >= g_door_retry_at) { ar::side_open(0, home); g_door_told.clear(); event("the door on this player's code opens"); }
+    return;
+  }
+  if (st == -1) { ar::side_close(0); g_door_retry_at = now_ms() + 5000; return; }
+  if (st != 2) return;
+  if (g_door_room != g_room_code) { g_door_room = g_room_code; g_door_told.clear(); }
+  std::vector<uint8_t> redirect = {kRedirect};
+  put_str(redirect, my_yg_code());
+  put_str(redirect, g_room_code);
+  const std::string me = ar::side_me(0);
+  const uint64_t now = now_ms();
+  for (const auto& seat : ar::side_roster(0)) {
+    if (seat.conn == me || seat.conn.empty()) continue;
+    uint64_t& told = g_door_told[seat.conn];
+    if (told && now - told < 4000) continue;
+    told = now;
+    ar::side_send(0, seat.conn, redirect);
+  }
+  std::string from;
+  std::vector<uint8_t> m;
+  for (int n = 0; n < 64 && ar::side_pop(0, &from, &m); ++n) {
+    if (m.empty()) continue;
+    if (m[0] == kHello) ar::side_send(0, from, redirect);
+    else if (m[0] == kInvite) lobby_invite_in(m);
+  }
+}
+
+void lobby_messenger_tick() {
+  namespace ar = yougame::arena_room;
+  if (g_msgr.room.empty()) return;
+  const uint64_t now = now_ms();
+  if (now > g_msgr.until || (g_msgr.sent >= 2 && now > g_msgr.next_at)) {
+    if (!g_msgr.sent) { g_notice = "Could not reach " + g_msgr.target; g_notice_until = now + 6000; }
+    ar::side_close(1);
+    g_msgr = {};
+    return;
+  }
+  const int st = ar::side_state(1);
+  if (st == -1) {
+    g_notice = "Could not reach " + g_msgr.target;
+    g_notice_until = now + 6000;
+    ar::side_close(1);
+    g_msgr = {};
+    return;
+  }
+  if (st != 2 || !g_active || g_room_code.empty() || ar::state() != 2 || now < g_msgr.next_at) return;
+  std::vector<uint8_t> inv = {kInvite};
+  put_str(inv, g_msgr.target);
+  put_str(inv, g_name);
+  put_str(inv, g_room_code);
+  put_str(inv, my_yg_code());
+  ar::side_send(1, "", inv);
+  ++g_msgr.sent;
+  g_msgr.next_at = now + 1500;
+  if (g_msgr.sent == 1) {
+    g_notice = "Invite sent to " + g_msgr.target;
+    g_notice_until = now + 6000;
+    event("invite sent to %s", g_msgr.target.c_str());
+  }
+}
+
+// The host: a fighter who has not locked in for 45 s while the others in the ring have, with someone waiting to
+// play, goes out to watch, and the next in line plays (owner 11-27: an away friend held everyone up).
+void lobby_afk_tick() {
+  if (!g_hosting || !g_lobby || g_room.in_game || !ring_ready(g_room) || g_room.line.empty()) { g_afk_key.clear(); return; }
+  std::string key = std::to_string(g_room.games);
+  for (int s = 0; s < ring_size(g_room); ++s) key += "/" + std::to_string(g_room.ring[s]);
+  if (key != g_afk_key) { g_afk_key = key; g_afk_since = now_ms(); return; }
+  uint8_t lagging = kNone;
+  int unready = 0, ready = 0;
+  for (int s = 0; s < ring_size(g_room); ++s) {
+    const uint8_t id = g_room.ring[s];
+    const Member* m = find(g_room, id);
+    if (!m || is_bot(*m)) continue;
+    const bool r = id == g_self ? online::arena_match_status().local_ready : (id < kMaxMembers && g_ready[id]);
+    if (r) ++ready;
+    else { ++unready; lagging = id; }
+  }
+  if (unready != 1 || ready == 0) { g_afk_since = now_ms(); return; }
+  if (now_ms() - g_afk_since < 45000) return;
+  const Member* m = find(g_room, lagging);
+  const std::string name = m ? m->name : std::string("A player");
+  event("%s has not locked in for 45 s with the others ready: the next in line plays", name.c_str());
+  give_up(g_room, lagging);
+  if (line_place(g_room, lagging) >= 0) toggle_line(g_room, lagging);   // out of the line too: watching
+  toast(name + " was away: the next in line plays");
+  g_afk_key.clear();
+}
+
+// Each frame under YouGame by code, before the room's own work: this player's lobby on the select, the door, an
+// invite on its way, the ready word, the away rule, a move to a friend tried again.
+void lobby_tick() {
+  if (!lobby_mode()) return;
+  const uint64_t now = now_ms();
+  const bool on_select = online::in_online_menus() && g_css_mode.load() == (int)Matchmaking::DIRECT && !css_friends_lobby();
+  if (!online::in_online_menus() && !online::arena_match_status().in_match) g_home_left = false;   // a fresh visit next time
+  if (!g_active && !g_home_left && on_select && now >= g_home_retry_at && !my_yg_code().empty() && yg_identity()) {
+    g_home_retry_at = now + 5000;
+    lobby_open_home();
+  }
+  if (g_join.retry_at && now >= g_join.retry_at) {
+    const LobbyJoin keep{g_join.code, g_join.hops + 1, 0};
+    lobby_leave_for_move();
+    g_join = keep;
+    if (!keep.code.empty()) yg_open(arena_by_code_room(keep.code));
+  }
+  lobby_door_tick();
+  lobby_messenger_tick();
+  if (g_active && g_lobby && !g_hosting && g_self != kNone && !g_links.empty()) {
+    const bool ready = online::arena_match_status().local_ready;
+    if (ready != g_ready_sent || now - g_ready_at > 3000) {
+      send(g_links[0], std::vector<uint8_t>{kReady, (uint8_t)(ready ? 1 : 0)});
+      g_ready_sent = ready;
+      g_ready_at = now;
+    }
+  }
+  lobby_afk_tick();
+}
+
 // The room's own acts under YouGame; true when handled.
 bool yg_act(const Pending& p) {
+  if (lobby_mode()) {
+    switch (p.a) {
+      case Act::GoCode: if (yg_identity()) lobby_go(p.text); return true;
+      case Act::InviteCode: if (yg_identity()) lobby_send_invite(p.text); return true;
+      case Act::JoinInvite: if (yg_identity()) lobby_accept_invite(); return true;
+      case Act::Kick: lobby_kick(p.arg); return true;
+      case Act::SetKind:
+        if (g_hosting) lobby_set_kind((Ring)p.arg);
+        return true;
+      case Act::LeaveRoom:
+        if (!g_active) return true;
+        lobby_leave_for_move();
+        g_home_left = true;
+        g_join = {};
+        g_notice = "You left the lobby";
+        g_notice_until = now_ms() + 5000;
+        return true;
+      case Act::AddCode:
+        if (!p.text.empty()) { if (yg_identity()) lobby_go(p.text); return true; }
+        break;
+      default:
+        break;
+    }
+  }
   if (p.a == Act::FromFriends) {
     // The ARENA card on the Friends lobby's select: the lobby closes (the select's unload leaves it), the
     // online select opens in Direct's mode, and the room opens there with its invite (tick, below).
@@ -1474,8 +2038,8 @@ void service_yg_links() {
     else if (invite == 2) { g_notice = "Invite sent"; g_notice_until = now + 4000; }
   }
   const std::string me = ar::me(), host = ar::host();
-  if (me.empty() || host.empty()) return;   // the room's welcome is on its way
-  if (!g_hosting && host == me && !g_yg_seen_host && !g_ygc.rejoin.empty()) {
+  if (me.empty() || (host.empty() && !g_lobby)) return;   // the room's welcome is on its way
+  if (!g_lobby && !g_hosting && host == me && !g_yg_seen_host && !g_ygc.rejoin.empty()) {
     // By code, first into a friend's room: their game has not opened it yet. Out again, and in once more in 3 s
     // (yg_by_code_tick), so the room is theirs when they come.
     room_over_here("the friend's arena is not open yet: trying again", false);
@@ -1493,6 +2057,9 @@ void service_yg_links() {
     for (Link& l : g_links)
       if (!seat_of(l.yg)) { if (l.id != kNone) member_gone(l.id); l.id = kNone; }
     g_links.erase(std::remove_if(g_links.begin(), g_links.end(), [&](const Link& l) { return !seat_of(l.yg); }), g_links.end());
+  } else if (g_lobby) {
+    lobby_member_links(seats, me);   // the host, found by a hello to everyone; a lobby nobody holds taken over
+    if (!g_active) return;
   } else {
     if (!seat_of(host)) {
       if (g_yg_seen_host) g_closed_reason = "the room's host left: the room is closed here";
@@ -1508,25 +2075,32 @@ void service_yg_links() {
     }
     Link& l = g_links[0];
     if (g_self == kNone && (!l.hello_sent || now - l.ready_at > 6000)) {   // asked again until the host answers
-      std::vector<uint8_t> h = {kHello};
-      put_str(h, g_code);
-      put_str(h, g_name);
-      h.push_back(0);
-      h.push_back(1);
-      h.push_back(kWireVersion);
-      l.hello_sent = send(l, h);
+      l.hello_sent = send(l, hello_bytes());
       l.ready_at = now;
     }
+  }
+  if (g_lobby && g_hosting && now - g_hostmsg_at > 4000) {   // whoever arrives finds who holds the lobby
+    g_hostmsg_at = now;
+    std::vector<uint8_t> hh = {kHostHere, (uint8_t)std::min(people(g_room), 255)};
+    put_str(hh, g_code);
+    ar::send("", hh);
   }
   std::string from;
   std::vector<uint8_t> m;
   for (int n = 0; n < 4000 && ar::pop(&from, &m); ++n) {
     if (!g_hosting) {
-      if (from == host) member_message(m);
+      if (m.empty() || from == me) continue;
+      if (g_lobby) lobby_member_message(from, m, seats);
+      else if (from == host) member_message(m);
+      if (!g_active) return;
       continue;
     }
     const ar::Seat* seat = seat_of(from);
     if (!seat || from == me || m.empty()) continue;
+    if (g_lobby && lobby_host_message(from, m, seats)) {
+      if (!g_hosting || !g_active) return;
+      continue;
+    }
     Link* l = nullptr;
     for (Link& k : g_links) if (k.yg == from) l = &k;
     if (!l) {
@@ -2326,6 +2900,10 @@ void publish_view() {
     if (st.direct && st.state == (int)Matchmaking::CONNECTION_SUCCESS) v.direct_opponent = st.code;
   }
   v.warming = g_warming_mask;
+  v.lobby = g_active && g_lobby;
+  if (lobby_mode()) v.my_code = my_yg_code();
+  if (!g_invite.room.empty() && now_ms() < g_invite.until) v.invite_from = g_invite.from;
+  if (!g_toast.empty() && now_ms() < g_toast_until) v.toast = g_toast;
   if (!g_notice.empty() && now_ms() < g_notice_until) {
     v.notice = g_notice;
     if (g_active) v.status = g_notice;   // in a room the looks show it where the status line is
@@ -2435,6 +3013,56 @@ void test_leave() {
 
 // Tests: MELEE_TEST_ARENA_ADD=<code>[,<code>...][@<seconds>] adds those friends, once, as the panel's
 // "Add a friend's code" does, <seconds> (default 5) after the online menus first show.
+// Tests (the Lobby): MELEE_TEST_ARENA_INVITE=<code>@<seconds> invites that code once, as the Join page's X does;
+// MELEE_TEST_ARENA_ACCEPT=1 takes the first invite that arrives, as Z does; MELEE_TEST_ARENA_KICK=<games> has the host
+// remove the newest person once the lobby has finished that many games, as Rules > Remove does;
+// MELEE_TEST_ARENA_KIND=<0 singles|1 doubles|2 free-for-all>@<games> has the host pick that format once the lobby has
+// finished that many games, as the Rules page's Match row does.
+void test_lobby_hooks() {
+  static const std::string invite = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_INVITE"); return std::string(v ? v : ""); }();
+  static const bool accept = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_ACCEPT"); return v && *v == '1'; }();
+  static const int kick_after = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_KICK"); return v && *v ? std::atoi(v) : -1; }();
+  static const std::string kind = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_KIND"); return std::string(v ? v : ""); }();
+  static bool invited = false, kicked = false, kind_set = false;
+  if (!kind.empty() && !kind_set && g_hosting && g_lobby && !g_room.in_game && online::in_online_menus() &&
+      !online::arena_match_status().in_match) {
+    const size_t at = kind.find('@');
+    const int after = at == std::string::npos ? 1 : std::atoi(kind.c_str() + at + 1);
+    if ((int)g_room.games >= after) {
+      kind_set = true;
+      event("test: the host picks format %d as the Match row does", std::atoi(kind.c_str()));
+      act(Act::SetKind, (uint8_t)std::atoi(kind.c_str()));
+    }
+  }
+  static uint64_t menus_since = 0;
+  if (!invite.empty() && !invited) {
+    if (online::in_online_menus()) {
+      if (!menus_since) menus_since = now_ms();   // counted from the first time on the online select (matches in between too)
+      const size_t at = invite.find('@');
+      const double after = at == std::string::npos ? 8.0 : std::atof(invite.c_str() + at + 1);
+      if (g_active && now_ms() - menus_since >= (uint64_t)(after * 1000.0)) {
+        invited = true;
+        event("test: inviting %s as the Join page's X does", invite.substr(0, at).c_str());
+        act(Act::InviteCode, 0, invite.substr(0, at));
+      }
+    }
+  }
+  if (accept && !g_invite.room.empty() && now_ms() < g_invite.until && online::in_online_menus()) {
+    event("test: taking the invite as Z does");
+    act(Act::JoinInvite);
+  }
+  if (kick_after >= 0 && !kicked && g_hosting && g_lobby && !g_room.in_game && (int)g_room.games >= kick_after &&
+      online::in_online_menus() && !online::arena_match_status().in_match) {
+    uint8_t newest = kNone;
+    for (const Member& m : g_room.members) if (!is_bot(m) && m.id != g_self && (newest == kNone || m.id > newest)) newest = m.id;
+    if (newest != kNone) {
+      kicked = true;
+      event("test: removing member %u as Rules > Remove does", newest);
+      act(Act::Kick, newest);
+    }
+  }
+}
+
 void test_add_codes() {
   static std::vector<std::string> codes;
   static double after = 5.0;
@@ -2515,8 +3143,10 @@ void tick() {
     }
   }
   test_add_codes();
+  test_lobby_hooks();
   direct_pro_ai_tick();
   if (yougame::session() && yg_by_code()) yg_by_code_tick();
+  lobby_tick();
   test_leave();
   stray_room_hello();
   {
@@ -2554,7 +3184,8 @@ void tick() {
   if (!g_active) {
     // The room tab's notice (a full room) still reaches the panel while this game is in no room.
     static bool had_notice = false;
-    const bool notice = !g_notice.empty() && now_ms() < g_notice_until;
+    const bool notice = (!g_notice.empty() && now_ms() < g_notice_until) || (!g_toast.empty() && now_ms() < g_toast_until) ||
+                        (!g_invite.room.empty() && now_ms() < g_invite.until);
     if (notice || had_notice) publish_view();
     had_notice = notice;
     return;
@@ -2759,6 +3390,15 @@ void shutdown() {
   g_active = false;
 }
 
+void note_direct_code(const std::string& code) {
+  if (code.empty() || !rooms_enabled() || g_test.on) return;
+  {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    // Inside a lobby with people the room plays its own matches; this player's Direct search is not a move.
+    if (g_view.active && g_view.lobby && people(g_view.room) > 1) return;
+  }
+  act(Act::GoCode, 0, code);
+}
 void act(Act a, uint8_t arg, const std::string& text) {
   std::lock_guard<std::mutex> lk(g_mutex);
   g_pending.push_back({a, arg, text});
@@ -2969,6 +3609,10 @@ View build_fixture(const std::string& state, bool wide, const std::string& spec)
     }
     if (state == "linklost" && n >= 2) { v.self = r.members[2].id; v.hosting = false; v.linked = false; v.status = "Lost the link to the room. Reconnecting"; }
     v.room = r;
+    // ":lobby" shows it as the Lobby (YouGame by code): this player's code, an invite (":invite"), a line (":toast").
+    if (spec.find(":lobby") != std::string::npos) { v.lobby = true; v.my_code = "HERO#461"; }
+    if (spec.find(":invite") != std::string::npos) v.invite_from = "WISE";
+    if (spec.find(":toast") != std::string::npos) v.toast = "PEACE joined the lobby";
     host::log("arena: test fixture %s (%s), %d members, valid %d", state.c_str(), spec.c_str(), (int)r.members.size(), valid(r) ? 1 : 0);
     return v;
   }
@@ -3016,5 +3660,32 @@ std::vector<std::string> recent_events() {
   std::lock_guard<std::mutex> lk(g_mutex);
   return {g_events.begin(), g_events.end()};
 }
+
+namespace {
+// Together (the SHFFL plugin, host/mu_plugin.h) over the arena room: everyone in it, through its host. Game thread.
+int media_link_up(uint8_t* self) {
+  if (!g_active || g_self == kNone) return 0;
+  if (self) *self = g_self;
+  return 1;
+}
+void media_link_send(const uint8_t* data, size_t size) {
+  if (!g_active || g_self == kNone || !data || !size) return;
+  if (g_hosting) {
+    std::vector<uint8_t> m = {kMedia, g_self};
+    m.insert(m.end(), data, data + size);
+    for (Link& l : g_links) if (l.id != kNone) send(l, m);
+  } else {
+    std::vector<uint8_t> m = {kMedia};
+    m.insert(m.end(), data, data + size);
+    send_to_host(m);
+  }
+}
+int media_link_name(uint8_t id, char* out, size_t cap) {
+  for (const Member& mm : g_room.members)
+    if (mm.id == id) { std::snprintf(out, cap, "%s", mm.name.c_str()); return 1; }
+  return 0;
+}
+const bool g_media_link_registered = (mu_plugin::set_link(2, &media_link_up, &media_link_send, &media_link_name), true);
+}  // namespace
 
 }  // namespace slippi::arena

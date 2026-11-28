@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
+#include <cwctype>
 #include <fstream>
 #include <map>
 #include <set>
@@ -84,14 +85,15 @@ bool parse(const std::string& text, std::vector<CatalogMod>* mods, std::string* 
         {"page", &m.page}, {"repo", &m.repo}, {"tag", &m.tag}, {"asset_pattern", &m.asset_pattern},
         {"kind", &m.kind}, {"sha256", &m.sha256}, {"output_md5", &m.output_md5}, {"version", &m.version},
         {"url", &m.url}, {"tool_sha256", &m.tool_sha256}, {"patch_sha256", &m.patch_sha256}, {"policy", &m.policy},
-        {"output_sha256", &m.output_sha256}, {"note", &m.note}})
+        {"output_sha256", &m.output_sha256}, {"note", &m.note}, {"folder", &m.folder}})
       ok &= text_field(row, field.first, field.second);
     if (row.count("one_click")) {
       ok &= row["one_click"].is_boolean();
       if (row["one_click"].is_boolean()) m.one_click = row["one_click"].get<bool>();
     }
     ok &= valid_id(m.id) && ids.insert(m.id).second && !m.name.empty() && https(m.page);
-    ok &= m.kind == "gci" || m.kind == "xdelta_zip" || m.kind == "xdelta_7z";
+    ok &= m.kind == "gci" || m.kind == "xdelta_zip" || m.kind == "xdelta_7z" || m.kind == "plugin";
+    ok &= m.kind != "plugin" || valid_plugin_folder(m.folder);
     ok &= m.url.empty() || https(m.url);
     ok &= m.sha256.empty() || valid_sha256(m.sha256);
     ok &= m.tool_sha256.empty() || valid_sha256(m.tool_sha256);
@@ -338,4 +340,98 @@ bool apply_delta(const fs::path& tool, const std::string& tool_hash, const fs::p
   }
   return true;
 }
+// ---- plugins ----
+bool valid_plugin_folder(const std::string& f) {
+  return !f.empty() && f.size() <= 64 && f.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string::npos;
+}
+namespace {
+fs::path plugins_dir(const fs::path& game_dir) { return game_dir / "Mods" / "Plugins"; }
+bool move_dir(const fs::path& from, const fs::path& to) { return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE; }
+}  // namespace
+PluginState plugin_state(const fs::path& game_dir, const std::string& folder) {
+  if (!valid_plugin_folder(folder)) return PluginState::None;
+  std::error_code ec;
+  if (fs::is_directory(plugins_dir(game_dir) / folder, ec)) return PluginState::On;
+  if (fs::is_directory(plugins_dir(game_dir) / (folder + ".off"), ec)) return PluginState::Off;
+  return PluginState::None;
+}
+std::string plugin_version(const fs::path& game_dir, const std::string& folder) {
+  const PluginState s = plugin_state(game_dir, folder);
+  if (s == PluginState::None) return {};
+  std::ifstream f(plugins_dir(game_dir) / (s == PluginState::On ? folder : folder + ".off") / "installed-version.txt");
+  std::string v;
+  std::getline(f, v);
+  return v.size() <= 64 && v.find_first_of("\r\n\"") == std::string::npos ? v : std::string();
+}
+bool install_plugin(const fs::path& game_dir, const fs::path& zip, const std::string& sha256, const std::string& folder,
+                    const std::string& version, Unpack unpack, std::string* error) {
+  if (!valid_plugin_folder(folder) || !unpack) { *error = "Invalid plugin entry."; return false; }
+  if (!valid_sha256(sha256) || lower(sha256_file(zip)) != lower(sha256)) {
+    *error = "The download did not match the verified release. Nothing was installed."; return false;
+  }
+  std::error_code ec;
+  const fs::path base = plugins_dir(game_dir);
+  fs::create_directories(base, ec);
+  if (ec) { *error = "Could not create the Mods folder."; return false; }
+  const fs::path work = base / (".install-" + folder + "-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
+  struct Cleanup { fs::path dir; ~Cleanup() { std::error_code e; fs::remove_all(dir, e); fs::remove_all(fs::path(dir.wstring() + L"-old"), e); } } cleanup{work};
+  fs::create_directories(work, ec);
+  if (ec || !unpack(zip.u8string(), work.u8string())) { *error = "The archive could not be unpacked. Nothing was installed."; return false; }
+  // Only Mods/Plugins/<folder>/... in it: a release that would put files anywhere else is refused.
+  const fs::path inside = work / "Mods" / "Plugins" / folder;
+  size_t files = 0;
+  for (auto it = fs::recursive_directory_iterator(work, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    std::error_code e2;
+    if (it->is_symlink(e2)) { *error = "The release holds a link. Nothing was installed."; return false; }
+    if (!it->is_regular_file(e2)) continue;
+    if (!under(it->path(), inside)) { *error = "The release holds files outside its plugin folder. Nothing was installed."; return false; }
+    ++files;
+  }
+  bool has_dll = false;
+  if (fs::is_directory(inside, ec))
+    for (const auto& e : fs::directory_iterator(inside, ec)) {
+      std::wstring ext = e.path().extension().wstring();
+      for (auto& c : ext) c = (wchar_t)towlower(c);
+      std::error_code e2;
+      has_dll |= e.is_regular_file(e2) && ext == L".dll";
+    }
+  if (!files || !has_dll) { *error = "The release has no plugin in it. Nothing was installed."; return false; }
+  if (!version.empty() && version.size() <= 64 && version.find_first_of("\r\n\"") == std::string::npos)
+    std::ofstream(inside / "installed-version.txt", std::ios::binary | std::ios::trunc) << version << '\n';
+  // Into place: the installed copy moved aside first, so a game running it never sees old and new files mixed.
+  const PluginState before = plugin_state(game_dir, folder);
+  const fs::path target = base / (before == PluginState::Off ? folder + ".off" : folder);
+  const fs::path old = fs::path(work.wstring() + L"-old");
+  if (before != PluginState::None && !move_dir(target, old)) {
+    *error = "The installed plugin is in use (close the game first). Nothing was changed."; return false;
+  }
+  if (!move_dir(inside, target)) {
+    if (before != PluginState::None) move_dir(old, target);   // put it back
+    *error = "Could not install the plugin. Nothing was changed."; return false;
+  }
+  return true;
+}
+bool enable_plugin(const fs::path& game_dir, const std::string& folder, bool on, std::string* error) {
+  const PluginState s = plugin_state(game_dir, folder);
+  if (s == PluginState::None) { *error = "This plugin is not installed."; return false; }
+  if ((s == PluginState::On) == on) return true;
+  const fs::path base = plugins_dir(game_dir);
+  if (!move_dir(base / (on ? folder + ".off" : folder), base / (on ? folder : folder + ".off"))) {
+    *error = "The plugin is in use (close the game first)."; return false;
+  }
+  return true;
+}
+bool remove_plugin(const fs::path& game_dir, const std::string& folder, std::string* error) {
+  const PluginState s = plugin_state(game_dir, folder);
+  if (s == PluginState::None) { *error = "This plugin is not installed."; return false; }
+  const fs::path dir = plugins_dir(game_dir) / (s == PluginState::On ? folder : folder + ".off");
+  // Moved aside first: a folder in use (a game running it) stays whole instead of half removed.
+  const fs::path gone = plugins_dir(game_dir) / (".removed-" + folder + "-" + std::to_string(GetTickCount64()));
+  if (!move_dir(dir, gone)) { *error = "The plugin is in use (close the game first)."; return false; }
+  std::error_code ec;
+  fs::remove_all(gone, ec);
+  if (ec) { *error = "Some of the plugin's files could not be removed."; return false; }
+  return true;
+}
+
 }  // namespace launcher::mod_catalog

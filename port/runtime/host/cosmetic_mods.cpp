@@ -137,6 +137,10 @@ struct RuntimeAsset {
   // the same length as `bytes`. Offline the skin itself is served. Null for everything else.
   std::shared_ptr<const std::vector<uint8_t>> online_bytes;
   bool lacks_texture_anim = false;   // a costume a mod's own costume setup gets the disc's costume for
+  // A costume skin's own file, as made, while online play (or a replay of it) runs the disc's costume:
+  // the game plays on the disc's bones and draws this file over them (shim/mu_skin_visual.c). Null for
+  // everything else and for a skin the game cannot draw.
+  std::shared_ptr<const std::vector<uint8_t>> visual;
 };
 
 constexpr const char* kVoiceKind = "voice_bank";
@@ -1842,18 +1846,27 @@ std::vector<bool> of(const std::vector<uint8_t>& bytes) {
 }
 }  // namespace texanims
 
-// The served copy of an online-allowed costume skin gets the standard costume's joint rest pose
-// (skeleton::copy_rest_pose). Returns how many joints differed; 0 when nothing had to change.
-uint32_t costume_take_standard_bones(const std::vector<uint8_t>& clean, std::vector<uint8_t>& served) {
-  uint32_t asize = 0, aroot = 0, bsize = 0, broot = 0, joints = 0;
+// True when `candidate` has as many bones as the standard costume `clean` (counted the same way in
+// both), so the game can draw it over the standard costume's bones (costume_online_matches).
+bool costume_drawn_on_standard_bones(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& candidate,
+                                     std::string* error) {
+  uint32_t asize = 0, aroot = 0, bsize = 0, broot = 0;
   std::vector<uint32_t> arel, brel;
-  std::string error;
-  if (!skeleton::share_joint_root(clean, &asize, &aroot, &arel, &error) ||
-      !skeleton::share_joint_root(served, &bsize, &broot, &brel, &error)) return 0;
-  if (asize + 0x20ull > clean.size() || bsize + 0x20ull > served.size()) return 0;
-  if (!skeleton::same_tree(clean, asize, aroot, arel, served, bsize, broot, brel, &joints, &error)) return 0;
-  return skeleton::copy_rest_pose(clean, asize, aroot, arel, served, bsize, broot, brel);
+  if (!skeleton::share_joint_root(clean, &asize, &aroot, &arel, error) ||
+      !skeleton::share_joint_root(candidate, &bsize, &broot, &brel, error)) return false;
+  if (asize + 0x20ull > clean.size() || bsize + 0x20ull > candidate.size()) { *error = "DAT data is truncated."; return false; }
+  const uint32_t standard = skeleton::count_joints(clean, asize, arel, aroot);
+  const uint32_t costume = skeleton::count_joints(candidate, bsize, brel, broot);
+  if (costume > 1024) { *error = "Skeleton has more than 1024 joints."; return false; }
+  if (standard != costume) {
+    *error = "Skeleton joint count differs from the vanilla costume (" + std::to_string(costume) + " instead of " +
+             std::to_string(standard) + ").";
+    return false;
+  }
+  error->clear();
+  return true;
 }
+
 
 }  // namespace
 
@@ -1960,6 +1973,8 @@ std::string online_reason_short(const std::string& detail) {
       if (detail.find("hierarchy differs") != std::string::npos) return bone + "shape differs";
     }
   }
+  if (detail.find("platform of its own") != std::string::npos)
+    return "its floors differ from the standard stage (online it would show ground nobody can stand on)";
   if (detail.find("more than 1024 joints") != std::string::npos) return "skeleton too large";
   if (detail.find("No _Share_joint") != std::string::npos) return "no skeleton found";
   if (detail.find("non-texture data") != std::string::npos) return "changes more than textures";
@@ -4439,8 +4454,8 @@ ImportResult scan_disc_skins(const std::string& iso_path, const std::string& pac
     {
       std::string detail;
       asset.online_known = true;
-      asset.online_ok = costume_skeleton_matches(retail, bytes, &detail);
-      asset.online_note = online_reason_short(detail);
+      asset.online_ok = costume_drawn_on_standard_bones(retail, bytes, &detail);
+      asset.online_note = asset.online_ok ? std::string() : online_reason_short(detail);
       // A costume the game cannot draw stays listed with its reason, and the load refuses it
       // everywhere (load_runtime_asset_locked); the online verdict carries the reason to the list.
       if (!costume_draw_safe(bytes, &detail)) { asset.online_ok = false; asset.online_note = online_reason_short(detail); }
@@ -5317,10 +5332,14 @@ std::vector<CostumeSlot> costume_slots() {
   return out;
 }
 
-// One comparison for startup, live picks, and status, including the drawing safety check.
+// One rule for startup, live picks, and status. Online every costume skin plays on the disc's own
+// costume (its bones place the hurtboxes, hitboxes and the ECB, so both players' games agree) and is
+// drawn from its own file over those bones (the game's shim/mu_skin_visual.c). What the drawing needs
+// is the standard number of bones, which the game's animations address by index (offline too: a
+// costume with another count stops ftParts_SetupParts), and a file the game can draw.
 static bool costume_online_matches(const std::vector<uint8_t>& clean,
                                    const std::vector<uint8_t>& candidate, std::string* detail) {
-  return costume_skeleton_matches(clean, candidate, detail) && costume_draw_safe(candidate, detail);
+  return costume_drawn_on_standard_bones(clean, candidate, detail) && costume_draw_safe(candidate, detail);
 }
 
 static bool costume_online_with_open_disc(const AssetRecord& asset,
@@ -5362,7 +5381,9 @@ std::vector<AssetInfo> assets() {
   for (const auto& entry : runtime->by_start) {
     if (entry.second.kind == kVoiceKind) continue;   // a bank file carries the skin's id and no verdict
     const RuntimeAsset*& have = verdicts[entry.second.id];
-    if (!have || (have->online_allowed && !entry.second.online_allowed)) have = &entry.second;
+    // A costume skin drawn over the standard bones shows online, though its file is not served there.
+    const auto shows = [](const RuntimeAsset* a) { return a->online_allowed || a->visual != nullptr; };
+    if (!have || (shows(have) && !shows(&entry.second))) have = &entry.second;
   }
   for (const auto& record : g_assets) {
     AssetInfo info = record.info;
@@ -5370,7 +5391,7 @@ std::vector<AssetInfo> assets() {
     if (info.source_name.empty()) info.source_name = record.source_name;   // an import: the file it came from
     const auto verdict = verdicts.find(info.id);
     if (verdict != verdicts.end()) {
-      info.online_allowed = verdict->second->online_allowed;
+      info.online_allowed = verdict->second->online_allowed || verdict->second->visual != nullptr;
       info.online_message = verdict->second->online_reason;
     } else if (record.online_known) {
       // A disc skin was judged when it was scanned, against the same standard file.
@@ -5986,6 +6007,108 @@ static bool effect_particles_same(const std::vector<uint8_t>& clean, const std::
   return a.size == b.size && std::memcmp(a.at, b.at, a.size) == 0;
 }
 
+// An effect file (Ef..Data.dat) whose skin changes only what its effects look like: the particle programs
+// are the disc's (effect_particles_same), and every effect keeps its length (EF_EffectDesc lifetime), its
+// particle-spawning joints (JOBJ_PTCL, their particle lists byte for byte), and its animations' lengths,
+// loop flags and event tracks (particle 0x28, particle target 0x2A, the game's byte and float callbacks
+// 20-39), so the same particles start at the same frames and the same effects end when they did. Its
+// meshes, materials, textures and plain motion may differ: those only change the picture. Such a file
+// draws the same random numbers as the disc's and is served online as it is.
+bool effect_draws_only(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& skin, std::string* why) {
+  struct File {
+    const std::vector<uint8_t>& b;
+    uint32_t size = 0, table = UINT32_MAX;
+    std::set<uint32_t> relocs;
+    std::vector<uint32_t> starts;
+    explicit File(const std::vector<uint8_t>& bytes) : b(bytes) {}
+    uint32_t get(uint32_t at) const { return be32(b.data() + 0x20 + at); }
+    uint32_t ptr(uint32_t at) const { return at + 4ull <= size && relocs.count(at) ? get(at) : 0; }
+    uint32_t extent(uint32_t at) const {
+      const auto next = std::upper_bound(starts.begin(), starts.end(), at);
+      return next == starts.end() ? 0 : *next - at;
+    }
+    bool parse() {
+      if (b.size() < 0x20 || be32(b.data()) != b.size()) return false;
+      size = be32(b.data() + 4);
+      const uint64_t nr = be32(b.data() + 8), np = be32(b.data() + 12), ne = be32(b.data() + 16);
+      const uint64_t tables = 0x20ull + size, names = tables + 4 * nr + 8 * (np + ne);
+      if (names > b.size() || nr > size / 4) return false;
+      starts.push_back(size);
+      for (uint64_t i = 0; i < nr; ++i) {
+        const uint32_t at = be32(b.data() + tables + 4 * i);
+        if (at + 4ull > size || get(at) >= size) return false;
+        relocs.insert(at); starts.push_back(get(at));
+      }
+      for (uint64_t i = 0; i < np; ++i) {
+        const uint8_t* entry = b.data() + tables + 4 * nr + 8 * i;
+        const uint64_t name = names + be32(entry + 4);
+        if (name >= b.size() || be32(entry) >= size) return false;
+        const char* text = (const char*)b.data() + name;
+        const size_t length = strnlen(text, b.size() - name);
+        starts.push_back(be32(entry));
+        if (length > 9 && std::memcmp(text + length - 9, "DataTable", 9) == 0) table = be32(entry);
+      }
+      std::sort(starts.begin(), starts.end());
+      starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+      return table != UINT32_MAX && table + 8ull <= size;
+    }
+    std::vector<uint8_t> bytes(uint32_t at, uint32_t n) const {
+      if (!at || at + uint64_t(n) > size) return {};
+      return std::vector<uint8_t>(b.begin() + 0x20 + at, b.begin() + 0x20 + at + n);
+    }
+    // Particle joints in tree order: their particle list's bytes.
+    void particles(uint32_t j, std::vector<std::vector<uint8_t>>* out, unsigned depth, size_t* budget) const {
+      for (; j && depth < 256 && *budget > 0; j = ptr(j + 12)) {
+        --*budget;
+        if (j + 64ull > size) { out->push_back({0xFF}); return; }
+        const uint32_t flags = get(j + 4);
+        if (flags & 0x20u) out->push_back(bytes(ptr(j + 16), extent(ptr(j + 16))));
+        if (!(flags & 0x1000u) && ptr(j + 8)) particles(ptr(j + 8), out, depth + 1, budget);
+      }
+    }
+    // Animation objects in tree order: flags and end frame, then each event track's start, type and data.
+    void events(uint32_t a, std::vector<std::vector<uint8_t>>* out, unsigned depth, size_t* budget) const {
+      for (; a && depth < 256 && *budget > 0; a = ptr(a + 4)) {
+        --*budget;
+        if (a + 20ull > size) { out->push_back({0xFF}); return; }
+        if (const uint32_t ao = ptr(a + 8)) {
+          out->push_back(bytes(ao, 8));
+          for (uint32_t f = ptr(ao + 8), n = 0; f && n < 4096 && f + 20ull <= size; f = ptr(f), ++n) {
+            const uint8_t type = b[0x20 + f + 12];
+            if (!((type >= 20 && type < 40) || type == 0x28 || type == 0x2A)) continue;
+            std::vector<uint8_t> track = bytes(f + 8, 8);   // start frame, type, fractions
+            const std::vector<uint8_t> data = bytes(ptr(f + 16), get(f + 4));
+            track.insert(track.end(), data.begin(), data.end());
+            out->push_back(std::move(track));
+          }
+        }
+        if (ptr(a)) events(ptr(a), out, depth + 1, budget);
+      }
+    }
+  };
+  if (!effect_particles_same(clean, skin)) { *why = "its particle programs differ"; return false; }
+  File a(clean), b(skin);
+  if (!a.parse() || !b.parse()) { *why = "not an effect file this reads"; return false; }
+  // An effect file always starts its table with its particle programs; one without is nothing this judges.
+  if (!a.relocs.count(a.table) || !b.relocs.count(b.table)) { *why = "it has no particle programs to compare"; return false; }
+  const uint32_t na = a.extent(a.table) < 8 ? 0 : (a.extent(a.table) - 8) / 0x14;
+  const uint32_t nb = b.extent(b.table) < 8 ? 0 : (b.extent(b.table) - 8) / 0x14;
+  if (na != nb) { *why = "it has another number of effects"; return false; }
+  for (uint32_t i = 0; i < na; ++i) {
+    const uint32_t da = a.table + 8 + i * 0x14, db = b.table + 8 + i * 0x14;
+    if (a.get(da) != b.get(db)) { *why = "effect " + std::to_string(i) + " lasts another time"; return false; }
+    std::vector<std::vector<uint8_t>> pa, pb, ea, eb;
+    size_t budget_a = 200000, budget_b = 200000;
+    a.particles(a.ptr(da + 4), &pa, 0, &budget_a); b.particles(b.ptr(db + 4), &pb, 0, &budget_b);
+    if (pa != pb) { *why = "effect " + std::to_string(i) + " starts other particles"; return false; }
+    budget_a = budget_b = 200000;
+    a.events(a.ptr(da + 8), &ea, 0, &budget_a); b.events(b.ptr(db + 8), &eb, 0, &budget_b);
+    if (ea != eb) { *why = "effect " + std::to_string(i) + " animates for another time or with other events"; return false; }
+  }
+  *why = "effect models and textures only";
+  return true;
+}
+
 // The whole profile at startup (only_slot null), or one costume slot again while the game runs
 // (republish_slot): the snapshot is then a copy of the running one with that slot's files replaced.
 static void publish_locked(uint8_t* fst, uint32_t fst_size, const std::string* only_slot, RepublishResult* republished,
@@ -6134,6 +6257,7 @@ static void publish_locked(uint8_t* fst, uint32_t fst_size, const std::string* o
       FstFile& disc_file = *target;
       std::vector<uint8_t> served = bytes;   // per disc file: the online rule and the length below are per file
       std::vector<uint8_t> online_form;      // a stage skin's online form, when it differs from `served`
+      std::shared_ptr<const std::vector<uint8_t>> visual;   // a costume skin's own file, drawn online
       bool online_allowed = true;
       bool lacks_texture_anim = false;
       std::string online_reason;   // kept for the Mods tab: the verdict is never only in the log
@@ -6227,31 +6351,35 @@ static void publish_locked(uint8_t* fst, uint32_t fst_size, const std::string* o
         std::string validation_error;
         const std::string name = lower(disc_file.path);
         const bool colour_only = name.find("plfx.dat") != std::string::npos || name.find("plfc.dat") != std::string::npos;
-        online_allowed = host::disc_read(disc_file.start, clean.data(), disc_file.size) &&
-                         (colour_only || visual_dat_only(clean, served, &validation_error));
+        const bool clean_read = host::disc_read(disc_file.start, clean.data(), disc_file.size);
+        online_allowed = clean_read && (colour_only || visual_dat_only(clean, served, &validation_error));
         if (online_allowed && colour_only) validation_error = "particle colours only";
         else if (online_allowed) validation_error = "textures only";
+        // Changed effect models (a remade shine or laser) start the same particles at the same frames:
+        // effect_draws_only proves it, and the file is served online as it is.
+        if (!online_allowed && clean_read && !colour_only)
+          online_allowed = effect_draws_only(clean, served, &validation_error);
         host::log("cosmetics: effect %s %s online (%s)", disc_file.path.c_str(),
                   online_allowed ? "allowed" : "uses vanilla", validation_error.c_str());
-        online_reason = online_allowed ? validation_error : "changes more than textures";
+        online_reason = online_allowed ? validation_error : "changes more than its look (" + validation_error + ")";
       }
       if (asset->info.kind == "character_costume") {
+        // Online the game plays the disc's own costume (the alias entry the FST gets for a file that is
+        // not served online, source_host.cpp load_cosmetics) and draws this skin over its bones from
+        // `visual`: the skin as made, never changed. Offline the skin is the costume, as before.
         std::vector<uint8_t> clean(disc_file.size);
         std::string validation_error;
-        online_allowed = host::disc_read(disc_file.start, clean.data(), disc_file.size) &&
-                         costume_online_matches(clean, served, &validation_error);
+        const bool drawn = host::disc_read(disc_file.start, clean.data(), disc_file.size) &&
+                           costume_online_matches(clean, served, &validation_error);
+        online_allowed = false;
+        if (drawn) visual = std::make_shared<const std::vector<uint8_t>>(served);
         host::log("cosmetics: costume %s %s online (%s)", disc_file.path.c_str(),
-                  online_allowed ? "allowed" : "uses vanilla", validation_error.c_str());
-        online_reason = online_reason_short(validation_error);
+                  drawn ? "drawn over the standard bones" : "uses vanilla", validation_error.c_str());
+        online_reason = drawn ? std::string("drawn over the standard bones") : online_reason_short(validation_error);
         lacks_texture_anim = costume_missing_texture_anim(clean, served) >= 0;
         if (lacks_texture_anim)
           host::log("cosmetics: costume %s lacks texture animation %d of the disc's costume; a mod's own costume setup gets the disc's costume",
                     disc_file.path.c_str(), costume_missing_texture_anim(clean, served));
-        // The skin is drawn; the bones the game simulates with are the standard costume's.
-        if (online_allowed)
-          if (const uint32_t moved = costume_take_standard_bones(clean, served))
-            host::log("cosmetics: costume %s: %u joints take the standard costume's rest pose (the skin's differed)",
-                      disc_file.path.c_str(), moved);
       }
       if (!online_allowed || lacks_texture_anim) {
         // This file is the override offline and the disc's own file online, and the game sees one
@@ -6282,6 +6410,7 @@ static void publish_locked(uint8_t* fst, uint32_t fst_size, const std::string* o
                           disc_file.size, online_allowed, asset->info.kind, std::move(online_reason)};
       active.lacks_texture_anim = lacks_texture_anim;
       if (!online_form.empty()) active.online_bytes = std::make_shared<const std::vector<uint8_t>>(std::move(online_form));
+      active.visual = std::move(visual);
       next->by_start[disc_file.start] = std::move(active);
       host::log("cosmetics: %s -> %s at %08X (%u vanilla bytes, %zu override bytes)",
                 asset->info.name.c_str(), disc_file.path.c_str(), disc_file.start, disc_file.size,
@@ -6899,11 +7028,29 @@ bool stage_online_form(const std::vector<uint8_t>& clean, const std::vector<uint
   // tilting Battlefield drew sloped platforms over flat ones online (CHARA, 11-23). A form that does
   // not is passed over; with none left the standard stage is served online, as for any refused skin.
   std::string floor_note;
-  bool floor_refused = false;   // a form was passed over for its floors: that is the reason given
+  auto floors_fit = [&](const std::vector<uint8_t>& form) {
+    std::string why;
+    return stage_safety::floor_art_fits(clean, form, &why) && stage_safety::added_floors_undrawn(clean, skin, form, &why);
+  };
+  // A form that would draw floors away from the collision (owner, 11-28: what is seen online is what is
+  // stood on, and nothing is held back): the original stage drawn over by the skin's models, with the
+  // skin's platforms moved onto the real floors (stage_safety::fit_platforms). Used when its floors fit.
+  const uint32_t clean_data = clean.size() >= 32 ? be32(clean.data() + 4) : 0;
+  auto fitted = [&](const std::vector<uint8_t>& base, std::vector<uint8_t>* out, std::string* why) {
+    std::string overlay_note, fit_note, proof;
+    if (base.empty() || !stage_safety::overlay_visuals(clean, base, out, &overlay_note)) return false;
+    if (!stage_safety::fit_platforms(clean, skin, out, clean_data, &fit_note)) fit_note = "platforms as drawn";
+    if (!stage_draw_safe(*out, &proof) || !stage_safety::matches(clean, *out, &proof) || !floors_fit(*out)) return false;
+    *why = overlay_note + "; " + fit_note;
+    return true;
+  };
   if (stage_gameplay_matches(clean, skin, detail)) {
     if (stage_safety::floor_art_fits(clean, skin, &floor_note)) { if (online) online->clear(); return true; }
-    *detail = floor_note;
-    return false;
+    std::vector<uint8_t> out; std::string why;
+    if (fitted(skin, &out, &why)) { *detail = why; if (online) *online = std::move(out); return true; }
+    *detail += "; " + floor_note;   // shown anyway: no skin is held back
+    if (online) online->clear();
+    return true;
   }
   const std::string as_is = *detail;
   std::string note;
@@ -6917,13 +7064,17 @@ bool stage_online_form(const std::vector<uint8_t>& clean, const std::vector<uint
   // skins that set the music table and rebuild the stage were all served as the original online).
   if (stage_safety::restore_gameplay(clean, skin, &restored, &note)) {
     if (stage_draw_safe(restored, &note)) {
-      if (stage_safety::floor_art_fits(clean, restored, &floor_note)) {
-        *detail = "the skin with the original stage's gameplay values";
-        if (online) *online = std::move(restored);
-        return true;
+      *detail = "the skin with the original stage's gameplay values";
+      if (!stage_safety::floor_art_fits(clean, restored, &floor_note) ||
+          !stage_safety::added_floors_undrawn(clean, skin, restored, &floor_note)) {
+        std::vector<uint8_t> out; std::string why;
+        if (fitted(restored, &out, &why) || fitted(skin, &out, &why)) {
+          *detail = why; if (online) *online = std::move(out); return true;
+        }
+        *detail += "; " + floor_note;
       }
-      note = floor_note;
-      floor_refused = true;
+      if (online) *online = std::move(restored);
+      return true;
     }
   }
   // A copy restore_gameplay could only partly repair is still tried first, as 0.9.13 did.
@@ -6941,13 +7092,41 @@ bool stage_online_form(const std::vector<uint8_t>& clean, const std::vector<uint
       continue;
     }
     if (!stage_draw_safe(out, &try_note)) { note = "drawn over the original: " + try_note; continue; }
-    if (!stage_safety::floor_art_fits(clean, out, &floor_note)) {
-      note = "drawn over the original: " + floor_note; floor_refused = true; continue;
+    if (!stage_safety::floor_art_fits(clean, out, &floor_note) ||
+        !stage_safety::added_floors_undrawn(clean, skin, out, &floor_note)) {
+      std::vector<uint8_t> fit; std::string why;
+      if (fitted(restored, &fit, &why) || fitted(skin, &fit, &why)) {
+        *detail = why; if (online) *online = std::move(fit); return true;
+      }
+      try_note += "; " + floor_note;
     }
     grafted = std::move(out); note = try_note; drawn = true;
     break;
   }
-  if (!drawn) { *detail = floor_refused ? floor_note : as_is + "; " + note; return false; }
+  if (!drawn) {
+    // Last: the original stage whole with the skin's models drawn over it (overlay_visuals).
+    for (const std::vector<uint8_t>* base : bases) {
+      if (base->empty()) continue;
+      std::string try_note;
+      std::vector<uint8_t> out;
+      if (!stage_safety::overlay_visuals(clean, *base, &out, &try_note)) { note += "; " + try_note; continue; }
+      if (!stage_draw_safe(out, &try_note)) { note += "; drawn over: " + try_note; continue; }
+      if (!floors_fit(out)) {
+        // Platforms moved onto the real floors where they can be; kept when the proof still passes.
+        std::vector<uint8_t> moved = out; std::string fit_note, proof;
+        if (stage_safety::fit_platforms(clean, skin, &moved, clean_data, &fit_note) && stage_draw_safe(moved, &proof) &&
+            stage_safety::matches(clean, moved, &proof)) {
+          out = std::move(moved); try_note += "; " + fit_note;
+        }
+        if (!floors_fit(out) && stage_safety::floor_art_fits(clean, out, &floor_note) == false) try_note += "; " + floor_note;
+      }
+      *detail = try_note;
+      if (online) *online = std::move(out);
+      return true;
+    }
+    *detail = as_is + "; " + note;
+    return false;
+  }
   *detail = "drawn over the original stage's gameplay (" + note + ")";
   if (online) *online = std::move(grafted);
   return true;
@@ -7149,7 +7328,7 @@ static std::string served_skin(const RuntimeState& runtime, const std::string& s
   for (const auto& entry : runtime.by_start) {
     const RuntimeAsset& file = entry.second;
     if (file.kind != "character_costume" || lower(file.target_path) != wanted) continue;
-    if (!file.online_allowed && online_active()) return {};
+    if (!file.online_allowed && !file.visual && online_active()) return {};   // a drawn skin keeps its voice
     id = file.id;
   }
   return id;
@@ -7303,6 +7482,18 @@ bool online_active() {
   const OnlineProbe probe = g_online_probe.load();
   return probe && probe();
 }
+std::shared_ptr<const std::vector<uint8_t>> costume_visual(const std::string& file_name) {
+  if (!online_active()) return {};   // offline the skin is the costume itself
+  const std::string wanted = lower(file_name);
+  auto runtime = std::atomic_load(&g_runtime);
+  for (const auto& entry : runtime->by_start) {
+    if (!entry.second.visual || entry.second.lacks_texture_anim) continue;
+    const std::string& path = entry.second.target_path;
+    const std::string base = lower(path.substr(path.find_last_of("/\\") == std::string::npos ? 0 : path.find_last_of("/\\") + 1));
+    if (base == wanted) return entry.second.visual;
+  }
+  return {};
+}
 bool online_allowed(uint32_t vanilla_file_start) {
   auto runtime = std::atomic_load(&g_runtime);
   auto found = runtime->by_start.find(vanilla_file_start);
@@ -7312,7 +7503,7 @@ uint32_t swapped_online_count(uint32_t* stages) {
   auto runtime = std::atomic_load(&g_runtime);
   std::map<std::string, bool> costumes, stage_ids;
   for (const auto& entry : runtime->by_start) {
-    if (entry.second.online_allowed) continue;
+    if (entry.second.online_allowed || entry.second.visual) continue;   // a drawn costume skin still shows online
     (entry.second.kind == "stage_visual" ? stage_ids : costumes)[entry.second.id] = true;
   }
   if (stages) *stages = (uint32_t)stage_ids.size();

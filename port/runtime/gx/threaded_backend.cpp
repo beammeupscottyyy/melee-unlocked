@@ -100,6 +100,13 @@ class ThreadedBackend final : public Backend {
     } trace(options_.frame_times);
     host::rollback::PresentObserver rollback_present;
     double last_submission = 0; uint64_t drained = 0, discontinuities = 0;
+    uint64_t backlog_shown = 0, stale_counted = 0;   // queued frames shown because the screen stood a whole period (the drain below)
+    // MELEE_TEST_SUBMIT_DELAY_MS (hidden test runs): a GPU too slow for the game, this many ms per submitted frame.
+    static const int submit_delay_ms = [] {
+      const char* v = std::getenv("MELEE_NO_GC_ADAPTER") ? host::test_env::getenv("MELEE_TEST_SUBMIT_DELAY_MS") : nullptr;
+      return v ? std::max(0, std::atoi(v)) : 0;
+    }();
+    const auto slow_gpu = [] { if (submit_delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(submit_delay_ms)); };
     double next_present = host::now_seconds();
     double idle_repaint = 0.0;   // when a standing picture is next submitted again (replay_control::repaint_wanted)
     double stats_time = next_present; uint64_t stats_presented = 0, stats_sim = 0, stats_lines = 0;
@@ -512,10 +519,24 @@ class ThreadedBackend final : public Backend {
       // the solver or a present so their EFB copies exist, then catch up to the newest one. The
       // simulation never waits on this. Check again after a Reflex sleep too: got_new is false
       // on that pass, but a newer frame may have arrived while the driver waited.
-      if (frames[cur].sequence != rendered_sequence && queue.size() > 0) {
+      // Drain only while the screen changed within the last display period. A renderer slower than
+      // the game always has a newer frame queued, so draining every time it fell behind presented
+      // nothing and the picture froze while the match went on (slow integrated GPUs). Once the
+      // screen has stood a whole period this frame is shown instead. Fix from Nucleus Unlocked
+      // (ssbmNucleus/melee-unlocked, GPL-3.0).
+      const double display_period = cap_period > 0.0 ? cap_period : 1.0 / std::max(last_refresh, 1.0);
+      const bool shown_recently = last_submission > 0.0 && host::now_seconds() - last_submission < display_period;
+      if (frames[cur].sequence != rendered_sequence && queue.size() > 0 && !shown_recently && frames[cur].sequence != stale_counted) {
+        stale_counted = frames[cur].sequence;
+        ++backlog_shown;
+        if (backlog_shown == 1 || backlog_shown % 300 == 0)
+          host::log("renderer: behind the game, showing a queued frame because the screen had not changed for %.1f ms (%llu so far)",
+                    (host::now_seconds() - last_submission) * 1000.0, (unsigned long long)backlog_shown);
+      }
+      if (frames[cur].sequence != rendered_sequence && queue.size() > 0 && shown_recently) {
         pair_now(true);
         renderer->set_skip_present(true);
-        renderer->submit_frame(frames[cur]);
+        slow_gpu(), renderer->submit_frame(frames[cur]);
         renderer->set_skip_present(false);
         rendered_sequence = frames[cur].sequence;
         ++drained;
@@ -678,10 +699,10 @@ class ThreadedBackend final : public Backend {
         // The last in-between frame may have put a draw ahead of where this frame turns it back: the
         // frame then goes out with that overshoot kept, to fade over this tick (predict glide).
         if (arrival_glide_on && solver.arrival_glide(current, overrides)) {
-          renderer->submit_frame(current, overrides.data());
+          slow_gpu(), renderer->submit_frame(current, overrides.data());
           ++arrival_glides;
         } else {
-          renderer->submit_frame(current);
+          slow_gpu(), renderer->submit_frame(current);
           solver.present_as_drawn();   // the exact frame is on screen: no predict overshoot to glide back from
         }
         submit_seconds += host::now_seconds() - t1; ++cost_presented; ++arrival_exacts;
@@ -701,7 +722,7 @@ class ThreadedBackend final : public Backend {
         solver_ms = (t1-t0)*1000.0;
         const bool cancellable = repeat && submit_cancel;
         if (cancellable) renderer->set_submit_cancel(&newer);
-        renderer->submit_frame(current, overrides.data());
+        slow_gpu(), renderer->submit_frame(current, overrides.data());
         if (cancellable) {
           renderer->set_submit_cancel(nullptr);
           if (renderer->submit_cancelled()) {
@@ -714,7 +735,7 @@ class ThreadedBackend final : public Backend {
         build_seconds += t1 - t0; submit_seconds += host::now_seconds() - t1; ++cost_presented;
       } else {
         double t1 = host::now_seconds();
-        renderer->submit_frame(current);
+        slow_gpu(), renderer->submit_frame(current);
         solver.present_as_drawn();
         submit_seconds += host::now_seconds() - t1; ++cost_presented;
       }

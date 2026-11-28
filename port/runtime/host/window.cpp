@@ -1,6 +1,7 @@
 // Win32 window, message pump, keyboard + XInput controller mapping to GameCube pads.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define NOMINMAX
+#include "mu_plugin.h"
 #include "test_env.h"
 #ifdef YOUGAME_AGENT_TEST_HOOK
 #include "yougame_agent_paths.h"
@@ -127,6 +128,10 @@ int g_ui_start_waited[4]{};   // settings_shortcut::hold_lone_start, per port
 int g_ui_agent_step = -1;   // protected by g_ui_pad_mutex, alongside the snapshot it identifies
 #endif
 bool g_ui_practice_chord_held[4]{};
+// A plugin's panel (mu_plugin.h, SHFFL): F3 or Start + D-pad Right + Z, only while the plugin is loaded.
+std::atomic<bool> g_media_toggle{false};
+bool g_ui_media_chord_held[4]{};
+constexpr uint16_t kMediaChord = 0x1000u | 0x0002u | 0x0010u;   // Start + D-pad Right + Z
 #ifdef _WIN32
 void raw_input(HRAWINPUT raw);
 // Caller holds g_keys_mutex. Only the window thread updates the chord machines.
@@ -644,6 +649,13 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == VK_F11 && !(l & (1 << 30))) g_legacy_settings_toggle.store(true);
         if (w == VK_ESCAPE && !(l & (1 << 30))) g_escape_press.store(true);   // the in-game menu, same rules as F1
       }
+      // F3: the plugin's panel (Ctrl+F3 stays the Lab view's); media keys to the plugin's player. Nothing without one.
+      if (!(l & (1 << 30)) && (w == VK_F3 || w == VK_MEDIA_PLAY_PAUSE || w == VK_MEDIA_NEXT_TRACK || w == VK_MEDIA_PREV_TRACK || w == VK_MEDIA_STOP)) {
+        if (const MuPlugin* plugin = mu_plugin::media()) {
+          if (w == VK_F3) { if (!(GetKeyState(VK_CONTROL) & 0x8000)) g_media_toggle.store(true); }
+          else plugin->media_key((unsigned)w);
+        }
+      }
       if (!(l & (1 << 30))) {   // F6 looked wrong, F7 input wrong, F8 plain, F9 sounded wrong
         if (w == VK_F8) g_trace_mark.store(1);
         else if (w == VK_F6) g_trace_mark.store(2);
@@ -1147,6 +1159,7 @@ int window_take_trace_mark() { return g_trace_mark.exchange(0); }
 bool window_take_legacy_settings_toggle() { return g_legacy_settings_toggle.exchange(false); }
 int window_take_settings_controller_port() { return g_settings_controller_port.exchange(-1); }
 bool window_take_practice_toggle() { return g_practice_toggle.exchange(false); }
+bool window_take_media_toggle() { return g_media_toggle.exchange(false); }
 bool window_take_escape() { return g_escape_press.exchange(false); }
 const char* window_menu_key() { return yougame::stdio_bridge() ? yougame::parity::kMenuHint : "Esc"; }
 
@@ -2590,7 +2603,10 @@ struct UiSnapshot {
       if (opened_here) g_settings_controller_port.store(i, std::memory_order_release);
       if (settings_shortcut::poll_practice(pads[i].err == 0, pads[i].button, g_ui_practice_chord_held[i]))
         g_practice_toggle.store(true, std::memory_order_release);   // same as Tab
-      const bool start_taken = g_ui_settings_chord_held[i] || g_ui_practice_chord_held[i] ||
+      if (mu_plugin::media_loaded() && settings_shortcut::practice_chord().load(std::memory_order_relaxed) != kMediaChord &&
+          settings_shortcut::poll_chord(pads[i].err == 0, pads[i].button, g_ui_media_chord_held[i], kMediaChord))
+        g_media_toggle.store(true, std::memory_order_release);      // same as F3
+      const bool start_taken = g_ui_settings_chord_held[i] || g_ui_practice_chord_held[i] || g_ui_media_chord_held[i] ||
                                ((raw_buttons & 0x1000) && !(menu_buttons & 0x1000));
       settings_shortcut::hold_lone_start(training && pads[i].err == 0, start_taken, raw_buttons,
                                          pads[i].button, g_ui_start_waited[i]);

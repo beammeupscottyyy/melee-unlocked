@@ -875,7 +875,9 @@ static void user_text_update(void)
     for (i = 0; i < 4; i++) {
         HSD_SisLib_803A70A0(user_text, i, (char*) "");
     }
-    if (mu_slippi_app_state() != MU_SLP_APP_LOGGED_IN) {
+    /* A YouGame select shows the YouGame name (the host sends it in the status) without a Slippi login too:
+     * 11-28 it showed no User block at all for a player signed in to YouGame only. */
+    if (mu_slippi_app_state() != MU_SLP_APP_LOGGED_IN && !(mu_slippi_pick_service() == 1 && mu_slippi_user_name()[0])) {
         return;
     }
     HSD_SisLib_803A70A0(user_text, 0, (char*) "User");

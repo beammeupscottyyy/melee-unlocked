@@ -30,6 +30,9 @@ void set_user_volume(int percent);                      // PC settings "Music" (
 // A gain for the song about to start (1 = unchanged); start_song() takes it for that song only.
 void set_next_song_gain(float gain);
 int user_volume();
+// A plugin's duck (mu_plugin.h, SHFFL: the game's music steps aside while Spotify or YouTube plays): the Music
+// level is scaled by it, 1 = as set. The saved Music setting never changes. Any thread.
+void set_music_duck(float gain);
 // A replay viewer that is paused or seeking: the music stops where it is and goes on from there.
 void set_paused(bool paused);
 // Called while device callbacks are stopped, before starting a new output stream.

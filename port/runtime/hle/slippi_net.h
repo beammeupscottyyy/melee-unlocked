@@ -105,6 +105,9 @@ enum NetMsg : uint8_t {
   // (port/runtime/host/controls_wire.h), sent only to a peer whose build message carried
   // MU_BUILD_CAPS4_CONTROLS. Reliable and ordered ahead of each selection (0x82).
   NP_MSG_MU_CONTROLS = 0xEA,
+  // Melee Unlocked only, with the SHFFL plugin (host/mu_plugin.h): Together, what the room watches or hears and
+  // where: an id and a position, never media. Sent only to a peer whose build message carried MU_BUILD_CAPS4_MEDIA.
+  NP_MSG_MU_MEDIA = 0xEB,
 };
 static_assert(NP_MSG_MU_SETUP_HASH == MU_SETUP_HASH_MSG, "one setup hash id");
 // The warm-up message's id on the wire toward (and from) Melee Unlocked 0.9.215 and 0.9.216, which have
@@ -133,6 +136,9 @@ constexpr uint8_t MU_BUILD_CAPS4_20XX103 = 0x04;
 constexpr uint8_t MU_BUILD_CAPS4_ARENA_STAGE_PICK = 0x08;
 // First capability byte bit Melee Unlocked 0.9.215 and 0.9.216 read as warm-up (their 0xE5 messages).
 constexpr uint8_t MU_BUILD_CAPS_UPSTREAM_WARMUP = 0x80;
+// MU_BUILD fourth capability byte: takes and sends Together messages (NP_MSG_MU_MEDIA). Announced only while the Music &
+// Video plugin is loaded (host/mu_plugin.h).
+constexpr uint8_t MU_BUILD_CAPS4_MEDIA = 0x10;
 
 // sf::Packet wire format: integers big-endian, bool as one byte, strings as u32 length + bytes.
 class Packet {
@@ -407,11 +413,16 @@ class NetplayClient {
                        bool controls = false;         // MU_BUILD_CAPS4_CONTROLS (NP_MSG_MU_CONTROLS)
                        bool melee103 = false;         // MU_BUILD_CAPS4_20XX103
                        bool arena_stage_pick = false; // MU_BUILD_CAPS4_ARENA_STAGE_PICK
+                       bool media = false;            // MU_BUILD_CAPS4_MEDIA: takes Together messages (a plugin)
                        int8_t port_colour[2] = {-1, -1}; };   // their port colour choices (1.0.2 on), -1 none
   // Warm-up (slippi_warmup.h): tell every opponent whose build takes it that this player is warming up
   // in Training (true) or on the character select (false), and the character picked there (Slippi's
   // external id and costume, 0xFF none: Slippi itself sends a pick only at the lock-in). Any thread.
   void SendWarmup(bool warming, uint8_t character = 0xFF, uint8_t costume = 0);
+  // Together (the SHFFL plugin): a message to every peer whose build takes it. Any thread.
+  void SendMedia(const uint8_t* bytes, size_t size);
+  // A peer whose build takes Together messages is connected.
+  bool AnyMediaPeer();
   // Ends this connection at once, without the goodbye handshake (the peers are reset): the thread stops
   // and the destructor then closes the socket without waiting. For a pairing connection whose only job
   // was to meet the peer (an arena free-for-all of three): its port is wanted again right away, and

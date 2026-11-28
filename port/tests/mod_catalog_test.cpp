@@ -13,6 +13,19 @@ int failures = 0;
 void check(bool ok, const char* what) { std::cout << (ok ? "ok   " : "FAIL ") << what << '\n'; failures += !ok; }
 void write(const fs::path& p, const std::string& text) { fs::create_directories(p.parent_path()); std::ofstream(p, std::ios::binary) << text; }
 std::string read(const fs::path& p) { std::ifstream f(p,std::ios::binary); return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()}; }
+// Windows' own tar (bsdtar) makes and reads the test zips: the launcher's zip reader lives in the updater.
+std::wstring tar_exe() { wchar_t sys[MAX_PATH]; GetSystemDirectoryW(sys, MAX_PATH); return std::wstring(sys) + L"\\tar.exe"; }
+bool run_tar(const std::wstring& args) {
+  std::wstring cmd = L"\"" + tar_exe() + L"\" " + args;
+  STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
+  if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
+  WaitForSingleObject(pi.hProcess, 60000); DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return code == 0;
+}
+bool make_zip(const fs::path& from, const fs::path& zip) { return run_tar(L"-a -cf \"" + zip.wstring() + L"\" -C \"" + from.wstring() + L"\" ."); }
+bool unpack_zip_test(const std::string& zip, const std::string& dest) {
+  return run_tar(L"-xf \"" + fs::u8path(zip).wstring() + L"\" -C \"" + fs::u8path(dest).wstring() + L"\"");
+}
 int main(int argc, char** argv) {
   const auto root=fs::temp_directory_path() / ("mu-mod-catalog-test-"+std::to_string(GetCurrentProcessId()));
   fs::create_directories(root);
@@ -98,6 +111,38 @@ int main(int argc, char** argv) {
     std::atomic<bool> cancelled{true};
     check(!apply_delta(tool,sha256_file(tool),patch,sha256_file(patch),source,root/"cancelled.out",&error,&cancelled)&&!fs::exists(root/"cancelled.out")&&error=="Cancelled. Nothing was installed.","cancelled patch jobs leave no staged output");
 
+  }
+  {  // kind "plugin" (a game plugin): a release zip into Mods/Plugins/<folder>, On / Off, Update, Remove
+    nlohmann::json pj={{"mods",{{{"id","shffl"},{"name","SHFFL"},{"repo","owner/repo"},{"page","https://example.com/p"},
+      {"kind","plugin"},{"folder","SHFFL"},{"one_click",true},{"policy","licensed"},{"asset_pattern","SHFFL.zip"}}}}};
+    check(parse(pj.dump(),&mods,&error)&&mods.size()==1&&mods[0].folder=="SHFFL"&&mods[0].kind=="plugin","a plugin entry parses with its folder");
+    pj["mods"][0]["folder"]="../Plugins"; check(!parse(pj.dump(),&mods,&error),"an unsafe plugin folder is refused");
+    pj["mods"][0].erase("folder"); check(!parse(pj.dump(),&mods,&error),"a plugin entry needs its folder");
+    const auto game=root/"plugin-game"; fs::create_directories(game);
+    write(root/"p-good/Mods/Plugins/SHFFL/mu_media.dll","dll v1"); write(root/"p-good/Mods/Plugins/SHFFL/MeleeUnlockedMedia.exe","exe");
+    write(root/"p-bad/Mods/Plugins/SHFFL/mu_media.dll","dll"); write(root/"p-bad/melee_source.exe","replaced");
+    write(root/"p-nodll/Mods/Plugins/SHFFL/readme.txt","no plugin");
+    const bool zips=make_zip(root/"p-good",root/"good.zip")&&make_zip(root/"p-bad",root/"bad.zip")&&make_zip(root/"p-nodll",root/"nodll.zip");
+    check(zips,"test zips made");
+    const auto P=[&](){return plugin_state(game,"SHFFL");};
+    const std::string good=sha256_file(root/"good.zip");
+    check(!install_plugin(game,root/"good.zip",std::string(64,'0'),"SHFFL","1.0.0",unpack_zip_test,&error)&&P()==PluginState::None,
+          "a zip that is not the pinned SHA-256 is refused");
+    check(install_plugin(game,root/"good.zip",good,"SHFFL","1.0.0",unpack_zip_test,&error)&&P()==PluginState::On&&
+          read(game/"Mods/Plugins/SHFFL/mu_media.dll")=="dll v1"&&plugin_version(game,"SHFFL")=="1.0.0","the verified zip installs into Mods/Plugins/SHFFL, on");
+    check(!install_plugin(game,root/"bad.zip",sha256_file(root/"bad.zip"),"SHFFL","9",unpack_zip_test,&error)&&!fs::exists(game/"melee_source.exe")&&
+          read(game/"Mods/Plugins/SHFFL/mu_media.dll")=="dll v1","a zip with files outside its plugin folder is refused, the installed one kept");
+    check(!install_plugin(game,root/"nodll.zip",sha256_file(root/"nodll.zip"),"SHFFL","9",unpack_zip_test,&error)&&plugin_version(game,"SHFFL")=="1.0.0",
+          "a zip with no plugin DLL is refused");
+    check(enable_plugin(game,"SHFFL",false,&error)&&P()==PluginState::Off&&fs::exists(game/"Mods/Plugins/SHFFL.off/mu_media.dll")&&
+          !fs::exists(game/"Mods/Plugins/SHFFL"),"Off moves it out of the game's reach");
+    write(root/"p-good/Mods/Plugins/SHFFL/mu_media.dll","dll v2");
+    check(make_zip(root/"p-good",root/"good2.zip")&&install_plugin(game,root/"good2.zip",sha256_file(root/"good2.zip"),"SHFFL","1.0.1",unpack_zip_test,&error)&&
+          P()==PluginState::Off&&read(game/"Mods/Plugins/SHFFL.off/mu_media.dll")=="dll v2"&&plugin_version(game,"SHFFL")=="1.0.1","an Update while Off stays Off");
+    check(enable_plugin(game,"SHFFL",true,&error)&&P()==PluginState::On,"On puts it back");
+    check(remove_plugin(game,"SHFFL",&error)&&P()==PluginState::None,"Remove takes it out");
+    std::error_code pe;
+    check(fs::is_empty(game/"Mods/Plugins",pe)&&!fs::exists(game/"melee_source.exe"),"nothing else was left or written");
   }
   fs::remove_all(root);
   std::cout << (failures?"FAILED":"PASS") << ": mod catalog, " << failures << " failures\n";

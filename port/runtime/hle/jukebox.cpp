@@ -618,6 +618,9 @@ void set_output_rate(uint32_t rate) {
   if (g_fading) g_fading->filter.build(rate, g_fading->rate);
 }
 
+std::atomic<float> g_music_duck{1.0f};
+void set_music_duck(float gain) { g_music_duck.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed); }
+
 void mix(float* out, size_t frames, double master, double output_rate, uint32_t device_rate) {
   output_rate = std::max(1.0, output_rate);
   if (!device_rate) device_rate = (uint32_t)std::lround(output_rate);
@@ -626,7 +629,8 @@ void mix(float* out, size_t frames, double master, double output_rate, uint32_t 
   std::shared_ptr<Song> song, fading;
   { std::lock_guard<std::mutex> lk(g_mutex); song = g_song; fading = g_fading; }
   if (!song && !fading) { g_gain_now = -1.0; return; }
-  const double target = (g_melee_volume.load() / 254.0) * (g_user_volume.load() / 100.0) * master;
+  double target = (g_melee_volume.load() / 254.0) * (g_user_volume.load() / 100.0) * master;
+  if (const float duck = g_music_duck.load(std::memory_order_relaxed); duck != 1.0f) target *= duck;   // a plugin's (set_music_duck)
   const double step = (double)OUTPUT_RATE / output_rate;
   if (g_gain_now < 0.0) g_gain_now = target;
   static thread_local std::vector<double> gains;

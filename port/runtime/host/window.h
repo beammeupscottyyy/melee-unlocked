@@ -118,6 +118,7 @@ bool window_take_legacy_settings_toggle(); // true once per F11 press (auto-repe
 int window_take_trace_mark();             // once per mark key press, its kind: 1 plain (F8), 2 looked wrong (F6), 3 input wrong (F7), 4 sounded wrong (F9); else 0
 int window_take_settings_controller_port(); // adapter port that last opened settings with Z+Start, or -1
 bool window_take_practice_toggle();     // true once per Tab press (auto-repeat ignored)
+bool window_take_media_toggle();        // true once per F3 or Start + D-pad Right + Z while a plugin's panel is loaded
 double window_refresh_rate();
 void window_destroy();
 void window_set_title(const wchar_t* title);

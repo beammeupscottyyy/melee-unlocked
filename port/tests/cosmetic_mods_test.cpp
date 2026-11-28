@@ -572,6 +572,49 @@ std::vector<uint8_t> audio_fst(const std::string& bank, uint32_t jp_start, uint3
   return fst;
 }
 
+// A small effect file (Ef..Data.dat) for effect_draws_only: one effect with a particle program bank, a
+// texture bank, a joint and an animation with one particle event track.
+static std::vector<uint8_t> effect_fixture() {
+  const uint32_t size = 0x140;
+  const std::vector<uint32_t> reloc{0x00, 0x04, 0x0C, 0x10, 0xC8, 0xE8, 0x110};
+  const std::string root = "effTestDataTable";
+  const size_t table = 32 + size + reloc.size() * 4, strings = table + 8;
+  std::vector<uint8_t> b(strings, 0);
+  b.insert(b.end(), root.c_str(), root.c_str() + root.size() + 1);
+  auto w = [&](size_t at, uint32_t v) { b[at] = uint8_t(v >> 24); b[at + 1] = uint8_t(v >> 16); b[at + 2] = uint8_t(v >> 8); b[at + 3] = uint8_t(v); };
+  auto f = [&](size_t at, float v) { uint32_t x; std::memcpy(&x, &v, 4); w(32 + at, x); };
+  w(0, (uint32_t)b.size()); w(4, size); w(8, (uint32_t)reloc.size()); w(12, 1);
+  w(32 + 0x00, 0x40); w(32 + 0x04, 0x60);                         // particle programs, texture bank
+  f(0x08, 30.0f); w(32 + 0x0C, 0x80); w(32 + 0x10, 0xC0);         // effect 0: lifetime, joint, animation
+  for (uint32_t i = 0; i < 32; ++i) b[32 + 0x40 + i] = uint8_t(i + 1);   // the programs
+  for (uint32_t i = 0; i < 32; ++i) b[32 + 0x60 + i] = 0x55;            // a texture
+  f(0x80 + 0x20, 1.0f); f(0x80 + 0x24, 1.0f); f(0x80 + 0x28, 1.0f);    // joint: scale 1
+  w(32 + 0xC8, 0xE0);                                             // animation joint -> its animation
+  f(0xE4, 20.0f); w(32 + 0xE8, 0x100);                            // 20 frames, the first track
+  w(32 + 0x104, 4); b[32 + 0x10C] = 0x28; w(32 + 0x110, 0x120);   // a particle event track, 4 bytes of data
+  w(32 + 0x120, 0x01020304);
+  for (size_t i = 0; i < reloc.size(); ++i) w(32 + size + 4 * i, reloc[i]);
+  w(table, 0); w(table + 4, 0);
+  return b;
+}
+
+static void test_effect_draws_only() {
+  const auto clean = effect_fixture();
+  std::string why;
+  auto changed = [&](size_t at, uint8_t value) { auto copy = clean; copy[32 + at] = value; return copy; };
+  check(host::cosmetics::effect_draws_only(clean, clean, &why), "an effect file draws only as its own copy");
+  check(host::cosmetics::effect_draws_only(clean, changed(0x60 + 3, 0x11), &why), "another texture only changes the look");
+  check(host::cosmetics::effect_draws_only(clean, changed(0x80 + 0x2C, 0x40), &why), "another joint position only changes the look");
+  check(!host::cosmetics::effect_draws_only(clean, changed(0x40 + 5, 0x77), &why), "other particle programs are refused");
+  check(!host::cosmetics::effect_draws_only(clean, changed(0x08 + 1, 0x77), &why), "another effect length is refused");
+  check(!host::cosmetics::effect_draws_only(clean, changed(0xE4 + 1, 0x77), &why), "another animation length is refused");
+  check(!host::cosmetics::effect_draws_only(clean, changed(0x120 + 2, 0x77), &why), "another particle event is refused");
+  check(!host::cosmetics::effect_draws_only(clean, changed(0x10C, 1), &why), "an event turned into motion is refused");
+  auto rotation = changed(0x10C, 1), turned = rotation;   // a rotation track: its values may change
+  turned[32 + 0x120 + 2] = 0x77;
+  check(host::cosmetics::effect_draws_only(rotation, turned, &why), "another rotation only changes the look");
+}
+
 int main(int argc, char** argv) {
   // A probe for a stage file pair (an original and a pack's copy): the full online verdict, then exit.
   // Usage: port_cosmetic_mods_test --stage <original> <skin> <disc file name>
@@ -592,6 +635,7 @@ int main(int argc, char** argv) {
     return ok ? 0 : 1;
   }
   test_fighter_sound_overlay();
+  test_effect_draws_only();
   wchar_t temp_root[MAX_PATH]; GetTempPathW(MAX_PATH, temp_root);
   fs::path folder = fs::path(temp_root) /
       (L"melee-cosmetic-test-" + std::to_wstring(GetCurrentProcessId()));
@@ -1517,10 +1561,11 @@ int main(int argc, char** argv) {
     const auto listed = host::cosmetics::assets();
     const auto matching = std::find_if(listed.begin(), listed.end(),
         [&](const auto& asset) { return asset.id == matching_import.asset_id; });
-    check(matching != listed.end() && matching->online_allowed && matching->online_message == "3 joints match",
-          "a costume with the standard skeleton is listed as on online, with the joint count");
-    check(host::cosmetics::swapped_online_count() == 0 && host::cosmetics::online_allowed(0),
-          "nothing is counted as swapped when every applied costume stays on");
+    check(matching != listed.end() && matching->online_allowed && matching->online_message == "drawn over the standard bones",
+          "a costume with the standard skeleton is listed as on online, drawn over the standard bones");
+    // Online the disc's own costume plays (its file is not served) and the skin is drawn over it.
+    check(host::cosmetics::swapped_online_count() == 0 && !host::cosmetics::online_allowed(0),
+          "nothing is counted as swapped when every applied costume is drawn online");
   }
   check(host::cosmetics::online_reason_short("Skeleton joint 4 rest pose differs from the vanilla costume (rotated, moved).") == "bone 4: rest pose differs (rotated, moved)" &&
             host::cosmetics::online_reason_short("Skeleton joint 7 flags differ from the vanilla costume.") == "bone 7: settings differ" &&
@@ -1756,7 +1801,7 @@ int main(int argc, char** argv) {
               host::cosmetics::OverrideRead::Success && served == mod_default,
           "the disc skin is served from the mod disc's bytes");
     listed = host::cosmetics::assets();
-    check(listed.size() == 1 && listed[0].online_allowed && listed[0].online_message == "3 joints match",
+    check(listed.size() == 1 && listed[0].online_allowed && listed[0].online_message == "drawn over the standard bones",
           "the disc skin gets the same online verdict as an imported one");
     // The disc is replaced by another file: the entry says so and the costume goes back to standard.
     image[mod_default_at + 0x20 + 0x30] ^= 0x01;
@@ -2052,18 +2097,19 @@ int main(int argc, char** argv) {
     check(plain && plain->name == "Fox Default: from Hack disc" && left && left->name == "Fox Default: from Hack disc (alt L)" &&
               left->variant == "alt L",
           "the alternate is labelled with its set");
-    check(plain && !plain->online_allowed && plain->online_message == "bone 1: rest pose differs (moved)" &&
-              left && left->online_allowed && left->online_message == "3 joints match",
+    // A moved bone no longer keeps a skin off online: play uses the standard bones, the skin is drawn over them.
+    check(plain && plain->online_allowed && plain->online_message.empty() &&
+              left && left->online_allowed && left->online_message.empty(),
           "the online verdict is known from the scan, before any skin is applied");
     check(plain && left &&
               host::cosmetics::online_status_column(plain->id, false) ==
-                  " | online off: bone 1: rest pose differs (moved)" &&
+                  " | online ok" &&
               host::cosmetics::online_status_column(left->id, false) == " | online ok",
           "status uses known scan verdicts without a disc, even for unselected costumes");
     // The pack view and its set buttons.
     auto packs = host::cosmetics::packs();
     check(packs.size() == 1 && packs[0].name == "Hack disc" && packs[0].skins == 2 && packs[0].slots == 1 &&
-              packs[0].variants == std::vector<std::string>{"", "alt L"} && packs[0].online_on == 1 && packs[0].selected == 0,
+              packs[0].variants == std::vector<std::string>{"", "alt L"} && packs[0].online_on == 2 && packs[0].selected == 0,
           "the pack lists its sets, slots and online count");
     // An imported skin on the same slot, selected: the pack's set replaces it after saying so.
     fs::path import_path = alt_folder / L"mine.dat";
@@ -2173,7 +2219,7 @@ int main(int argc, char** argv) {
     auto published = host::cosmetics::republish_slot(fst.data(), (uint32_t)fst.size(), "PlFxNr.dat");
     check(published.ok && published.files.size() == 1 && published.files[0].fst_index == 1 &&
               published.files[0].vanilla_start == retail_default_at && published.files[0].overridden &&
-              published.files[0].online_allowed && published.files[0].asset_id == left_id &&
+              !published.files[0].online_allowed && published.files[0].asset_id == left_id &&
               published.files[0].length == alt_l.size(),
           "publishing the slot again reports its file as served by the picked skin");
     served.assign(alt_l.size(), 0);
@@ -2202,8 +2248,8 @@ int main(int argc, char** argv) {
           "online the slot serves the disc's own costume");
 
     // The online rule for live picks: only a skin proven to change looks alone, or the standard costume.
-    check(!host::cosmetics::select_variant_live("PlFxNr.dat", moved_id, &error),
-          "online, a pack skin scanned as off online cannot be picked");
+    check(host::cosmetics::select_variant_live("PlFxNr.dat", moved_id, &error),
+          "online, a pack skin with a moved bone can be picked: it is drawn over the standard bones");
     check(host::cosmetics::select_variant_live("PlFxNr.dat", left_id, &error),
           "online, a skin that stays on online can be picked");
     check(!host::cosmetics::select_variant_live("PlFxNr.dat", mine.asset_id, &error),
@@ -2221,12 +2267,18 @@ int main(int argc, char** argv) {
               host::cosmetics::read(retail_default_at, 0, served.data(), 4) == OverrideRead::NotOverridden,
           "the standard costume puts the disc's file and length back");
 
-    // Cycling online steps over the skins that are off online: standard, the alt L skin, standard.
+    // Cycling online steps over only the skin the game cannot draw over the standard bones (the import
+    // with another bone count): standard, the pack's plain and L skins in some order, standard.
     auto step = host::cosmetics::cycle_slot_live("PlFxNr.dat", 1);
-    check(step.ok && step.changed && step.asset_id == left_id && step.previous_id.empty() && step.name == "Pack (alt L)",
-          "online, L / R goes from the standard costume to the one skin that stays on");
-    step = host::cosmetics::cycle_slot_live("PlFxNr.dat", 1);
-    check(step.ok && step.changed && step.asset_id.empty() && step.previous_id == left_id && step.name == "Standard",
+    std::map<std::string, bool> online_seen;
+    for (int i = 0; i < 2; ++i) {
+      check(step.ok && step.changed && !step.asset_id.empty(), "online, L / R steps to a skin drawn online");
+      online_seen[step.asset_id] = true;
+      step = host::cosmetics::cycle_slot_live("PlFxNr.dat", 1);
+    }
+    check(online_seen.count(left_id) && online_seen.count(moved_id) && !online_seen.count(mine.asset_id),
+          "online, L / R visits both skins drawn online and steps over the other skeleton");
+    check(step.ok && step.changed && step.asset_id.empty() && step.name == "Standard",
           "and then back to the standard costume");
     // Offline every skin is a step, and both directions come back around.
     host::cosmetics::set_online_probe(nullptr);
@@ -2484,7 +2536,7 @@ int main(int argc, char** argv) {
     auto published = host::cosmetics::republish_slot(fst.data(), (uint32_t)fst.size(), "PlFxNr.dat");
     std::vector<uint8_t> served(alt_l.size());
     check(published.ok && published.files.size() == 1 && published.files[0].overridden &&
-              published.files[0].asset_id == left_id && published.files[0].online_allowed &&
+              published.files[0].asset_id == left_id && !published.files[0].online_allowed &&
               host::cosmetics::read(retail_default_at, 0, served.data(), (uint32_t)served.size()) ==
                   host::cosmetics::OverrideRead::Success && served == alt_l,
           "the slot serves the pack's L costume once it is published again");
@@ -2507,8 +2559,17 @@ int main(int argc, char** argv) {
     host::cosmetics::set_online_probe([] { return true; });
     step = host::cosmetics::cycle_slot_live("PlFxNr.dat", 1);
     check(step.changed && step.asset_id == left_id, "online, the pack's L set (same skeleton) is a step");
-    step = host::cosmetics::cycle_slot_live("PlFxNr.dat", 1);
-    check(step.changed && step.asset_id.empty(), "online, the R set and the import are stepped over");
+    {
+      // Online every skin the game can draw over the standard bones is a step; the import with another
+      // bone count never is, and the presses come back to the standard costume.
+      bool import_visited = false, back = false;
+      for (int i = 0; i < 4 && !back; ++i) {
+        step = host::cosmetics::cycle_slot_live("PlFxNr.dat", 1);
+        import_visited |= step.asset_id == mine.asset_id;
+        back = step.changed && step.asset_id.empty();
+      }
+      check(back && !import_visited, "online, the import with another bone count is stepped over");
+    }
     host::cosmetics::set_online_probe(nullptr);
 
     host::cosmetics::set_session_pack("");
@@ -3067,15 +3128,17 @@ int main(int argc, char** argv) {
     host::cosmetics::freeze_for_online_session();
     ports[0] = {2, 3};
     plan = host::cosmetics::plan_match_voices(ports);
-    check(host::cosmetics::online_allowed(green_at) && serves(wolf_bank), "online, a skin that stays on keeps its voice");
+    check(serves(wolf_bank), "online, a skin drawn online keeps its voice");
     ports[0] = {2, 0};
     plan = host::cosmetics::plan_match_voices(ports);
-    check(!host::cosmetics::online_allowed(default_at) && plan.changed.size() == 1 && serves(disc_us),
-          "online, a skin shown as the standard costume has the standard voice");
+    // A skin drawn online keeps its voice; one shown as the standard costume has the standard voice.
+    const bool default_drawn = host::cosmetics::costume_visual("PlFxNr.dat") != nullptr;
+    check(!host::cosmetics::online_allowed(default_at) && (default_drawn ? serves(kitsune_bank) : serves(disc_us)),
+          "online, a skin has its own voice when it is drawn and the standard voice when it is not");
     host::cosmetics::thaw_after_online_session();
     host::cosmetics::set_online_probe(nullptr);
     plan = host::cosmetics::plan_match_voices(ports);
-    check(plan.changed.size() == 1 && serves(kitsune_bank), "offline again, that skin has its voice");
+    check(serves(kitsune_bank), "offline again, that skin has its voice");
 
     // The character select's L / R: the bank follows the skin the slot serves at the next match load.
     ports[0] = {2, 3};

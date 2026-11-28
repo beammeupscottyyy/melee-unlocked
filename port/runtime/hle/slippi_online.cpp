@@ -3,6 +3,8 @@
 // the match state each frame in the lobby, send local inputs and fetch remote ones each frame
 // in a match, and capture/load savestates around rollbacks.
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "../host/mu_plugin.h"
+#include "slippi_arena.h"
 #include "slippi_agent_lock.h"
 #include "phillip_ai.h"
 #include "test_env.h"
@@ -11,6 +13,7 @@
 #include "gecko_session.h"
 #include "yougame_net_test.h"
 #include "yougame_link.h"
+#include "slippi_arena.h"   // the Lobby: a typed code under YouGame by code (note_direct_code)
 #include "yougame_lobby_setup.h"
 #include "yougame_lobby_screen.h"
 #include "yougame_unranked.h"
@@ -1423,6 +1426,11 @@ void start_find_match(const uint8_t* payload, const std::string& friend_room = {
   }
   if (arena.fighters.empty()) {
     if (search.mode == Matchmaking::DIRECT) g_direct_codes->AddOrUpdateCode(shiftjis_to_utf8(sj));
+    // The Lobby (owner 11-27): under YouGame with no app, a typed code also takes this player to that friend's lobby,
+    // wherever they are, with nothing for them to accept; the room plays the match from there (watching first when
+    // one is on). A friend who typed this player's code back still meets them in a plain Direct pair.
+    if (search.mode == Matchmaking::DIRECT && yougame::session() && !yougame::friends_flow() && friend_room.empty())
+      slippi::arena::note_direct_code(shiftjis_to_utf8(sj));
     else if (search.mode == Matchmaking::TEAMS && friend_room.empty()) g_teams_codes->AddOrUpdateCode(shiftjis_to_utf8(sj));
   }
   search.connect_code = sj;
@@ -4316,5 +4324,27 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
     default: return false;
   }
 }
+
+namespace {
+// Together (the SHFFL plugin, host/mu_plugin.h) over the Direct / Friends connection: up while a peer whose
+// build takes it is connected, from the character select on. Game thread (where g_netplay lives).
+int media_link_up(uint8_t* self) {
+  const bool up = g_netplay && g_netplay->GetSlippiConnectStatus() == NetplayClient::ConnectStatus::CONNECTED &&
+                  g_netplay->AnyMediaPeer() && !arena::in_room();
+  if (up && self) *self = g_netplay->LocalPlayerPort();
+  return up ? 1 : 0;
+}
+void media_link_send(const uint8_t* data, size_t size) { if (g_netplay) g_netplay->SendMedia(data, size); }
+int media_link_name(uint8_t port, char* out, size_t cap) {
+  std::string name;
+  if (g_matchmaking)
+    for (const auto& p : g_matchmaking->GetPlayerInfo())
+      if (p.port >= 1 && (uint8_t)(p.port - 1) == port) { name = p.display_name.empty() ? p.connect_code : p.display_name; break; }
+  if (name.empty()) name = "P" + std::to_string(port + 1);
+  std::snprintf(out, cap, "%s", name.c_str());
+  return 1;
+}
+const bool g_media_link_registered = (mu_plugin::set_link(1, &media_link_up, &media_link_send, &media_link_name), true);
+}  // namespace
 
 }  // namespace slippi::online

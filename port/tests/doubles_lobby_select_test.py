@@ -182,12 +182,12 @@ class BCancels(unittest.TestCase):
         self.assertIn('lobby.cancel_held = (mine.button & PAD_BUTTON_B) != 0;', pads)
         # The B that cancelled stays off the select until it is let go (it never also unpicks).
         self.assertIn('lobby.cancel_mask = 1;', search)
-        rest = pads[pads.index('} else {', pads.index('MU_LOBBY_M_SEARCHING')):]
+        rest = pads[pads.index('} else {', pads.index('if (lobby.view_ok && (lobby.view.mode & MU_LOBBY_M_SEARCHING))')):]
         self.assertIn('if (!lobby.cancel_held) lobby.cancel_mask = 0;', rest)
         self.assertIn('if (lobby.cancel_mask) mine.button &= (u16) ~PAD_BUTTON_B;', rest)
         self.assertLess(rest.index('lobby.cancel_mask = 0;'), rest.index('mine.button &= (u16) ~PAD_BUTTON_B;'))
         self.assertLess(rest.index('mine.button &= (u16) ~PAD_BUTTON_B;'), rest.index('*pad = mine;'))
-        self.assertLess(pads.index('MU_LOBBY_M_SEARCHING'), pads.index('*pad = mine;'))
+        self.assertLess(pads.index('if (lobby.view_ok && (lobby.view.mode & MU_LOBBY_M_SEARCHING))'), pads.index('*pad = mine;'))
         wire = read(WIRE)
         self.assertIn('#define MU_LOBBY_OP_CANCEL 13', wire)
         self.assertIn('case MU_LOBBY_OP_PEEK: case MU_LOBBY_OP_CANCEL: case MU_LOBBY_OP_LOCAL_UNPICK: return 1;', wire)

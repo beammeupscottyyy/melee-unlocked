@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define MU_HOST_API_VERSION 35
+#define MU_HOST_API_VERSION 36
 #define MU_GAME_API_VERSION 10
 #define MU_SLIPPI_RESPONSE_CAPACITY 4096u
 
@@ -451,6 +451,13 @@ typedef struct MuHostApi {
      * the console's four ports, read once a frame beside pad_read; err nonzero when none is there. */
     uint32_t (*triples_flags)(void);
     void (*pad_read_extra)(MuPadStatus out[2]);
+    /* Version 36. Skins online (shim/mu_skin_visual.c): while online play or its replay runs the disc's
+     * own costume `dat_name` ("PlFxNr.dat"), the selected skin's own file for drawing only. Returns the
+     * game address of a copy in host memory outside every game heap and snapshot (0 when there is no
+     * skin to draw) and its length in *size; the game parses it as an archive in place. The copies
+     * stay until costume_visual_reset, which the game calls when it drops its costume files. */
+    uint32_t (*costume_visual)(const char* dat_name, uint32_t* size);
+    void (*costume_visual_reset)(void);
 } MuHostApi;
 
 #define MU_TRIPLES_OPTION_TAGS        0x1u   /* P1-P6 markers stay up while five or six are alive */

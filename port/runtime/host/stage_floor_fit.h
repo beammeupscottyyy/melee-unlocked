@@ -72,6 +72,8 @@ struct Mesh {
   const Archive& z;
   std::vector<Tri> tris;
   std::map<uint32_t, Mat> world;
+  std::map<uint32_t, uint32_t> parent_of;                // joint -> its parent (none for a model's root chain)
+  std::map<uint32_t, std::pair<size_t, size_t>> span;    // drawn joint -> its own triangles in `tris`
   unsigned budget = 4000000;   // vertices read; a broken file stops here instead of running on
   explicit Mesh(const Archive& a) : z(a) {}
 
@@ -219,7 +221,14 @@ struct Mesh {
       for (unsigned guard = 0; depth < 200 && guard < 4096 && z.bounds(j, 0x40) && !world.count(j); ++guard) {
         const Mat w = mul(parent, local(z, j));
         world[j] = w;
-        if (ptr(j + 8)) place(z.get(j + 8), w, depth + 1);
+        if (ptr(j + 8)) {
+          for (uint32_t c = z.get(j + 8), g = 0; g < 4096 && z.bounds(c, 0x40); ++g) {
+            parent_of.emplace(c, j);
+            if (!ptr(c + 12)) break;
+            c = z.get(c + 12);
+          }
+          place(z.get(j + 8), w, depth + 1);
+        }
         if (!ptr(j + 12)) break;
         j = z.get(j + 12);
       }
@@ -242,6 +251,9 @@ struct Mesh {
     for (uint32_t j : drawn) {
       const Mat& w = world.at(j);
       if (!ptr(j + 0x10)) continue;
+      const size_t first = tris.size();
+      struct Close { std::map<uint32_t, std::pair<size_t, size_t>>& s; uint32_t j; size_t first; const std::vector<Tri>& t;
+                     ~Close() { s[j] = {first, t.size()}; } } close{span, j, first, tris};
       uint32_t d = z.get(j + 0x10);
       for (unsigned k = 0; k < 256 && z.bounds(d, 16); ++k) {
         if (ptr(d + 12)) {
@@ -397,6 +409,204 @@ inline bool floor_art_fits(const std::vector<uint8_t>& clean, const std::vector<
       return false;
     }
   }
+  return true;
+}
+
+// False (with `why`) when `form` draws a standing surface on a floor line that only the skin has: a remade
+// stage that added floors of its own (Melee 3D's Pokemon Stadium has one high over the main floor, its
+// Fountain of Dreams and Yoshi's Island ledges of their own). The online form keeps the original's
+// collision, so nobody could stand there online while the picture shows a platform. A skin floor counts as
+// the original's when both ends and its middle lie within 2.5 units of an original line; floors shorter
+// than 20 units, and floors with another floor of the skin within 10 units over half of them, are not
+// judged (as in scores). A file this cannot read is not judged here (true).
+inline bool added_floors_undrawn(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& skin,
+                                 const std::vector<uint8_t>& form, std::string* why,
+                                 float tolerance = kFloorFitTolerance) {
+  Archive a{clean}, s{skin}, f{form};
+  if (!a.parse() || !s.parse() || !f.parse() || !a.roots.count("coll_data") || !s.roots.count("coll_data")) return true;
+  // Every original line, whatever its kind.
+  std::vector<floor_fit::Line> original;
+  {
+    const uint32_t c = a.roots.at("coll_data");
+    if (!a.bounds(c, 0x10) || !a.pointers.count(c) || !a.pointers.count(c + 8)) return true;
+    const uint32_t points = a.get(c), lines = a.get(c + 8), n = a.get(c + 12);
+    if (n > 65536) return true;
+    for (uint32_t i = 0; i < n; ++i) {
+      const uint32_t l = lines + i * 16;
+      if (!a.bounds(l, 4)) return true;
+      const uint32_t v0 = points + floor_fit::u16(a, l) * 8u, v1 = points + floor_fit::u16(a, l + 2) * 8u;
+      if (!a.bounds(v0, 8) || !a.bounds(v1, 8)) return true;
+      original.push_back({floor_fit::f32(a, v0), floor_fit::f32(a, v0 + 4), floor_fit::f32(a, v1), floor_fit::f32(a, v1 + 4)});
+    }
+  }
+  std::vector<floor_fit::Line> added;
+  {
+    std::vector<floor_fit::Line> mine;
+    if (!floor_fit::floors(s, &mine)) return true;
+    auto on_original = [&](float x, float y) {
+      for (const auto& o : original) {
+        const float dx = o.x1 - o.x0, dy = o.y1 - o.y0, len = dx * dx + dy * dy;
+        float t = len > 0 ? ((x - o.x0) * dx + (y - o.y0) * dy) / len : 0.0f;
+        t = std::clamp(t, 0.0f, 1.0f);
+        const float qx = o.x0 + t * dx - x, qy = o.y0 + t * dy - y;
+        if (qx * qx + qy * qy <= 6.25f) return true;
+      }
+      return false;
+    };
+    for (const auto& l : mine) {
+      if (std::hypot(l.x1 - l.x0, l.y1 - l.y0) < 20.0f) continue;
+      if (on_original(l.x0, l.y0) && on_original(l.x1, l.y1) && on_original((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)) continue;
+      const float lo = std::min(l.x0, l.x1), hi = std::max(l.x0, l.x1), y = (l.y0 + l.y1) / 2;
+      bool covered = false;
+      for (const auto& o : mine) {
+        if (&o == &l) continue;
+        const float overlap = std::min(hi, std::max(o.x0, o.x1)) - std::max(lo, std::min(o.x0, o.x1));
+        const float above = (o.y0 + o.y1) / 2 - y;
+        if (overlap >= 0.5f * (hi - lo) && above > 0.0f && above <= 10.0f) { covered = true; break; }
+      }
+      if (!covered) added.push_back(l);
+    }
+  }
+  if (added.empty()) return true;
+  floor_fit::Mesh mesh{f};
+  if (!mesh.build()) return true;
+  for (const auto& l : added) {
+    const float share = floor_fit::score(mesh.tris, l, tolerance);
+    if (share >= 0.5f) {
+      if (why) {
+        char text[200];
+        std::snprintf(text, sizeof text, "the skin draws a platform of its own (%.0f,%.0f to %.0f,%.0f, %d%% drawn) "
+                      "that the original stage does not have", l.x0, l.y0, l.x1, l.y1, int(share * 100));
+        *why = text;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+// The skin's platforms put where the real floors are (owner, 11-28: what is seen online is what is stood
+// on; this game only, the opponent's is not touched). `form` is a drawn-over online form whose joints from
+// `copied_from` on are the skin's copies (stage_graft.h overlay_visuals): drawing only, so they may move.
+// Each skin floor line that is on no original line (a platform the skin moved or added) is paired with
+// the nearest original floor of about its length that the form draws nothing on; the copy joints that
+// draw that platform (their own triangles stand on its line and lie within its span) move by the
+// difference. A skin platform with no such floor is hidden (its joints' pass bits cleared). A joint that
+// also draws far outside the platform (a platform built into the whole stage's model) is left as it is.
+// Returns how many platforms were moved and hidden in `note`; the caller keeps the result only if the
+// gameplay proof still passes.
+inline bool fit_platforms(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& skin,
+                          std::vector<uint8_t>* form, uint32_t copied_from, std::string* note,
+                          float tolerance = kFloorFitTolerance) {
+  using namespace floor_fit;
+  Archive a{clean}, s{skin};
+  if (!a.parse() || !s.parse()) return false;
+  std::vector<Line> orig, mine;
+  if (!floors(a, &orig) || !floors(s, &mine)) return false;
+  std::vector<uint8_t> out = *form;
+  Archive f{out};
+  if (!f.parse()) return false;
+  Mesh mesh{f};
+  if (!mesh.build()) return false;
+  auto length = [](const Line& l) { return std::hypot(l.x1 - l.x0, l.y1 - l.y0); };
+  auto on = [](const std::vector<Line>& set, float x, float y) {
+    for (const auto& o : set) {
+      const float dx = o.x1 - o.x0, dy = o.y1 - o.y0, len = dx * dx + dy * dy;
+      float t = len > 0 ? ((x - o.x0) * dx + (y - o.y0) * dy) / len : 0.0f;
+      t = std::clamp(t, 0.0f, 1.0f);
+      const float qx = o.x0 + t * dx - x, qy = o.y0 + t * dy - y;
+      if (qx * qx + qy * qy <= 6.25f) return true;
+    }
+    return false;
+  };
+  // The skin's own platforms, and the original floors nothing is drawn on.
+  std::vector<Line> moved;
+  for (const auto& l : mine)
+    // Platforms only (20 to 100 units): a main floor laid out anew is the whole stage's model, not a piece to move.
+    if (length(l) >= 20.0f && length(l) <= 100.0f && !(on(orig, l.x0, l.y0) && on(orig, l.x1, l.y1) && on(orig, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)))
+      moved.push_back(l);
+  if (moved.empty()) { *note = "no platform of the skin's own"; return false; }
+  std::vector<int> free_floor;
+  for (size_t i = 0; i < orig.size(); ++i)
+    if (length(orig[i]) >= 20.0f && score(mesh.tris, orig[i], tolerance) < 0.5f) free_floor.push_back((int)i);
+  // The copy joints drawing a platform: their triangles stand on its line and stay within its span
+  // (40 units either side, 60 below, 30 above).
+  auto joints_for = [&](const Line& l) {
+    std::vector<uint32_t> list;
+    const float lo = std::min(l.x0, l.x1) - 40.0f, hi = std::max(l.x0, l.x1) + 40.0f;
+    const float ylo = std::min(l.y0, l.y1) - 60.0f, yhi = std::max(l.y0, l.y1) + 30.0f;
+    for (const auto& [j, range] : mesh.span) {
+      if (j < copied_from || range.first == range.second) continue;
+      std::vector<Tri> own(mesh.tris.begin() + (ptrdiff_t)range.first, mesh.tris.begin() + (ptrdiff_t)range.second);
+      bool inside = true;
+      for (const Tri& t : own) {
+        for (const Vec& v : t.v)
+          if (std::fabs(v.z) <= 60.0f && (v.x < lo || v.x > hi || v.y < ylo || v.y > yhi)) { inside = false; break; }
+        if (!inside) break;
+      }
+      // The platform itself, not a decoration standing on it (flowers along Green Greens' floor): its
+      // own surface covers most of the line's length.
+      if (!inside) continue;
+      float x0 = 1e30f, x1 = -1e30f;
+      for (const Tri& t : own) for (const Vec& v : t.v) if (std::fabs(v.z) <= 60.0f) { x0 = std::min(x0, v.x); x1 = std::max(x1, v.x); }
+      if (x1 - x0 >= 0.6f * std::fabs(l.x1 - l.x0) && score(own, l, tolerance) >= 0.6f) list.push_back(j);
+    }
+    return list;
+  };
+  auto putf = [&](uint32_t at, float v) {
+    uint32_t w; std::memcpy(&w, &v, 4);
+    out[32 + at] = uint8_t(w >> 24); out[33 + at] = uint8_t(w >> 16); out[34 + at] = uint8_t(w >> 8); out[35 + at] = uint8_t(w);
+  };
+  std::set<int> taken;
+  std::set<uint32_t> touched;
+  unsigned shifted = 0, hidden = 0, left = 0;
+  for (const Line& l : moved) {
+    const std::vector<uint32_t> joints = joints_for(l);
+    if (joints.empty()) { ++left; continue; }
+    const float cx = (l.x0 + l.x1) / 2, cy = (l.y0 + l.y1) / 2;
+    int best = -1; float best_d = 1e30f;
+    for (int i : free_floor) {
+      if (taken.count(i)) continue;
+      const Line& o = orig[(size_t)i];
+      const float ratio = length(o) / length(l);
+      if (ratio < 0.6f || ratio > 1.6f) continue;
+      const float d = std::hypot((o.x0 + o.x1) / 2 - cx, (o.y0 + o.y1) / 2 - cy);
+      if (d < best_d) { best_d = d; best = i; }
+    }
+    if (best < 0) {
+      for (uint32_t j : joints) {
+        if (!touched.insert(j).second) continue;
+        const uint32_t flags = f.get(j + 4) & ~0x1C0000u;
+        out[32 + j + 4] = uint8_t(flags >> 24); out[33 + j + 4] = uint8_t(flags >> 16);
+        out[34 + j + 4] = uint8_t(flags >> 8); out[35 + j + 4] = uint8_t(flags);
+      }
+      ++hidden;
+      continue;
+    }
+    taken.insert(best);
+    const Line& o = orig[(size_t)best];
+    const float dx = (o.x0 + o.x1) / 2 - cx, dy = (o.y0 + o.y1) / 2 - cy;
+    for (uint32_t j : joints) {
+      if (!touched.insert(j).second) continue;
+      // The world move (dx, dy, 0) in the parent's frame: the inverse of the parent's 3x3.
+      Mat p = identity();
+      if (mesh.parent_of.count(j) && mesh.world.count(mesh.parent_of.at(j))) p = mesh.world.at(mesh.parent_of.at(j));
+      const float m00 = p[0], m01 = p[1], m02 = p[2], m10 = p[4], m11 = p[5], m12 = p[6], m20 = p[8], m21 = p[9], m22 = p[10];
+      const float det = m00 * (m11 * m22 - m12 * m21) - m01 * (m10 * m22 - m12 * m20) + m02 * (m10 * m21 - m11 * m20);
+      if (!(std::fabs(det) > 1e-8f)) continue;
+      const float i00 = (m11 * m22 - m12 * m21) / det, i01 = (m02 * m21 - m01 * m22) / det;
+      const float i10 = (m12 * m20 - m10 * m22) / det, i11 = (m00 * m22 - m02 * m20) / det;
+      const float i20 = (m10 * m21 - m11 * m20) / det, i21 = (m01 * m20 - m00 * m21) / det;
+      putf(j + 0x2C, f32(f, j + 0x2C) + i00 * dx + i01 * dy);
+      putf(j + 0x30, f32(f, j + 0x30) + i10 * dx + i11 * dy);
+      putf(j + 0x34, f32(f, j + 0x34) + i20 * dx + i21 * dy);
+    }
+    ++shifted;
+  }
+  if (!shifted && !hidden) { *note = "no platform of the skin's own could be placed"; return false; }
+  *form = std::move(out);
+  *note = std::to_string(shifted) + " of the skin's platforms moved onto the real floors, " + std::to_string(hidden) +
+          " with no real floor hidden" + (left ? ", " + std::to_string(left) + " built into larger models left as drawn" : "");
   return true;
 }
 

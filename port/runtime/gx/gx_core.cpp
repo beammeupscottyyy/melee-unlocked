@@ -908,6 +908,16 @@ void bp_write(uint32_t value) {
       // held in between rides along (tobj.c and psdisp.c both use a stack local).
       // Mask to the real field or those stale bits become a wild address.
       uint32_t src = ((g_bp.reg[BP_LOADTLUT0] & 0x1FFFFFu) << 5) & 0x3FFFFFFFu;
+      // The Source Port's GXInitTlutObj clears the object and keeps the source address's bits 21..23 in
+      // those reserved bits, so a palette above 64 MB is reached: the skins drawn online live at 96 MB
+      // (source_host.cpp skin_visual), and their paletted textures read garbage from 32 MB otherwise
+      // (Animelee's Jigglypuff hats drew black). Used only where the game is given more than 64 MB and
+      // the whole palette lies in it; otherwise (the Static Recomp, stale bits) the 21-bit address as before.
+      {
+        const uint32_t wide = ((g_bp.reg[BP_LOADTLUT0] & 0xFFFFFFu) << 5) & 0x3FFFFFFFu;
+        if (wide != src && host::ram_size > (64u << 20) && wide >= (64u << 20) && (uint64_t)wide + count <= host::ram_size)
+          src = wide;
+      }
       if (tmem_addr + count <= sizeof g_tmem) {
         std::memcpy(g_tmem + tmem_addr, host::ptr(0x80000000u | src, count), count);
         ++g_tmem_generation;

@@ -81,8 +81,17 @@ class Player:
             body = dict(base, players=q.get('players', 2), mode=q.get('mode', 'singles'),
                         queue='ranked' if q.get('ranked') else 'casual')
             if not q.get('ranked') and isinstance(q.get('room'), str) and 'queue' not in q: body['queue'] = 'private'
-            for k in ('lobby', 'room', 'direct'):
+            if not q.get('ranked') and q.get('queue') == 'private': body['queue'] = 'private'   # a room named by its code
+            for k in ('lobby', 'room', 'direct', 'public'):
                 if k in q: body[k] = q[k]
+            # The Doubles home and its search (launcher_yougame.cpp: teamsLobby/partySearch go on as
+            # teams_lobby/party_search, the rest as they are); the queue's ticket keeps its own queue.
+            if q.get('teamsLobby') == 1 or q.get('mu_doubles') == 1:
+                body['teams_lobby'] = 1
+                if 'partySearch' in q: body['party_search'] = q['partySearch']; body['partySearch'] = q['partySearch']
+                for k in ('mu_doubles', 'party_room', 'party', 'local_players', 'local_partner'):
+                    if k in q: body[k] = q[k]
+                if q.get('queue') in ('casual', 'private'): body['queue'] = q['queue']
             return self.ticket(body)
         return {'ok': False, 'error': 'Not supported by this stand-in', 'code': 'unsupported'}
 

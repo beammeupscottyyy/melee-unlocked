@@ -1159,7 +1159,10 @@ class Socket {
       closed_ = false;
     }
     close_code_ = 1006; stopping_ = false; heard_at_ = now_ms();
-    reader_ = std::thread([this] { read_loop(); });
+    {
+      std::lock_guard<std::mutex> lock(join_mutex_);
+      reader_ = std::thread([this] { read_loop(); });
+    }
     return true;
   }
   bool send(const json& j) {
@@ -1208,7 +1211,12 @@ class Socket {
       WinHttpWebSocketShutdown(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
       WinHttpCloseHandle(ws);
     }
-    if (reader_.joinable() && reader_.get_id() != std::this_thread::get_id()) reader_.join();
+    {
+      // Two threads may close one Socket at once (a Lobby side connection did, 11-27): both saw the reader
+      // joinable, and the second join of the same thread threw "no such process", which stopped the game.
+      std::lock_guard<std::mutex> lock(join_mutex_);
+      if (reader_.joinable() && reader_.get_id() != std::this_thread::get_id()) reader_.join();
+    }
     closed_ = true;
     cv_.notify_all();
   }
@@ -1265,6 +1273,7 @@ class Socket {
   std::atomic<uint64_t> heard_at_{0}, relay_heard_at_{0};
   HINTERNET ws_ = nullptr;
   std::thread reader_;
+  std::mutex join_mutex_;   // close() from two threads: one joins reader_, the other waits for it
   std::mutex mutex_, send_mutex_;
   std::condition_variable cv_;
   std::deque<json> queue_;
@@ -6861,6 +6870,160 @@ int invite_state(std::string* error) {
   std::lock_guard<std::mutex> lock(a.mutex);
   if (error) *error = a.invite_error;
   return a.invite;
+}
+
+// ---- side connections (the Lobby, owner 11-27): a door on this player's own code room, a messenger for invites ----
+// Each is one more plain room connection (a ticket for the room, its WebSocket, a ping every 5 s), with only the
+// roster and mu-arena messages read. The arena's own room never moves for them.
+namespace {
+struct Side {
+  std::mutex mutex;
+  uint64_t generation = 0;
+  int state = 0;   // 0 closed, 1 opening, 2 open, -1 failed or ended
+  std::string code, me, error;
+  json roster = json::array();
+  std::deque<std::pair<std::string, std::vector<uint8_t>>> inbox;
+  std::shared_ptr<Socket> socket;
+};
+Side g_side[2];
+const char* side_name(int which) { return which ? "messenger" : "door"; }
+// A roster frame: the participants (welcome, join), or a leave's players (the room's leave frame carries the
+// roster as "players").
+void side_roster_from(Side& s, const json& m) {
+  for (const char* key : {"participants", "players"}) {
+    if (!m.count(key) || !m[key].is_array()) continue;
+    bool seats = true;
+    for (const auto& p : m[key]) if (!p.is_object() || !p.count("connectionId")) { seats = false; break; }
+    if (seats) { s.roster = m[key]; return; }
+  }
+}
+void side_thread(int which, std::string code, uint64_t generation) {
+  Side& s = g_side[which];
+  const auto stale = [&s, generation] { std::lock_guard<std::mutex> lock(s.mutex); return s.generation != generation; };
+  const auto fail = [&](const std::string& why) {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.generation != generation) return;
+    s.state = -1; s.error = why;
+    host::log("arena: the %s on %s: %.120s", side_name(which), code.c_str(), why.c_str());
+  };
+  std::shared_ptr<Socket> socket;
+  try {
+    const std::string key = arena_key();
+    if (key.empty()) return fail("no compatibility key");
+    const json ticket = bridge(friends::arena_ticket(key, code), 30000, stale);
+    const std::string url = ticket.value("url", ""), tk = ticket.value("ticket", "");
+    if ((!g_broker && url.empty()) || tk.empty()) return fail("YouGame did not return a ticket");
+    socket = std::make_shared<Socket>();
+    {
+      std::lock_guard<std::mutex> lock(s.mutex);
+      if (s.generation != generation) return;
+      s.socket = socket;
+    }
+    std::string error;
+    if (!socket->open_session(url, tk, code, &error, 10000, stale)) {
+      if (!stale()) fail(error.empty() ? std::string("could not join the room") : error);
+      socket->close();
+      return;
+    }
+    { std::lock_guard<std::mutex> lock(s.mutex); if (s.generation == generation) s.state = 2; }
+    host::log("arena: the %s is open on %s", side_name(which), code.c_str());
+    uint64_t ping = now_ms();
+    while (!stale() && !socket->closed()) {
+      if (now_ms() - ping >= 5000) { socket->send({{"t", "ping"}, {"at", now_ms()}}); ping = now_ms(); }
+      json m;
+      if (!socket->next(m, 200) || !m.is_object()) continue;
+      std::lock_guard<std::mutex> lock(s.mutex);
+      if (s.generation != generation) break;
+      const std::string t = ranked::str(m, "t");
+      if (t == "welcome" && m.count("me") && m["me"].is_string()) s.me = m["me"].get<std::string>();
+      side_roster_from(s, m);
+      if (t != "msg" || !m.count("d") || !m["d"].is_object() || ranked::str(m["d"], "kind") != "mu-arena") continue;
+      std::string bytes;
+      if (!m["d"].count("b") || !m["d"]["b"].is_string() || !room_relay::unb64(m["d"]["b"].get<std::string>(), bytes, kArenaChunk + 64)) continue;
+      const std::string from = ranked::str(m, "from");
+      for (size_t at = 0; at + 2 <= bytes.size() && s.inbox.size() < 256;) {
+        const size_t n = (size_t)(uint8_t)bytes[at] << 8 | (uint8_t)bytes[at + 1];
+        at += 2;
+        if (n == 0 || at + n > bytes.size()) break;
+        s.inbox.emplace_back(from, std::vector<uint8_t>(bytes.begin() + (long)at, bytes.begin() + (long)(at + n)));
+        at += n;
+      }
+    }
+    if (!stale()) fail("the connection ended");
+  } catch (const update::Required&) {
+    fail(update::kMessage);
+  } catch (const std::exception& e) {
+    if (!stale()) fail(e.what());
+  }
+  // Only this thread closes its socket: side_close marks it stale and this loop sees that within 200 ms.
+  if (socket) {
+    if (!socket->closed()) socket->send({{"t", "leave"}});
+    socket->close();
+  }
+}
+}  // namespace
+
+void side_close(int which) {
+  which = which ? 1 : 0;
+  std::shared_ptr<Socket> drop;   // let go after the lock (its destructor takes the relay and arena locks)
+  {
+    std::lock_guard<std::mutex> lock(g_side[which].mutex);
+    Side& s = g_side[which];
+    if (s.state == 0 && !s.socket) return;
+    ++s.generation;   // its thread says leave and closes its own socket (a second closer here raced it)
+    s.state = 0; s.code.clear(); s.me.clear(); s.roster = json::array(); s.inbox.clear();
+    drop = std::move(s.socket);
+  }
+}
+void side_open(int which, const std::string& code) {
+  which = which ? 1 : 0;
+  side_close(which);
+  uint64_t generation;
+  {
+    std::lock_guard<std::mutex> lock(g_side[which].mutex);
+    Side& s = g_side[which];
+    generation = ++s.generation;
+    s.state = 1; s.code = code; s.me.clear(); s.error.clear(); s.roster = json::array(); s.inbox.clear();
+  }
+  std::thread([which, code, generation] { side_thread(which, code, generation); }).detach();
+}
+int side_state(int which) { std::lock_guard<std::mutex> lock(g_side[which ? 1 : 0].mutex); return g_side[which ? 1 : 0].state; }
+std::string side_code(int which) { std::lock_guard<std::mutex> lock(g_side[which ? 1 : 0].mutex); return g_side[which ? 1 : 0].code; }
+std::string side_me(int which) { std::lock_guard<std::mutex> lock(g_side[which ? 1 : 0].mutex); return g_side[which ? 1 : 0].me; }
+std::vector<Seat> side_roster(int which) {
+  std::lock_guard<std::mutex> lock(g_side[which ? 1 : 0].mutex);
+  std::vector<Seat> out;
+  for (const auto& p : g_side[which ? 1 : 0].roster) {
+    if (!p.is_object() || p.value("localIndex", 0) != 0) continue;
+    out.push_back({ranked::str(p, "id"), ranked::str(p, "name"), ranked::str(p, "connectionId")});
+  }
+  return out;
+}
+void side_send(int which, const std::string& conn, const std::vector<uint8_t>& bytes) {
+  if (bytes.empty() || bytes.size() + 2 > kArenaChunk) return;
+  std::shared_ptr<Socket> socket;
+  {
+    std::lock_guard<std::mutex> lock(g_side[which ? 1 : 0].mutex);
+    if (g_side[which ? 1 : 0].state != 2) return;
+    socket = g_side[which ? 1 : 0].socket;
+  }
+  if (!socket) return;
+  std::string raw;
+  raw.push_back((char)(bytes.size() >> 8));
+  raw.push_back((char)(bytes.size() & 0xFF));
+  raw.append((const char*)bytes.data(), bytes.size());
+  json m = {{"t", "msg"}, {"d", {{"kind", "mu-arena"}, {"b", room_relay::b64(raw.data(), raw.size())}}}};
+  if (!conn.empty()) m["to"] = conn;
+  socket->send_now(m);
+}
+bool side_pop(int which, std::string* from, std::vector<uint8_t>* bytes) {
+  std::lock_guard<std::mutex> lock(g_side[which ? 1 : 0].mutex);
+  Side& s = g_side[which ? 1 : 0];
+  if (s.inbox.empty()) return false;
+  *from = std::move(s.inbox.front().first);
+  *bytes = std::move(s.inbox.front().second);
+  s.inbox.pop_front();
+  return true;
 }
 }  // namespace arena_room
 

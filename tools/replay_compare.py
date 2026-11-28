@@ -316,7 +316,7 @@ def main(argv=None):
         cmd = game_command(args)
         result["command"] = cmd
         print("running:", " ".join(cmd[1:]))
-        env = dict(os.environ, MELEE_NO_GC_ADAPTER="1")
+        env = dict(os.environ, MELEE_NO_GC_ADAPTER="1", MELEE_TEST_REPLAY_SAVE="1")
         run = subprocess.run(cmd, cwd=ROOT, env=env, timeout=args.timeout,
                              capture_output=True,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

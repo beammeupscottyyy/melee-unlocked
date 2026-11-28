@@ -87,6 +87,23 @@ void mu_triples_pads(struct PADStatus* out_pads)
     }
 }
 
+/* Version 36: skins drawn online (shim/mu_skin_visual.c). The skin file's game address and length for
+ * a costume the disc's own file is played for, 0 when there is none or the host is older. */
+unsigned int mu_costume_visual(const char* dat_name, unsigned int* size)
+{
+    uint32_t n = 0, at;
+    *size = 0;
+    if (!mu_host || mu_host->version < 36 || !mu_host->costume_visual) return 0;
+    at = mu_host->costume_visual(dat_name, &n);
+    *size = n;
+    return at;
+}
+
+void mu_costume_visual_reset(void)
+{
+    if (mu_host && mu_host->version >= 36 && mu_host->costume_visual_reset) mu_host->costume_visual_reset();
+}
+
 unsigned int mu_game_options2(void)
 {
     return mu_host && mu_host->version >= 14 && mu_host->game_options2 ? mu_host->game_options2() : 0;

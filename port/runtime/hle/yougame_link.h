@@ -435,6 +435,17 @@ bool pop(std::string* from, std::vector<uint8_t>* bytes);
 // -1 refused (`error` says why).
 void invite();
 int invite_state(std::string* error = nullptr);
+// Side connections for the Lobby (slippi_arena.cpp): 0 the door, a room on this player's own code that sends
+// friends on to the lobby they are in; 1 the messenger, a short visit to a friend's code room with an invite.
+// Each is its own room connection (ticket, socket, pings); state as above (2 open, -1 failed or ended).
+void side_open(int which, const std::string& code);
+void side_close(int which);
+int side_state(int which);
+std::string side_code(int which);
+std::string side_me(int which);
+std::vector<Seat> side_roster(int which);
+void side_send(int which, const std::string& conn, const std::vector<uint8_t>& bytes);   // conn "": everyone else
+bool side_pop(int which, std::string* from, std::vector<uint8_t>* bytes);
 }  // namespace arena_room
 // Leaves the room: the session is over (the game's online cleanup). Only Ranked reads `why`.
 void end_session(Leave why);

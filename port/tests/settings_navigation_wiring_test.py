@@ -239,7 +239,7 @@ int main() {
         # Final state applies after even the small menu's resume action.
         final = frame.rindex('settings_input::navigation(')
         self.assertGreater(final, frame.index('if (action("##resume", "BACK TO GAME", 0))'))
-        self.assertIn('practice.phase == slippi::native_practice::Phase::Failure || state.fill_window)', frame[final:final + 240])
+        self.assertIn('practice.phase == slippi::native_practice::Phase::Failure || state.fill_window)', frame[final:final + 320])
         self.assertIn('state.practice_release_capture || replay_bar::wants_cursor()', frame)
         self.assertIn('settings_toggle("Auto L-cancel", &automatic)', frame)
 

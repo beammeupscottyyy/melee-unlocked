@@ -1088,17 +1088,20 @@ bool act(const MuGhostObs& o, MuGhostAct& out) {
   // Its own delay plus the player's extra reaction time. Answers are kept for the longest extra, so
   // raising it mid-match finds the older answers it now needs instead of waiting for them.
   const uint32_t delay = (uint32_t)(s.entry->delay + extra_for(o.slot));
+  bool answered = false;
   if (o.frame - s.first >= delay) {
     const uint32_t due = o.frame - delay;
     std::unique_lock<std::mutex> lk2(s.m);
     const bool got = s.cv.wait_for(lk2, std::chrono::seconds(5), [&] { return s.answers.count(due) != 0; });
-    if (got) a = s.answers[due];
+    if (got) { a = s.answers[due]; answered = true; }
     else host::log("pro ai: P%u answer for frame %u is late", (unsigned)o.slot + 1, due);
     const uint32_t keep = (uint32_t)(s.entry->delay + kMaxExtraDelay);
     if (o.frame > keep) s.answers.erase(s.answers.begin(), s.answers.lower_bound(o.frame - keep));
   }
-  // Phillip plays every frame itself, recovery included: no practice CPU safety net for it.
-  a.buttons |= MU_GHOST_ACT_OWN_RECOVERY;
+  // Phillip plays every frame itself, recovery included: no practice CPU safety net for it. Not on a frame it
+  // holds still (the warm-up after a restart for a new opponent, a late answer): there the safety net brings the
+  // fighter back (a player's report 11-27: doubles bots fell after KOing their target, offstage, mid-warm-up).
+  if (answered) a.buttons |= MU_GHOST_ACT_OWN_RECOVERY;
   s.last_out = a;
   out = a;
   return true;

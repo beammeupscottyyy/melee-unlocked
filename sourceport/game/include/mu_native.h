@@ -356,6 +356,8 @@ int mu_content_mode(int online_mode);   /* 0-4 = the Slippi mode picked, -1 = of
 int mu_content_vanilla(void);
 /* After the previous major unloads, before the next major loads any files. */
 void mu_content_begin_major(int mode);
+/* Before each state of a major preloads: a view the host changed inside an online major. */
+void mu_content_begin_state(int mode);
 
 /* m-ex content (shim/mu_mex.c): MxDt.dat read natively when the disc has it, active in the mod view. */
 void mu_mex_boot(void);

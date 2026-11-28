@@ -223,7 +223,13 @@ def main():
             size = os.environ.get("ARENA_SHOT_SIZE", "1280x720")
             cmd += ["--pc-settings", "--window", size, "--capture", str(d / "shots" / "shot.ppm"), "--capture-every", "120"]
         log = open(d / "log.txt", "w")
-        p = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+        # ARENA_ENV_M<i>: more environment for member i, "K=V" entries split on ";;" (tests: MELEE_TEST_MEDIA=...).
+        member_env = dict(env)
+        for kv in filter(None, os.environ.get(f"ARENA_ENV_M{i}", "").split(";;")):
+            k, _, v = kv.partition("=")
+            if k.strip():
+                member_env[k.strip()] = v
+        p = subprocess.Popen(cmd, cwd=ROOT, env=member_env, stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
         procs.append((p, log))
         print(f"m{i} pid {p.pid}", flush=True)
         time.sleep(args.stagger)

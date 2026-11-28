@@ -2080,6 +2080,38 @@ void tick() {
     // Friends row opens it with the app's channel up, so a hidden run plays the lobby on YouGame.
     // "file:<path>": a guest, joining the room whose code the harness writes there (as an accepted invite
     // does; under the launcher there is no invite picker), once the file has it.
+    // Tests only (MELEE_TEST_YG_SELECT=1): the YouGame Friends select by connect code (the Direct select on a YouGame
+    // row with no app), as the online menu's YouGame Friends row opens it under the launcher: the Lobby's home.
+    // MELEE_TEST_YG_SELECT=doubles: the Doubles home instead, as the Doubles row's press (menu value 16) asks.
+    static bool test_yg_select_done = false;
+    if (!test_yg_select_done && major == 1 && g_bridge && g_friend_menu_ticks >= 120 && yougame::identity().ok &&
+        host::test_env::getenv("MELEE_TEST_YG_SELECT")) {
+      test_yg_select_done = true;
+      if (std::strcmp(host::test_env::getenv("MELEE_TEST_YG_SELECT"), "doubles") == 0) {
+        host::log("doubles test: the Doubles home, as the online menu's Doubles row opens it under the launcher");
+        yougame::set_menu_service(1);
+        yougame::set_launcher_session(true);
+        doubles_pending = true;
+        doubles_pressed_at = std::chrono::steady_clock::now();
+        return;
+      }
+      host::log("lobby test: the YouGame Friends select by code, through the launcher's bridge");
+      yougame::set_menu_service(1);
+      yougame::set_launcher_session(true);
+      yougame::friends::events.online_menu(false);
+      slippi::online::native_cleanup_match();
+      g_lifecycle = Lifecycle{};
+      clear_search_metadata();
+      set_online_mode(2);
+      g_practice = {};
+      g_practice.valid = true;
+      g_practice.players[0].active = true;
+      g_practice.players[0].character = 0;
+      write_event_backup();
+      if (g_content_bridge) g_content_bridge(2, true);
+      request_major(kOnlineMajor);
+      return;
+    }
     static bool test_lobby_done = false;
     static std::string test_lobby_room;
     const char* test_lobby = host::test_env::getenv("MELEE_TEST_FRIENDS_LOBBY");

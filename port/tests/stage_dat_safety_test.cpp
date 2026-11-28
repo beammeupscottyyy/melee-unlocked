@@ -39,7 +39,7 @@ static void pointer(std::vector<uint8_t>& b, uint32_t field, uint32_t target) {
 }
 // A stage with one floor line from (-30, 0) to (30, 0) and one quad of art: level on the line, or
 // leaning by `slope`, drawn or not (the joint's opaque pass bit). For stage_floor_fit.h.
-static std::vector<uint8_t> floor_stage(float slope, bool drawn) {
+static std::vector<uint8_t> floor_stage(float slope, bool drawn, float line_y = 0.0f, float art_y = 0.0f) {
   const uint32_t size = 0x240;
   const std::vector<uint32_t> reloc{0x008,0x040,0x090,0x0CC,0x0E8,0x0F0,0x114,0x1A0,0x1A8};
   const std::vector<std::pair<std::string,uint32_t>> roots{{"map_head",0x000},{"coll_data",0x1A0},{"grGroundParam",0x230}};
@@ -58,10 +58,10 @@ static std::vector<uint8_t> floor_stage(float slope, bool drawn) {
   b[32+0x112]=0; b[32+0x113]=12; put(b,32+0x114,0x140);
   put(b,32+0x118,0xFF);
   const float xs[4]={-30,30,30,-30}, zs[4]={-5,-5,5,5};
-  for(int i=0;i<4;++i) { f(0x140+12*i,xs[i]); f(0x144+12*i,xs[i]*slope); f(0x148+12*i,zs[i]); }
+  for(int i=0;i<4;++i) { f(0x140+12*i,xs[i]); f(0x144+12*i,xs[i]*slope+art_y); f(0x148+12*i,zs[i]); }
   b[32+0x180]=0x80; b[32+0x182]=4; for(int i=0;i<4;++i) b[32+0x183+i]=(uint8_t)i;   // one quad
-  put(b,32+0x1A0,0x200); put(b,32+0x1A8,0x220); b[32+0x1B3]=1;                       // points, lines, one floor
-  f(0x200,-30); f(0x204,0); f(0x208,30); f(0x20C,0);
+  put(b,32+0x1A0,0x200); put(b,32+0x1A4,2); put(b,32+0x1A8,0x220); put(b,32+0x1AC,1); b[32+0x1B3]=1;   // 2 points, 1 line, a floor
+  f(0x200,-30); f(0x204,line_y); f(0x208,30); f(0x20C,line_y);
   b[32+0x223]=1;                                                                     // line from point 0 to 1
   for(size_t i=0;i<reloc.size();++i) put(b,32+size+4*i,reloc[i]);
   uint32_t name=0;
@@ -336,6 +336,22 @@ int main(int argc,char** argv) {
     check(!floor_art_fits(level,leaning,&why) && why.find("floor 0")!=std::string::npos,"art leaning across the floor is refused");
     check(!floor_art_fits(level,hidden,&why),"art not drawn (no pass bit) is refused");
     check(floor_art_fits(level,std::vector<uint8_t>{1,2,3},&why),"a form this cannot read is left to the other checks");
+    // A skin whose own collision has a floor the original does not (Melee 3D's rebuilt stages): its art
+    // standing on that floor would show a platform nobody can stand on online.
+    const auto extra=floor_stage(0.0f,true,40.0f,0.0f), art_high=floor_stage(0.0f,true,0.0f,40.0f);
+    check(added_floors_undrawn(level,level,level,&why),"no floor of its own: nothing to judge");
+    check(added_floors_undrawn(level,extra,level,&why),"a floor of its own with no art on it is not shown");
+    check(!added_floors_undrawn(level,extra,art_high,&why) && why.find("platform of its own")!=std::string::npos,
+          "art standing on a floor only the skin has is refused");
+    check(added_floors_undrawn(level,floor_stage(0.0f,true,1.5f,0.0f),level,&why),
+          "a floor within 2.5 units of the original's is the original's");
+    // Collision cover: the skin's lines hold every original line (a rounded corner may move it 2.5 units).
+    Archive o{level}, near_skin{floor_stage(0.0f,true,1.5f)}, far_skin{extra};
+    check(o.parse() && near_skin.parse() && far_skin.parse(),"floor stages parse");
+    check(graft_detail::collision_covers(o,o.roots.at("coll_data"),near_skin,near_skin.roots.at("coll_data")),
+          "a line within 2.5 units covers the original's");
+    check(!graft_detail::collision_covers(o,o.roots.at("coll_data"),far_skin,far_skin.roots.at("coll_data")),
+          "a line 40 units away does not");
   }
   if(!failed) std::puts("stage gameplay safety tests passed");
   return failed?1:0;

@@ -1,5 +1,6 @@
 // Host services: memory, disc, boot, event delivery, time, MMIO, logging.
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "mu_plugin.h"
 #include "test_env.h"
 #ifdef YOUGAME_AGENT_TEST_HOOK
 #include "yougame_agent_paths.h"
@@ -3849,6 +3850,7 @@ void retrace() {
     std::memset(g_sim_costs, 0, sizeof g_sim_costs);
   }
   slippi::poll_options();
+  mu_plugin::tick();   // a plugin's frame (SHFFL: Together with the room); nothing without one
   check_mod_code_writes();
   {
     // Gameplay for the audio output's Auto mode: a match whose frame counter moves, past its first

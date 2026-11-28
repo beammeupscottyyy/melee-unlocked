@@ -94,6 +94,8 @@ struct State {
   double pop_seen[2] = {-10, -10};          // when the hand was last near that side
   double last_time = 0;
   bool leave_armed = false;                 // Rules > Leave the room was pressed once
+  int kick_pick = 0;                        // the Lobby's host: Rules > Remove, which member (in the room's order)
+  bool kick_armed = false;                  // and A was pressed once
   size_t hint_members = 0;                  // the room's size the "4 in the room" hint last saw
   double hint_until = -1;                   // the hint shows until then
   std::string match_note;                   // the Rules page's Match row: why a kind is not offered
@@ -856,7 +858,7 @@ void page_box(float x, float y, float w, const View& v) {
   const Ink head{Face::Title, 13, kWhite, true, 2};
   const Ink small{Face::Body, 10, kGold, false, 0, false, 1.5f};
   if (g.page == Page::Rules) {
-    const float h = px(262);
+    const float h = px(!v.my_code.empty() && v.hosting ? 290 : 262);
     glow(x, y, x + w, y + h, px(6), IM_COL32(243, 194, 46, 90), px(10));
     steel(x, y, x + w, y + h, kGold);
     text(small, x + px(8), y + px(8), "ROOM");
@@ -870,6 +872,7 @@ void page_box(float x, float y, float w, const View& v) {
     const int level = my_bot_level(v);
     const std::string level_text = level ? "Level " + std::to_string(level) : std::string("No bot");
     const std::string values[6] = {kModeWords[(int)v.room.mode], match, mine, level_text, kLookNames[(int)g.look], g.tabs ? "Tabs" : "Shown"};
+    const bool lobby_host = !v.my_code.empty() && v.hosting;
     const char* labels[6] = {"Mode", "Match", "Your bot", "Bot level", "Look", "Panel"};
     const bool bot_note = g.bot_note_until > ImGui::GetTime() && !g.bot_note.empty();
     for (int i = 0; i < 6; ++i) {
@@ -897,8 +900,34 @@ void page_box(float x, float y, float w, const View& v) {
       const Ink lk{Face::Body, 9.5f, sel ? kInk : kDimText};
       const Ink vk{Face::Bold, 12, sel ? kInk : kWhite};
       // Short lines: the box is as narrow as a bar beside a 4:3 picture.
-      text(lk, x + px(12), yy, g.leave_armed ? "Sure?" : v.hosting ? "Closes it for all" : "Room");
-      text(vk, x + px(12), yy + px(10), g.leave_armed ? "A again: leave" : "Leave the room");
+      // The Lobby: a host with people hands it on (the lowest member left hosts), so the row names who.
+      std::string next_host;   // the lowest member after this host: the one who hosts next
+      if (lobby_host) {
+        uint8_t best = ar::kNone;
+        for (const auto& m : v.room.members)
+          if (m.bot_of == ar::kNone && m.id != v.self && m.id < best) { best = m.id; next_host = m.name; }
+      }
+      const std::string why = g.leave_armed ? std::string("Sure?") : lobby_host && !next_host.empty() ? next_host + " hosts next"
+                              : v.hosting ? std::string("Closes it for all") : std::string("Room");
+      text(lk, x + px(12), yy, fit(lk, why, w - px(24)));
+      text(vk, x + px(12), yy + px(10), g.leave_armed ? "A again: leave" : !v.my_code.empty() ? "Leave the lobby" : "Leave the room");
+    }
+    if (lobby_host) {
+      // Remove: < name >, A then A again. Only people, never this player.
+      std::vector<const ar::Member*> others;
+      for (const auto& m : v.room.members) if (m.bot_of == ar::kNone && m.id != v.self) others.push_back(&m);
+      const float yy = y + px(44) + 7 * px(28);
+      const bool sel = g.row == 7;
+      if (sel) {
+        const int start = dl()->VtxBuffer.Size;
+        dl()->AddRectFilled(ImVec2(x + px(6), yy - px(2)), ImVec2(x + w - px(6), yy + px(25)), kWhite, px(4));
+        shade_x(start, x + px(6), x + w - px(6), kGold, IM_COL32(233, 168, 26, 255));
+      }
+      const Ink lk{Face::Body, 9.5f, sel ? kInk : kDimText};
+      Ink vk{Face::Bold, 12, sel ? kInk : kWhite};   // fit_name shrinks it to fit
+      const std::string who = others.empty() ? std::string("Nobody") : others[(size_t)g.kick_pick % others.size()]->name;
+      text(lk, x + px(12), yy, g.kick_armed ? "Sure?" : "Remove");
+      text(vk, x + px(12), yy + px(10), fit_name(vk, g.kick_armed ? "A again: remove " + who : "< " + who + " >", w - px(24)));
     }
     hint(x + px(8), y + h - px(22), 'B', "Back", w - px(16), 1.0f, false);
     return;
@@ -907,10 +936,11 @@ void page_box(float x, float y, float w, const View& v) {
     const float h = px(92) + g.recent.size() * px(18) + px(96);
     glow(x, y, x + w, y + h, px(6), IM_COL32(243, 194, 46, 90), px(10));
     steel(x, y, x + w, y + h, kGold);
-    text(small, x + px(8), y + px(8), "ROOM");
-    text(head, x + px(8), y + px(20), "ADD A FRIEND");
+    const bool lobby = !v.my_code.empty();
+    text(small, x + px(8), y + px(8), lobby ? "LOBBY" : "ROOM");
+    text(head, x + px(8), y + px(20), lobby ? "JOIN A FRIEND" : "ADD A FRIEND");
     const Ink dim{Face::Body, 10, kDimText};
-    text(dim, x + px(8), y + px(40), "They enter your code too.");
+    text(dim, x + px(8), y + px(40), lobby ? fit(dim, "OK: go to them. X: invite them", w - px(16)) : std::string("They enter your code too."));
     float yy = y + px(56);
     dl()->AddRectFilled(ImVec2(x + px(7), yy), ImVec2(x + w - px(7), yy + px(22)), IM_COL32(5, 7, 11, 255), px(3));
     dl()->AddRect(ImVec2(x + px(7), yy), ImVec2(x + w - px(7), yy + px(22)), kSlotLine, px(3));
@@ -1038,6 +1068,7 @@ void press(Do what, const View& v) {
       // app (launcher only), a connect code. On the Friends lobby's select the arena first takes the player to
       // its home, the online select.
       if (yougame::session() && !v.active && ar::css_friends_lobby()) send_act(Act::FromFriends);
+      else if (!v.invite_from.empty()) { host::log("arena panel: join %s's lobby (invite)", v.invite_from.c_str()); send_act(Act::JoinInvite); }
       else if (app_invites()) send_act(Act::AddCode, 0, {});
       else open_code_page();
       break;
@@ -1114,6 +1145,17 @@ void handle_input(const Frame& f, const View& v) {
       else type_key(kKeys[g.key_row][g.key_col]);
     }
     if (pressed & kStart) submit_code();
+    if ((pressed & kX) && !v.my_code.empty()) {
+      // The Lobby: invite this code here instead (their game shows it; Z there takes them to this lobby).
+      std::string c = g.recent_pick >= 0 ? g.recent[g.recent_pick] : g.code;
+      for (char& ch : c) ch = (char)std::toupper((unsigned char)ch);
+      if (c.find('#') != std::string::npos && c.size() >= 3) {
+        host::log("arena panel: invite %s", c.c_str());
+        send_act(Act::InviteCode, 0, c);
+        g.page = Page::None;
+        g.code.clear();
+      }
+    }
     if (pressed & kB) {
       if (!g.code.empty()) g.code.pop_back();
       else g.page = Page::None;
@@ -1121,9 +1163,27 @@ void handle_input(const Frame& f, const View& v) {
     return;
   }
   if (g.page == Page::Rules) {
+    const bool lobby_host = !v.my_code.empty() && v.hosting;
     if (step == 1) g.row = std::max(0, g.row - 1);
-    if (step == 2) g.row = std::min(6, g.row + 1);
+    if (step == 2) g.row = std::min(lobby_host ? 7 : 6, g.row + 1);
     if (g.row != 6) g.leave_armed = false;
+    if (g.row != 7) g.kick_armed = false;
+    if (g.row == 7 && lobby_host) {
+      std::vector<const ar::Member*> others;
+      for (const auto& m : v.room.members) if (m.bot_of == ar::kNone && m.id != v.self) others.push_back(&m);
+      if (step == 3 || step == 4) { g.kick_armed = false; g.kick_pick = std::max(0, g.kick_pick + (step == 4 ? 1 : -1)); }
+      if ((pressed & kA) && !others.empty()) {
+        if (!g.kick_armed) g.kick_armed = true;
+        else {
+          const ar::Member* m = others[(size_t)g.kick_pick % others.size()];
+          host::log("arena panel: remove %s", m->name.c_str());
+          send_act(Act::Kick, m->id);
+          g.kick_armed = false;
+        }
+      }
+      if (pressed & kB) { g.kick_armed = false; g.page = Page::None; g.row = 0; }
+      return;
+    }
     if (g.row == 6) {
       // Leave the room: A, then A again (one press on the way down the list never leaves by accident).
       if (pressed & kA) {
@@ -1147,8 +1207,13 @@ void handle_input(const Frame& f, const View& v) {
         const ar::Ring kind = (ar::Ring)(((int)v.room.kind + delta + ar::kRingKinds) % ar::kRingKinds);
         std::string why;
         if (ar::switch_offered(v.room, kind, &why)) {
-          host::log("arena panel: propose %s", ar::ring_name(kind));
-          send_act(Act::ProposeSwitch, (uint8_t)((int)kind + 1));
+          if (lobby_host) {   // the Lobby's host picks the format (owner 11-27): no vote
+            host::log("arena panel: the host sets %s", ar::ring_name(kind));
+            send_act(Act::SetKind, (uint8_t)kind);
+          } else {
+            host::log("arena panel: propose %s", ar::ring_name(kind));
+            send_act(Act::ProposeSwitch, (uint8_t)((int)kind + 1));
+          }
         } else {
           g.match_note = why.empty() ? std::string("Not now") : why;
           g.match_note_until = ImGui::GetTime() + 3.0;
@@ -1570,7 +1635,7 @@ void draw_card(const Bars& b, const View& v, bool ring_box) {
   if (!ring_box) steel(x0, y0, x1, y1, kLineCol);
   const float x = ring_box ? x0 : x0 + px(8), w = ring_box ? x1 - x0 : x1 - x0 - px(16);
   float y = (ring_box ? y0 : y0 + px(10));
-  y += mode_block(x, y, w - px(4), "ARENA", v) + px(2);
+  y += mode_block(x, y, w - px(4), v.my_code.empty() ? "ARENA" : "LOBBY", v) + px(2);
   const Ink nk{Face::Bold, 12, kWhite, false, 1, true};
   if (ring_box) {
     // The sheet's .ringbox: a deep blue ring with red, white and blue ropes round it.
@@ -1848,7 +1913,7 @@ void draw_not_in_room(const Bars& b, const View& v) {
   // As the WARM UP box: its name centred, under it the way in, one face, the same inset top and bottom.
   const float cx = x + tw * .5f;
   const Ink name{Face::Bold, 15, kWhite};
-  text_center(name, cx, line_top(name, y + px(11), 18), "ARENA");
+  text_center(name, cx, line_top(name, y + px(11), 18), v.my_code.empty() ? "ARENA" : "LOBBY");
   const float ry = y + th - px(11) - px(16);
   if (open) {
     Ink hk{Face::Body, 11.5f, IM_COL32(214, 220, 234, 255)};
@@ -1873,7 +1938,7 @@ void draw_narrow(const Bars& b, const View& v, int side, float narrow, bool noti
   const std::vector<std::string> lines = notice ? wrap(nk, v.notice, tw) : std::vector<std::string>{};
   const float h = px(11 + 18 + 11) + (lines.empty() ? 0.f : lines.size() * px(15) + px(4));
   steel(x, y, x + w, y + h, IM_COL32(154, 166, 192, 200));
-  text_center(name, x + w * .5f, line_top(name, y + px(11), 18), fit_name(name, "ARENA", tw));
+  text_center(name, x + w * .5f, line_top(name, y + px(11), 18), fit_name(name, v.my_code.empty() ? "ARENA" : "LOBBY", tw));
   float ly = y + px(11 + 18 + 4);
   for (const std::string& l : lines) { text(nk, x + pad, line_top(nk, ly, 15), fit_name(nk, l, tw)); ly += px(15); }
 }
@@ -1964,6 +2029,23 @@ void set_tabs(bool on) { load(); g.tabs = on; save(); }
 bool wants_capture() { return g.page != Page::None; }
 uint16_t withheld_buttons() { return g.side != 0 && g.page == Page::None ? kPanelButtons : g.swallow; }
 
+// The Lobby's line over the picture for a few seconds, on any screen (a match too): who joined or is watching, an
+// invite (owner 11-27: the friend gets told in game). Drawn on the foreground list, top centre, small.
+void draw_toast(const Frame& f, const View& v) {
+  std::string line = v.toast;
+  if (!v.invite_from.empty()) line = v.invite_from + " invites you to their lobby. On the select: Z to join";
+  if (line.empty()) return;
+  ImDrawList* fg = ImGui::GetForegroundDrawList();
+  ImFont* font = ImGui::GetFont();
+  const float size = std::max(14.0f, f.display_h * 0.022f);
+  const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0.0f, line.c_str());
+  const float cx = (f.game_x0 + f.game_x1) * 0.5f, y = f.game_y0 + f.display_h * 0.02f;
+  const float pad = size * 0.5f;
+  fg->AddRectFilled(ImVec2(cx - ts.x * 0.5f - pad, y - pad * 0.5f), ImVec2(cx + ts.x * 0.5f + pad, y + ts.y + pad * 0.5f),
+                    IM_COL32(10, 14, 24, 215), size * 0.35f);
+  fg->AddText(font, size, ImVec2(cx - ts.x * 0.5f, y), IM_COL32(243, 194, 46, 255), line.c_str());
+}
+
 void frame(const Frame& f) {
   // On a YouGame row (session(): the app, or a YouGame row under the launcher) the room is the arena's own
   // YouGame room (yougame::arena_room), never Direct searches beside the game's own.
@@ -1983,6 +2065,7 @@ void frame(const Frame& f) {
     }
   }
   const View v = ar::view();
+  draw_toast(f, v);
   g_warmup_view = slippi::native_practice::snapshot().warmup;
   // The room reaches four people: one quiet line, once, that doubles and a free-for-all are on offer.
   {
@@ -2038,6 +2121,9 @@ void frame(const Frame& f) {
   const bool have_hand = ar::css_hand(&hand_x, &hand_y);
   const ImVec2 mouse = ImGui::GetIO().MousePos;
   static const bool test_open = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_FIXTURE"); return v && std::strstr(v, ":open"); }();
+  // Tests (":rules" in the fixture): the Rules page open on its last row, as a picture of the Leave and Remove rows.
+  static const bool test_rules = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_FIXTURE"); return v && std::strstr(v, ":rules"); }();
+  if (test_rules && g.page == Page::None && v.active) { g.page = Page::Rules; g.row = v.hosting && !v.my_code.empty() ? 7 : 6; }
   // A short line from the room (a failed invite) opens the panel that shows it: the right in the Card and
   // Ring looks, else the left (over the picture, its narrow box unless the hand is in it).
   const int notice_side = v.active && !v.notice.empty() ? (g.look == Look::Card || g.look == Look::Ring ? 1 : 0) : -1;

@@ -42,12 +42,19 @@ class Snapshot {
   void restore() const;
   std::vector<Difference> differences(size_t limit = 16) const;
   const std::vector<Span>& spans() const { return spans_; }
-  size_t bytes() const { return bytes_.size(); }
+  size_t bytes() const { return covered_; }            // what the spans cover
+  size_t stored_bytes() const { return bytes_.size(); }   // what the checkpoint holds for them
   bool ready() const { return !spans_.empty(); }
   double capture_ms() const { return capture_ms_; }
  private:
+  // The spans are cut into 4 KB pieces (clipped to the span). A piece that was all zero at capture
+  // is not stored: restore writes zeros there. Memory the game has not used yet is most of a boot
+  // checkpoint, which is kept for the whole session. What restore writes is the same byte for byte.
+  static constexpr uint32_t kPiece = 4096;
   std::vector<Span> spans_;
-  std::vector<uint8_t> bytes_;
+  std::vector<uint8_t> stored_;   // one per piece, in span order: 1 = its bytes are in bytes_
+  std::vector<uint8_t> bytes_;    // the stored pieces, back to back
+  size_t covered_ = 0;
   double capture_ms_ = 0;
 };
 

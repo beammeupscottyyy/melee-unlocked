@@ -233,3 +233,188 @@ class Lobby:
         self.match_id = None
         self.rev += 1
         return [ended, self.state()]
+
+
+# ---- the Doubles home (G2) and its placed match, as the game reads them (yougame_lobby_wire.h Profile::Doubles,
+# yougame_doubles_lobby.h, port/tests/yougame_doubles_lobby_test.cpp): a 2-seat home whose seat 0 hosts and whose
+# seat 1 is a friend, a CPU or the host's second controller (kind "local", localIndex 1, owner = the host's
+# connection). Start (rev only) searches; the stand-in's matchmaker (fake_site.py) places 4 seats in a match room
+# and sends that room the frozen setup. Written from the game's side, not YouGame's Rooms. ----
+DOUBLES_STAGES = [3, 8, 28, 31, 32]
+
+
+def doubles_rules():
+    return {'teams': True, 'friendlyFire': True, 'mode': 'stock', 'stocks': 4, 'minutes': 8, 'pause': False}
+
+
+class DoublesHome(Lobby):
+    def __init__(self, log):
+        super().__init__(2, log)
+        self.rules = doubles_rules()
+        self.searching = False
+        self.generation = None
+        self.playing = False
+        self.searches = 0
+
+    def seats_used(self):
+        return [s for s in self.seats if s['kind'] != 'open']
+
+    def party(self):
+        q = {'id': self.generation, 'n': 1} if self.searching and self.generation else None
+        return {'queueing': q, 'playing': self.playing}
+
+    def state(self, **extra):
+        m = super().state(**extra)
+        for e, s in zip(m['seats'], self.seats):
+            if s['kind'] == 'local':
+                e.update({'kind': 'local', 'localIndex': 1, 'owner': s['owner'], 'name': 'Player 2'})
+                if 'pick' in s: e['pick'] = dict(s['pick'])
+                if 'hover' in s: e['hover'] = dict(s['hover'])
+                if self.hellos: e['ready'] = s['owner'] in self.hellos
+        m.pop('stageSelect', None)
+        m['host'] = 0
+        m['searching'] = self.searching
+        m['queue'] = 'casual'
+        return m
+
+    def lobby_frame(self):
+        return {'t': 'lobby', 'party': self.party()}
+
+    def leave(self, cid):
+        if self.seats[1].get('owner') == cid: self.seats[1] = {'seat': 1, 'kind': 'open'}
+        super().leave(cid)
+        if self.searching: self.searching = False; self.generation = None
+
+    def frame(self, cid, m):
+        op = m.get('op')
+        seat = self.seat_of(cid)
+
+        def refuse(error):
+            self.log(route='lobby-refuse', conn=cid, op=op, error=error)
+            return [self.state(error=error, action=op)], None
+
+        if op in ('hello', 'leave'): return super().frame(cid, m)
+        if seat < 0: return refuse('not_seated')
+        if op == 'cancel':
+            if not self.searching: return [], None
+            self.searching = False; self.generation = None; self.rev += 1
+            self.log(route='doubles-cancel', conn=cid)
+            return [], [self.state(), self.lobby_frame()]
+        if self.searching and op != 'hover': return refuse('searching')
+        if self.playing and op != 'hover': return refuse('match_active')
+        if op == 'rules': return refuse('fixed_rules')
+        if op == 'seat' and m.get('kind') == 'local':
+            if seat != 0: return refuse('host_only')
+            if m.get('rev') != self.rev: return refuse('revision')
+            if m.get('seat') != 1 or self.seats[1]['kind'] != 'open': return refuse('seat_occupied')
+            self.seats[1] = {'seat': 1, 'kind': 'local', 'owner': cid}
+            self.rev += 1
+            self.log(route='doubles-local', conn=cid, claim=True)
+            return [], self.state()
+        if op == 'seat' and m.get('kind') == 'open' and m.get('seat') == 1 and self.seats[1]['kind'] == 'local':
+            if seat != 0: return refuse('host_only')
+            if m.get('rev') != self.rev: return refuse('revision')
+            self.seats[1] = {'seat': 1, 'kind': 'open'}
+            self.rev += 1
+            self.log(route='doubles-local', conn=cid, claim=False)
+            return [], self.state()
+        if op in ('hover', 'pick', 'unpick') and m.get('seat') == 1 and 'rev' not in m and \
+                self.seats[1]['kind'] == 'local' and self.seats[1]['owner'] == cid:
+            s = self.seats[1]
+            if op == 'unpick':
+                s.pop('pick', None)
+            else:
+                if not (is_int(m.get('char'), 0, CHAR_MAX) and is_int(m.get('color'), 0, COLOR_MAX)): return refuse('shape')
+                s[op] = {'char': m['char'], 'color': m['color'], 'team': 0}
+            return [], self.state()
+        if op == 'start':
+            if seat != 0: return refuse('host_only')
+            if m.get('rev') != self.rev: return refuse('revision')
+            if m.get('queue') == 'ranked': return refuse('unranked_only')
+            if any('pick' not in s for s in self.seats_used()): return refuse('pick_required')
+            self.searches += 1
+            self.generation = f'gen{random.randrange(1 << 40):010x}{self.searches:02d}'
+            self.searching = True
+            self.rev += 1
+            self.log(route='doubles-search', conn=cid, seats=len(self.seats_used()),
+                     kinds=[s['kind'] for s in self.seats], generation=self.generation)
+            return [], [self.state(), self.lobby_frame()]
+        return super().frame(cid, m)
+
+
+class DoublesMatch:
+    """A placed match room: it never sends lobby state, only the frozen setup once every placed connection is in,
+    and settles on the first finish."""
+    def __init__(self, code, setup, expected, homes, log):
+        self.code, self.setup, self.expected, self.homes, self.log = code, setup, set(expected), homes, log
+        self.joined = set()
+        self.sent = False
+        self.match_id = setup['matchId']
+        self.size = 4
+
+    def state(self):
+        return None
+
+    def join(self, cid, name):
+        self.joined.add(cid)
+        return True
+
+    def leave(self, cid):
+        self.joined.discard(cid)
+
+    def ready_setup(self):
+        if self.sent or not self.expected <= self.joined: return None
+        self.sent = True
+        self.log(route='doubles-setup', room=self.code, match=self.match_id, stage=self.setup['stage'], seats=[
+            {k: s.get(k) for k in ('seat', 'port', 'kind', 'id', 'connectionId', 'localIndex', 'team', 'char')}
+            for s in self.setup['seats']])
+        return self.setup
+
+    def frame(self, cid, m):
+        return [], None
+
+    def finish(self, cid, m):
+        self.log(route='doubles-finish', conn=cid, match=m.get('matchId'), ranking=m.get('ranking'),
+                 void=m.get('void', False), draw=m.get('draw', False))
+        if m.get('matchId') != self.match_id or self.match_id is None: return None
+        result = {'t': 'result', 'matchId': self.match_id, 'ranking': m.get('ranking'), 'void': m.get('void', False)}
+        self.match_id = None
+        for h in self.homes: h.playing = False; h.rev += 1
+        return [result]
+
+    def end_session(self, cid, m):
+        return None
+
+
+def doubles_setup(match_id, teams, conn_of):
+    """teams: [[(home, owner_cid_in_home), ...], ...]; conn_of: home owner cid -> that player's match connection.
+    Team t on seats 2t and 2t+1; humans on the first ports in seat order, then CPUs (rooms MU-DOUBLES-R2)."""
+    seed = random.randrange(1 << 32)
+    rows = []
+    for t, members in enumerate(teams):
+        seat = 2 * t
+        for home, owner in members:
+            digests = home.hellos.get(owner, ('', ''))
+            for s in home.seats:
+                if s['kind'] == 'open': continue
+                pick = s.get('pick', {'char': 0, 'color': 0})
+                row = {'seat': seat, 'char': pick['char'], 'color': pick['color'], 'team': t}
+                if s['kind'] == 'human':
+                    conn = conn_of[s['id']]
+                    d = home.hellos.get(s['id'], digests)
+                    row.update({'kind': 'human', 'id': conn, 'name': s['name'], 'connectionId': conn, 'localIndex': 0,
+                                'settingsDigest': d[0], 'cardDigest': d[1]})
+                elif s['kind'] == 'local':
+                    conn = conn_of[s['owner']]
+                    row.update({'kind': 'human', 'id': f'local:{conn}:1', 'name': 'Player 2', 'connectionId': conn,
+                                'localIndex': 1, 'settingsDigest': digests[0], 'cardDigest': digests[1]})
+                else:
+                    row.update({'kind': 'cpu', 'id': f'cpu:{seat}', 'name': f'CPU {seat + 1}', 'level': s['level']})
+                rows.append(row)
+                seat += 1
+    humans = sorted([r for r in rows if r['kind'] == 'human'], key=lambda r: r['seat'])
+    cpus = sorted([r for r in rows if r['kind'] == 'cpu'], key=lambda r: r['seat'])
+    ordered = humans + cpus
+    for port, r in enumerate(ordered): r['port'] = port
+    return {'t': T, 'v': V, 'op': 'setup', 'matchId': match_id, 'rev': 0, 'seed': seed, 'seats': ordered,
+            'rules': doubles_rules(), 'stage': DOUBLES_STAGES[seed % len(DOUBLES_STAGES)], 'inputDelay': 2}

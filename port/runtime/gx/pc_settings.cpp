@@ -84,6 +84,7 @@ namespace gecko { int option_screen_shake_percent = 100; }
 #include "yougame_blend.h"
 #include "yougame_search.h"
 #include "signin_overlay.h"
+#include "../host/mu_plugin.h"
 #include "hid_pad.h"
 #include "phob_menu.h"
 #include "updater.h"
@@ -6020,6 +6021,15 @@ static bool draw_control_options() {
   return changed;
 }
 
+// The plugin's Settings rows in this look (host/mu_plugin.h).
+static mu_plugin::Widgets plugin_widgets() {
+  mu_plugin::Widgets w;
+  w.button = [](const char* label) -> int { return settings_widgets::Button(label) ? 1 : 0; };
+  w.slider = [](const char* label, int* v, int lo, int hi, const char* format) -> int { return settings_slider(label, v, lo, hi, format) ? 1 : 0; };
+  w.toggle = [](const char* label, int* v) -> int { bool b = *v != 0; const bool c = settings_toggle(label, &b); *v = b ? 1 : 0; return c ? 1 : 0; };
+  return w;
+}
+
 bool settings_frame(SettingsState& state, RenderOptions& options) {
   // Character select edits the same saved choices as the Game settings page.
   for (int port = 0; port < 4; ++port) {
@@ -6110,9 +6120,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   // YouGame's Sign in by code panel (signin_overlay.cpp) takes the controllers like the Practice menu:
   // the game gets none of them, and the panel's buttons move on the routed pad.
   const bool signin_up = signin_overlay::open();
+  // A plugin's panel (host/mu_plugin.h, SHFFL) takes the controllers the same way. Nothing without a plugin.
+  const MuPlugin* media_plugin = mu_plugin::media();
+  const bool media_up = media_plugin && media_plugin->panel_open() && !state.fill_window;
   const bool practice_force_capture =
-      slippi::native_practice::phase_forces_input_capture(practice.phase) || signin_up;
-  const bool practice_nav = state.practice_open || practice.phase == slippi::native_practice::Phase::Failure || signin_up;
+      slippi::native_practice::phase_forces_input_capture(practice.phase) || signin_up || media_up;
+  const bool practice_nav = state.practice_open || practice.phase == slippi::native_practice::Phase::Failure || signin_up || media_up;
   // Platform gamepad polling is disabled (Win32 at build time, SDL in settings_context_create).
   // ImGui 1.92.8 polls even with NavEnableGamepad off: clearing that flag alone did not stop
   // XInput's X/menu key or its competing events. Keep the window-switcher fix and practice's
@@ -6737,6 +6750,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   // On a settings page Esc goes back to the category screen (upstream 0.9.210).
   // While rebinding, Escape cancels the capture without also changing the panel.
   if (signin_up && !state.open && !state.menu_open && host::window_take_escape()) signin_overlay::back();   // Esc: Back
+  // F3 / Start + D-pad Right + Z (only with the plugin): its panel, not over Settings or the launcher's settings window.
+  if (media_plugin && host::window_take_media_toggle() && !state.open && !state.menu_open && !state.fill_window && !signin_up) {
+    if (state.practice_open) state.practice_open = false;
+    media_plugin->panel_toggle();
+  }
+  if (media_up && !signin_up && !state.open && !state.menu_open && host::window_take_escape()) media_plugin->panel_back();   // Esc: Back
   if (phob_native_open() && host::window_take_escape()) {
     phob_native_close();   // Esc leaves the PhobGCC menu for the Controls tab
   } else if (host::window_take_escape() && state.rebind_action < 0) {
@@ -9284,6 +9303,11 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     // and the next start came back at the old one.
     if (settings_slider("Volume", &g_volume, 0, 100, "%d%%")) { host::audio_set_volume(g_volume); changed = true; }
     state.volume = g_volume;
+    if (media_plugin) {   // the SHFFL plugin's own rows (host/mu_plugin.h)
+      ImGui::Spacing();
+      media_plugin->settings_section();
+      if (media_plugin->panel_open()) state.open = false;   // one of its rows opened the panel
+    }
     const char* audio_modes[] = {"Auto: Windows shared (recommended)", "Low latency: Windows shared", "WASAPI exclusive", "ASIO\xC2\xAE (audio interface)"};
     static const int mode_at_start = options.audio_mode;
     if (settings_combo("Audio mode", &options.audio_mode, audio_modes, 4)) {
@@ -12766,7 +12790,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       draw->AddText(body_font, body_size, ImVec2(p.x + 20 * k, p.y + 41 * k), IM_COL32(183, 174, 190, 255),
                     !app || g_hud_match ? "The current match will end." : "Melee closes and your YouGame page is right behind it.");
     const float gap = 10.0f * k;
-    const int count = state.menu_quit ? 2 : 3;
+    const bool media_row = !app && media_plugin && media_plugin->menu_label;   // a plugin's row (SHFFL), outside the YouGame app
+    const int count = state.menu_quit ? 2 : media_row ? 4 : 3;
     const float button_w = (width - 40.0f * k - gap * (count - 1)) / count;
     const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     const ImGuiID nav_id = ImGui::GetCurrentContext()->NavId;
@@ -12834,12 +12859,17 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         state.open = true;
         reset_settings_home("Esc menu SETTINGS");
       }
-      if (action("##quit", app ? "BACK TO YOUGAME" : "QUIT GAME", 2)) {
+      if (media_row && action("##media", media_plugin->menu_label, 2)) {
+        state.menu_open = false;
+        media_plugin->panel_open_at(0);
+      }
+      if (action("##quit", app ? "BACK TO YOUGAME" : "QUIT GAME", media_row ? 3 : 2)) {
         state.menu_quit = true;
         state.menu_quit_focus_pending = true;
       }
+      const std::string media_hint = media_row && media_plugin->menu_hint ? std::string("     ") + media_plugin->menu_hint : std::string();
       draw->AddText(body_font, body_size, hint_at, hint_color,
-                    app ? yougame::parity::kMenuHint : "ESC  BACK TO GAME     F1  SETTINGS");
+                    app ? yougame::parity::kMenuHint : media_hint.empty() ? "ESC  BACK TO GAME     F1  SETTINGS" : ("ESC  BACK TO GAME     F1  SETTINGS" + media_hint).c_str());
     } else {
       if (action("##confirm_quit", app ? "BACK TO YOUGAME" : "QUIT", 0)) { state.menu_open = false; state.menu_quit = false; host::request_user_exit(); }
       ImGui::SetItemDefaultFocus();
@@ -13116,6 +13146,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   // Open/close actions above also apply to this frame's resulting state. The
   // neutral-release capture still prevents a closing A/B/Start reaching Melee.
   settings_input::navigation(ImGui::GetIO(), state.open || state.menu_open || state.practice_open || signin_overlay::open() ||
+      (media_plugin && media_plugin->panel_open() && !state.fill_window) ||
       practice.phase == slippi::native_practice::Phase::Failure || state.fill_window);
   if (!state.fill_window && !state.open && !state.menu_open && options.show_player_nicknames)
     draw_player_nicknames();
@@ -13140,6 +13171,28 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     const bool signin_now = signin_overlay::open();
     if (signin_was && !signin_now) state.practice_release_capture = true;
     signin_was = signin_now;
+  }
+  if (media_plugin && !state.fill_window) {   // the plugin's panel (SHFFL), and its cards while closed
+    static bool media_was = false;
+    static const bool widgets_set = (mu_plugin::set_widgets(plugin_widgets()), true);
+    (void)widgets_set;
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float aspect = presented_aspect(options, (int)screen.x, (int)screen.y, true);
+    float gw = screen.x, gh = gw / std::max(aspect, 0.1f);
+    if (gh > screen.y) { gh = screen.y; gw = gh * aspect; }
+    const float gx0 = (screen.x - gw) * 0.5f, gy0 = (screen.y - gh) * 0.5f;
+    if (!state.open && !state.menu_open && !signin_overlay::open())
+      media_plugin->draw_overlay(gx0, gy0, gx0 + gw, gy0 + gh, settings_accent(0), settings_heading_font());
+    // Settings open: the mini player at the bottom left of the picture (Open shows the whole panel, Settings closes).
+    if (state.open && !settings_fills_window()) {
+      media_plugin->draw_mini(gx0, gy0, gx0 + gw, gy0 + gh);
+      if (media_plugin->panel_open()) state.open = false;
+    }
+    const bool media_now = media_plugin->panel_open();
+    if (media_was && !media_now) state.practice_release_capture = true;
+    media_was = media_now;
+    // Volume moved there: saved with the game's settings (Music saves itself from the jukebox's value).
+    if (media_plugin->take_settings_changed()) { if (host::audio_running()) g_volume = host::audio_volume(); state.dirty = true; }
   }
   {
     // Menu sounds: a tick when the highlighted category or control changes, a brighter one when

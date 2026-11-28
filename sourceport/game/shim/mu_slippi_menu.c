@@ -1733,6 +1733,7 @@ static struct {
     int partner_source, partner_b_held;   /* Doubles: the controller that plays Player 2's door, its B */
     int partner_want;     /* Doubles: the partner door's tab, MU_LOBBY_WANT_* (this machine's own; FIND each home) */
     int partner_pro;      /* Doubles, the tab on Pro AI: which pro (mu_lobby_pros) */
+    u16 join_held[4];     /* Doubles: each other controller's A/START last read, for the first press that joins */
     int cancel_held;      /* Doubles: B was down on the last pad read while the home searched */
     int cancel_mask;      /* Doubles: the B that cancelled the search is kept from the select until let go */
     GameRules rules;      /* the player's own rules, back when the lobby closes */
@@ -1849,6 +1850,34 @@ void mu_lobby_pads(PADStatus* status)
     mine = status[src];
     memset(&partner, 0, sizeof partner);
     partner.err = PAD_ERR_NO_CONTROLLER;
+    /* Doubles, the host, Player 2's door open and still finding someone online: another plugged-in controller's
+     * first A or START takes the door as this PC's Player 2, as a second controller joins Melee's own select.
+     * A CPU, Pro AI or invite the tab chose is left alone; that controller's B before it picks leaves again. */
+    if (lobby.view_ok && (lobby.view.mode & MU_LOBBY_M_DOUBLES) && (lobby.view.flags & MU_LOBBY_F_HOST) &&
+        !(lobby.view.flags & (MU_LOBBY_F_STARTED | MU_LOBBY_F_INVITING)) && !(lobby.view.mode & MU_LOBBY_M_SEARCHING) &&
+        lobby.view.seat_count >= 2 && lobby.view.seats[1].kind == MU_LOBBY_KIND_OPEN &&
+        lobby.partner_want == MU_LOBBY_WANT_FIND && !lobby.curtain) {
+        for (i = 0; i < 4; ++i) {
+            const u16 press = status[i].err == 0 ? (u16) (status[i].button & (PAD_BUTTON_A | PAD_BUTTON_START)) : 0;
+            const int fresh = (press & ~lobby.join_held[i]) != 0;
+            lobby.join_held[i] = press;
+            if (i == src || !fresh) continue;
+            {
+                const unsigned char claim[2] = { MU_LOBBY_OP_LOCAL_SEAT, 1 };
+                if (mu_lobby_send(claim, sizeof claim)) {
+                    OSReport("doubles: controller %d pressed %s: Player 2 joins\n", i + 1,
+                             (press & PAD_BUTTON_START) ? "START" : "A");
+                    lobby.partner_want = MU_LOBBY_WANT_P2;
+                    lobby.partner_source = i;
+                    lobby.partner_b_held = (status[i].button & PAD_BUTTON_B) != 0;
+                }
+            }
+            break;
+        }
+    } else {
+        for (i = 0; i < 4; ++i)
+            lobby.join_held[i] = status[i].err == 0 ? (u16) (status[i].button & (PAD_BUTTON_A | PAD_BUTTON_START)) : 0;
+    }
     if (lobby.view_ok && mu_lobby_local_owned(&lobby.view) && lobby.partner_want == MU_LOBBY_WANT_PROAI) {
         /* A Pro AI's door: a still, connected pad (the select puts its coin on the pro's fighter). */
         partner.err = 0;

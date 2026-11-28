@@ -4,6 +4,7 @@
 #include "slippi_agent_lock.h"
 #include "test_env.h"
 #include "slippi_net.h"
+#include "../host/mu_plugin.h"
 #include "slippi_address.h"
 #include "slippi_netplay_receive.h"
 #include "slippi_gone_port.h"
@@ -1037,6 +1038,7 @@ void NetplayClient::OnData(Packet& packet, ENetPeer* peer) {
         remote_build_[pidx].controls = has_caps4 && (caps4 & MU_BUILD_CAPS4_CONTROLS) != 0;
         remote_build_[pidx].melee103 = has_caps4 && (caps4 & MU_BUILD_CAPS4_20XX103) != 0;
         remote_build_[pidx].arena_stage_pick = has_caps4 && (caps4 & MU_BUILD_CAPS4_ARENA_STAGE_PICK) != 0;
+        remote_build_[pidx].media = has_caps4 && (caps4 & MU_BUILD_CAPS4_MEDIA) != 0 && mu_plugin::media_loaded();
         remote_build_[pidx].port_colour[0] = has_colours && colour1 >= 1 && colour1 <= 4 ? (int8_t)(colour1 - 1) : (int8_t)-1;
         remote_build_[pidx].port_colour[1] = has_colours && colour2 >= 1 && colour2 <= 4 ? (int8_t)(colour2 - 1) : (int8_t)-1;
         if (warmup && remote_warmup_[pidx].load(std::memory_order_relaxed) < 0) remote_warmup_[pidx].store(0, std::memory_order_relaxed);
@@ -1245,6 +1247,24 @@ void NetplayClient::OnData(Packet& packet, ENetPeer* peer) {
       if (was != (state ? 1 : 0)) host::log("slippi: opponent %u %s", port, state ? "went to warm up in Training" : "is back on the character select");
       break;
     }
+    case NP_MSG_MU_MEDIA: {
+      // 'M' 'U' 'M' ... (the plugin decodes and checks it), from a peer that announced it, while the plugin is loaded.
+      // The sender's port is the connection's own: one connection speaks for its own player.
+      if (!mu_plugin::media_loaded()) break;
+      const int sender = SenderPort(peer);
+      uint8_t port;
+      if (sender >= 0) port = (uint8_t)sender;
+      else if (remote_player_count_ == 1) port = (uint8_t)(1 - player_idx_);   // one opponent: the sender
+      else break;
+      const uint8_t pidx = PlayerIdxFromPort(port);
+      if (pidx >= remote_player_count_) break;
+      {
+        std::lock_guard<std::mutex> lk(build_mutex_);
+        if (!remote_build_[pidx].media) break;
+      }
+      if (packet.size() > 1 && packet.size() <= 192) mu_plugin::room_message(1, port, packet.data() + 1, packet.size() - 1);
+      break;
+    }
     case NP_MSG_SLIPPI_CONN_SELECTED: break;
     case NP_MSG_SLIPPI_COMPLETE_STEP: {
       if (!yougame::session()) break;
@@ -1342,7 +1362,11 @@ void NetplayClient::SendBuild() {
     *p << (uint8_t)(c0 + 1) << (uint8_t)(c1 + 1);
   }
   // The fourth capability byte (MU_BUILD_CAPS4_*). Older builds stop reading at the port colours.
-  *p << (uint8_t)((controls::advertise() ? MU_BUILD_CAPS4_CONTROLS | MU_BUILD_CAPS4_20XX103 : 0) | MU_BUILD_CAPS4_ARENA_STAGE_PICK);
+  // With the SHFFL plugin loaded (host/mu_plugin.h) it also says Together messages are taken; without it, as before.
+  if (mu_plugin::media_loaded())
+    *p << (uint8_t)((controls::advertise() ? MU_BUILD_CAPS4_CONTROLS | MU_BUILD_CAPS4_20XX103 : 0) | MU_BUILD_CAPS4_ARENA_STAGE_PICK | MU_BUILD_CAPS4_MEDIA);
+  else
+    *p << (uint8_t)((controls::advertise() ? MU_BUILD_CAPS4_CONTROLS | MU_BUILD_CAPS4_20XX103 : 0) | MU_BUILD_CAPS4_ARENA_STAGE_PICK);
   host::log("slippi: sending build: %s%s%s", me.mod_view ? "mod " : "retail game", me.mod_view ? name.c_str() : "",
             early ? " (takes early inputs)" : "");
   SendAsync(std::move(p));
@@ -1445,6 +1469,21 @@ bool NetplayClient::PopControls(std::vector<uint8_t>& out) {
   out = std::move(controls_inbox_.front());
   controls_inbox_.pop_front();
   return true;
+}
+
+void NetplayClient::SendMedia(const uint8_t* bytes, size_t size) {
+  if (status_.load(std::memory_order_acquire) != ConnectStatus::CONNECTED || !bytes || !size || size > 190) return;
+  if (!AnyMediaPeer()) return;   // nobody on the other side reads them: no message at all
+  auto p = std::make_unique<Packet>();
+  *p << (uint8_t)NP_MSG_MU_MEDIA;
+  for (size_t i = 0; i < size; ++i) *p << bytes[i];
+  SendAsync(std::move(p));
+}
+
+bool NetplayClient::AnyMediaPeer() {
+  std::lock_guard<std::mutex> lk(build_mutex_);
+  for (int i = 0; i < remote_player_count_; ++i) if (remote_build_[i].media) return true;
+  return false;
 }
 
 bool NetplayClient::PopGecko(std::vector<uint8_t>& out) {
@@ -1685,6 +1724,11 @@ void NetplayClient::Send(Packet& packet) {
       // Only to a peer whose build said it reads them; reliable, on the control channel.
       std::lock_guard<std::mutex> lk(build_mutex_);
       if (i >= (size_t)REMOTE_PLAYER_MAX || !remote_build_[i].warmup) continue;
+    }
+    if (mid == NP_MSG_MU_MEDIA) {
+      // Together: only to a peer whose build said it reads them (a Slippi Dolphin peer never gets one).
+      std::lock_guard<std::mutex> lk(build_mutex_);
+      if (i >= (size_t)REMOTE_PLAYER_MAX || !remote_build_[i].media) continue;
     }
     if (mid == kMachinePadMessage || mid == NP_MSG_MU_SETUP_HASH) {
       // Melee Unlocked 0.9.216 and older read 0xE5 as warm-up (0.9.215 on) and know no setup hash: never
