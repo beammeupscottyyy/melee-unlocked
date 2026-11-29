@@ -51,6 +51,7 @@
 #include "cursor_idle.h"   // window_sdl.inl (Linux) hides the pointer after a rest
 #include "walter_egg.h"
 #include "replay_control.h"
+#include "chat.h"   // chat: the keys and controllers it takes while a line is open
 #include "input_bindings.h"
 #include "keyboard_ui_navigation.h"
 #include "controller_relay.h"
@@ -398,6 +399,53 @@ void pip_apply(HWND h, int mode, bool mute, bool no_focus) {
   audio_set_page_volume(mode && mute ? 0 : 100);
 }
 
+// Chat (hle/chat.h): Y or Enter opens a line to everyone, U one to the team, and while a line is open
+// every key is chat's (typing, Enter sends, Esc closes, Tab switches All / Team, Ctrl+V pastes, Ctrl+E the
+// emoji and fighter icons, Ctrl+M the mute list), never the game's. A key bound to a keyboard-fed fighter
+// opens nothing in a live match (it stays the fighter's). Shift+Enter stays YouGame's own overlay.
+static bool chat_window_key(HWND h, UINT m, WPARAM w, LPARAM l) {
+  (void)l;
+  if (m == WM_KEYDOWN) {
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0, ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0,
+               alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    if (shift && w == VK_RETURN && !chat::keyboard_open()) return false;
+    bool bound = false;
+    if (g_keyboard_port_mask.load(std::memory_order_relaxed))
+      for (size_t i = 0; i < (size_t)BindAction::Count; ++i) if (g_key_bindings.vk[i] == (int)w) bound = true;
+    if (chat::keyboard_open() && ctrl && w == 'V') {
+      if (OpenClipboard(h)) {
+        if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+          if (const wchar_t* text = (const wchar_t*)GlobalLock(data)) {
+            const int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+            std::string utf8(n > 0 ? (size_t)n : 0, '\0');
+            if (n > 0) WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8.data(), n, nullptr, nullptr);
+            if (!utf8.empty() && utf8.back() == '\0') utf8.pop_back();
+            if (utf8.size() > 4096) utf8.resize(4096);
+            chat::paste(utf8);
+            GlobalUnlock(data);
+          }
+        }
+        CloseClipboard();
+      }
+      return true;
+    }
+    return chat::key_down((int)w, shift, ctrl, alt, bound);
+  }
+  if (m == WM_CHAR) {
+    static wchar_t high = 0;
+    const wchar_t c = (wchar_t)w;
+    if (c >= 0xD800 && c <= 0xDBFF) { high = c; return chat::keyboard_open(); }
+    uint32_t cp = c;
+    if (c >= 0xDC00 && c <= 0xDFFF) {
+      if (!high) return chat::keyboard_open();
+      cp = 0x10000u + (((uint32_t)high - 0xD800u) << 10) + ((uint32_t)c - 0xDC00u);
+    }
+    high = 0;
+    return chat::char_in(cp);
+  }
+  return false;
+}
+
 LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   // wParam +8: the other window's answer (the mode it took); else a request, answered to the window
   // in lParam once it is done (so that window moves this one only after it saved where it was).
@@ -409,7 +457,7 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (w & 8) { g_pip_answer.store((int)(w & 3)); return 0; }
     if (w & 32) { g_spectate_choice.store((int)((w >> 8) & 3)); return 0; }   // the match window chose a view
-    if (w & 8192) { g_spectate_action.store((int)((w >> 8) & 3)); return 0; }   // a button on the match window
+    if (w & 8192) { g_spectate_action.store((int)((w >> 8) & 7)); return 0; }   // a button on the match window
     if (w & 64) {   // the game that opened us set one
       options.spectate_view = (int)((w >> 8) & 3);
       log("spectate: view %d set by the room's game", options.spectate_view);
@@ -494,6 +542,7 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   // Esc with the game's YouGame box on screen is its Back, the same as Shift+Tab, taken here before
   // the embedded route, the Esc menu, ImGui and the game's bindings. It used to go through the next
   // drawn frame's shared Esc check (pc_settings.cpp), and on Windows Esc left the box up.
+  if ((m == WM_KEYDOWN || m == WM_CHAR) && !g_pip && chat_window_key(h, m, w, l)) return 0;
   if (w == VK_ESCAPE && (m == WM_KEYDOWN || m == WM_KEYUP || m == WM_SYSKEYDOWN || m == WM_SYSKEYUP) &&
       g_box_escape.key(m == WM_KEYDOWN || m == WM_SYSKEYDOWN, (l & (1LL << 30)) != 0,
                        [] { return yougame::sign_in_escape(); })) {
@@ -992,7 +1041,7 @@ void window_report_spectate_view(int view) {
 }
 int window_spectate_choice() { return g_spectate_choice.exchange(-1); }
 void window_report_spectate_action(int action) {
-  if (options.spectate_owner) PostMessageW((HWND)(uintptr_t)options.spectate_owner, pip_message(), (WPARAM)(8192 | ((action & 3) << 8)), 0);
+  if (options.spectate_owner) PostMessageW((HWND)(uintptr_t)options.spectate_owner, pip_message(), (WPARAM)(8192 | ((action & 7) << 8)), 0);
 }
 int window_spectate_action() { return g_spectate_action.exchange(-1); }
 int window_pip_mode() { return g_pip; }
@@ -2664,6 +2713,13 @@ struct UiSnapshot {
   }
 };
 
+// Chat (hle/chat.h): a controller's Z + D-pad Up opens its keyboard; while it types (and while the PC
+// keyboard types, for the ports the keys feed) the game reads that controller as left alone.
+static_assert(sizeof(PadState) == sizeof(chat::PadView), "chat reads the pads as the game does");
+static void chat_filter_pads(PadState out[4]) {
+  chat::filter_pads(reinterpret_cast<chat::PadView*>(out), g_keyboard_port_mask.load(std::memory_order_relaxed), retrace_count());
+}
+
 void input_poll(PadState out[4]) {
   controller_relay::GamePoll relay_poll;
   perf::Scope work_cost(perf::Stage::Input);
@@ -2685,6 +2741,7 @@ void input_poll(PadState out[4]) {
     if (latency_trace_enabled()) note_script_presses(out);
     route_takeover(out);
     if (const uint16_t held = g_test_hold.load(std::memory_order_relaxed)) { out[0].button |= held; out[0].err = 0; }
+    chat_filter_pads(out);
     midtick_note_poll();
     // Scripted runs took this return before the overlay's copy was made below, so the controller
     // overlay stayed blank whenever a script was driving. It is the only way to see the overlay
@@ -2710,6 +2767,7 @@ void input_poll(PadState out[4]) {
   (void)takeover;
 #endif
   if (const uint16_t held = g_test_hold.load(std::memory_order_relaxed)) { out[0].button |= held; out[0].err = 0; }
+  chat_filter_pads(out);
   { std::lock_guard<std::mutex> lock(g_last_pads_mutex); for (int port = 0; port < 4; ++port) g_last_pads[port] = out[port]; }
   // MELEE_TEST_PAD_TRACE=<file> (tests only, hidden runs): one line each time a port's input changes,
   // as the game will read it, so a test that drives a controller can check every press arrived.
@@ -2852,8 +2910,12 @@ void input_poll_extra(PadState out[2]) {
 
 void input_read_devices(PadState out[4]) {
   InputDebugSnapshot debug{};
-  std::lock_guard<std::mutex> devices(g_devices_mutex);
-  read_devices(out, debug, false);
+  {
+    std::lock_guard<std::mutex> devices(g_devices_mutex);
+    read_devices(out, debug, false);
+  }
+  // The early-input sampler sends what it reads: a typing controller reads neutral here too.
+  chat::neutralize_pads(reinterpret_cast<chat::PadView*>(out), g_keyboard_port_mask.load(std::memory_order_relaxed));
 }
 
 void input_read_console_devices(PadState out[4]) {

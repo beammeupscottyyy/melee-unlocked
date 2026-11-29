@@ -222,6 +222,10 @@ void publish_lobby_result(int winner_index, int end_method, int lras = -1, const
 // Used for settings a running device cannot adopt, the graphics backend being the one that
 // matters today.
 void request_restart(const std::string& extra_arguments = {});
+// The next request_restart leaves out `flag path` ("--mod-iso" or "--mod-gci") while `without` is true: a
+// disc or save the command line loaded that the player switched Off on the Mods page in this session, so the
+// restart applies the choice instead of loading it again (restart_args.h). Switching it On again keeps it.
+void restart_without(const std::string& flag, const std::filesystem::path& path, bool without);
 // Called right before this game starts its own replacement (request_restart, restart_after_device_loss,
 // restart_with_mod_looks), so values this process took out of its environment at start (the YouGame
 // launcher's bridge) are there again for the new process.

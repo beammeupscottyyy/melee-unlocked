@@ -60,7 +60,7 @@ constexpr uint32_t kMatchStage = 0x8046B6A0 + 0x24C8 + 0x0E;
 constexpr uint32_t kSearchTimeoutTicks = 60 * 90;
 
 enum class CommandKind { StartUnranked, StartDirect, StartTeams, Cancel, AcknowledgeFailure, TrainAgainst, Warmup, WarmupReturn,
-                         TestTraining };
+                         TestTraining, WarmupPro };
 struct Command { CommandKind kind; std::string text; };
 
 struct SavedPlayer {
@@ -146,6 +146,10 @@ bool g_warmup_cpu_saved = false;      // the player's own practice CPU, put back
 MuPcConfig g_warmup_saved_cpu{};
 bool g_warmup_cpu_applied = false;    // the sparring partner was set for this stay
 int g_warmup_cpu_char = -1;
+// Picture in picture + warm up (owner 11-28): the warm-up's sparring partner is this pro (Fight a pro's Fox, kWarmupPro), -1 the pro for
+// the CPU's character as before; and the Fight a pro menu opens over the match once it plays.
+int g_warmup_force_pro = -1;
+std::atomic<bool> g_open_fight_pro{false};
 uint8_t g_warmup_cpu_costume = 0;
 std::string g_warmup_sparring;
 uint32_t g_warmup_match_ticks = 0;
@@ -532,6 +536,7 @@ void start_search(MatchMode mode, const std::string& connect_code) {
 bool warmup_enter(int port);
 bool warmup_request_back(const char* why);
 int warmup_button_port();
+int pro_for_character(int css_kind);
 bool wait_practice_possible(MatchMode* mode, std::string* code);
 void wait_practice_go(int port, MatchMode mode, const std::string& code);
 bool kept_possible();
@@ -553,6 +558,18 @@ void process_command(Command command) {
       if (kept_possible()) kept_go_training(port, "WARM UP on the select while searching");
       else if (wait_practice_possible(&mode, &code)) wait_practice_go(port, mode, code);
       else warmup_enter(port);
+      break;
+    }
+    case CommandKind::WarmupPro: {
+      // Picture in picture + warm up from a Lobby's match: Training against the Fox specialist's AI (kWarmupPro, its own green), playing
+      // at once, the Fight a pro menu open over it. The pro for the last opponent's character only when that AI
+      // is missing.
+      constexpr int kWarmupPro = 3;   // practice_ghosts' Fox specialist
+      const bool named = practice_ghosts::kReleased[kWarmupPro] && ghost_ai::specialist_available((unsigned)kWarmupPro);
+      g_warmup_force_pro = named ? kWarmupPro : (g_last_opponent >= 0 ? pro_for_character(g_last_opponent) : -1);
+      host::log("native practice: warm-up with a pro: %s%s", named ? practice_ghosts::kGhosts[kWarmupPro].name : "",
+                named ? "'s AI" : g_warmup_force_pro >= 0 ? "the Fox AI is missing: the pro for the last opponent's character" : "no pro AI here: Training's CPU");
+      if (!warmup_enter(warmup_button_port())) g_warmup_force_pro = -1;
       break;
     }
     case CommandKind::WarmupReturn: warmup_request_back(command.text.empty() ? "the player asked" : command.text.c_str()); break;
@@ -951,7 +968,11 @@ bool warmup_enter(int port) {
   // they played last game; in a room, whoever fights next is unknown, so the last opponent.
   int cpu = -1;
   uint8_t cpu_costume = 0;
-  if (!arena) {
+  if (g_warmup_force_pro >= 0) {   // Picture in picture + warm up: the pro's own character and colours
+    cpu = css_kind_named(practice_ghosts::kGhosts[g_warmup_force_pro].character);
+    cpu_costume = practice_ghosts::kPreferredCostume[g_warmup_force_pro];
+  }
+  if (!arena && cpu < 0) {
     const slippi::online::WarmupLink link = slippi::online::warmup_link();
     for (int i = 0; i < link.peers && cpu < 0; ++i)
       if (link.peer[i].character >= 0) { cpu = link.peer[i].character; cpu_costume = (uint8_t)link.peer[i].costume; }
@@ -1010,6 +1031,7 @@ void warmup_restore_cpu() {
   }
   g_warmup_cpu_saved = false;
   g_warmup_cpu_applied = false;
+  g_warmup_force_pro = -1;
 }
 
 // The way back: the select again with the connection as it is.
@@ -1326,7 +1348,7 @@ void warmup_tick() {
       int cpu_kind = -1;
       for (const SavedPlayer& p : now_cfg.players)
         if (p.active && p.player_kind == 1 && p.character < 26) { cpu_kind = (int)p.character; break; }
-      const int pro = cpu_kind >= 0 ? pro_for_character(cpu_kind) : -1;
+      const int pro = g_warmup_force_pro >= 0 ? g_warmup_force_pro : cpu_kind >= 0 ? pro_for_character(cpu_kind) : -1;
       MuPcConfig c{};
       if (!g_warmup_cpu_applied && pro >= 0 && practice_cpu::ghost(pro, c)) {
         c.enabled = 1;
@@ -1336,6 +1358,10 @@ void warmup_tick() {
         g_warmup_sparring = std::string(practice_ghosts::kGhosts[pro].name) + " AI";   // the player's AI, not the player
         host::log("native practice: warm-up: %s's AI plays the CPU (%s)", practice_ghosts::kGhosts[pro].name,
                   practice_ghosts::kGhosts[pro].character);
+        if (g_warmup_force_pro >= 0) {
+          g_open_fight_pro.store(true);
+          host::log("native practice: warm-up: Fight a pro opens over the match (%s playing)", practice_ghosts::kGhosts[pro].name);
+        }
       } else if (g_warmup_sparring.empty()) {
         const MuPcConfig live = practice_cpu::config();
         const int live_pro = (live.preset & 0x80) && live.preset != MU_PC_PRESET_AI ? (int)(live.preset & 0x7F) : -1;
@@ -1813,6 +1839,11 @@ void submit_warmup() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_commands.push_back({CommandKind::Warmup, {}});
 }
+void submit_warmup_pro() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_commands.push_back({CommandKind::WarmupPro, {}});
+}
+bool take_open_fight_a_pro() { return g_open_fight_pro.exchange(false); }
 
 bool keep_search_squad() { return g_kept.stage != KeepStage::Off && g_kept.squad; }
 
@@ -1868,6 +1899,7 @@ static void report_game_state() {
 }
 
 void tick() {
+  slippi::online::chat_pump();   // chat (chat.h): every frame, any scene
   report_game_state();
   if (g_bridge && yougame::tournament_active()) g_bridge(MU_TOURNEY_TICK_OP, nullptr, 0);
 #ifdef MELEE_DOUBLES
@@ -1969,8 +2001,22 @@ void tick() {
     doubles_pending = true;
     doubles_pressed_at = std::chrono::steady_clock::now();
   }
-  if (doubles_pending && (current_major() != 1 || std::chrono::steady_clock::now() - doubles_pressed_at > std::chrono::seconds(3)))
+  // 10 s while the menu settles (sign-in, a notice). A press nothing could take says why instead of doing nothing
+  // (player reports 11-28: "Online > Doubles, nothing opens").
+  if (doubles_pending && (current_major() != 1 || std::chrono::steady_clock::now() - doubles_pressed_at > std::chrono::seconds(10))) {
     doubles_pending = false;
+    if (current_major() == 1) {
+      const bool linked = yougame::active() || (yougame::launcher() && g_bridge);
+      const auto id = yougame::identity();
+      const char* why = !linked ? "YouGame Doubles needs YouGame: start Melee Unlocked from the launcher"
+                       : !id.ok ? "Signing in to YouGame... press Doubles again in a moment"
+                                : "YouGame Doubles could not open: press it again";
+      host::log("doubles: the press was not taken (%s; launcher %d, app %d, bridge %d, signed in %d)", why,
+                yougame::launcher() ? 1 : 0, yougame::active() ? 1 : 0, g_bridge ? 1 : 0, id.ok ? 1 : 0);
+      yougame::friends::events.notice(why, (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+  }
   bool& doubles_press = doubles_pending;
   if (yougame::console::console_active()) { doubles_pending = false; return; }
   if (friends_lobby.held()) { doubles_pending = false; return; } // local CSS remains interactive; the room worker owns preparation
@@ -2169,7 +2215,12 @@ void tick() {
         g_practice.players[0].character = 0;
         write_event_backup();
         if (g_content_bridge) g_content_bridge(2, true);
-        slippi::online::arm_friends_lobby({}, yougame::lobby::Profile::Doubles, slippi::online::doubles_lobby_ranked());
+        // Tests (hidden runs): MELEE_TEST_DOUBLES_JOIN=<room> joins that friend's Doubles home as its seat 1 (a person
+        // on another PC), as an accepted invite does.
+        const char* join = host::test_env::getenv("MELEE_TEST_DOUBLES_JOIN");
+        if (join && *join) host::log("doubles test: joining the friend's Doubles home %s, as an invite does", join);
+        slippi::online::arm_friends_lobby(join && *join ? std::string(join) : std::string(), yougame::lobby::Profile::Doubles,
+                                          slippi::online::doubles_lobby_ranked());
         request_major(kOnlineMajor);   // the online major opens the 4-door select for an armed lobby
         return;
       }

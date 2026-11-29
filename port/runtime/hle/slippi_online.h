@@ -34,9 +34,10 @@ struct Config {
   // and the other gets their second choice. Only between players who both have it (MU_BUILD port colours).
   int port_colour[2] = {-1, -1};
   std::string ranked_rules_path; // optional package rules; parsed once after the startup build is set
-  // Up to three connect codes never to play in Unranked: a match with one is turned down and the
-  // search goes on. Not in Ranked, Direct, Teams or Party.
-  std::string blocked_codes[3];
+  // The Blocklist: connect codes (Slippi or YouGame) never to play in Unranked, on Slippi and on YouGame: a match with
+  // one is turned down and the search goes on. Not in Ranked, Direct, Teams or Party. No limit (owner and players
+  // 11-28: "a limit by design ruins the feature"; 3 slots before 1.0.44). Empty entries are allowed (a cleared box).
+  std::vector<std::string> blocked_codes;
 };
 Config& config();
 // This online 1v1's port colours as bits 28-31 of the display options (MU_DISPLAY_OPTION_PORT_COLOURS), 0 none.
@@ -112,6 +113,8 @@ void squad_console_reset();
 #endif
 // Gecko codes agreed for the match (gecko_session.h): call every character select frame.
 void gecko_pump();
+// Chat (chat.h): the match connection's session and lines, once a frame in any scene (game thread).
+void chat_pump();
 // The in-game slot the local player occupies in the running online match (0-3).
 int local_player_slot();
 // The shield colour the opponent on in-game `slot` sent after connecting (0x1000000 | RGB), 0 none.
@@ -238,6 +241,8 @@ struct GameFacts {
   int64_t rng = -1;   // the match's rng offset: the same on both players' games
 };
 GameFacts last_game_facts();
+// A code match's team by port as played (an Arena room's Teams colours too); false outside a team game.
+bool match_port_teams(int out[6]);
 // Ports (bit per 0-based port) the netcode marked disconnected in the current or last match.
 unsigned disconnected_ports();
 // The character (and costume) the local player has picked on the online character select, false
@@ -284,7 +289,8 @@ bool arena_pop_from_match(std::vector<uint8_t>& out);
 // not locked in (the arena test harness only, where nobody presses Start). True if it did.
 // random_stage false: the character only, the stage left to the stage select (a rematch's loser
 // counterpicks there; the warm-up tests play it so).
-bool arena_lock_in(uint8_t character, uint8_t color, bool random_stage = true);
+// team: the team colour to lock in with (0 red, 1 blue, 2 green; tests and an Arena room's Teams), -1 the select's own.
+bool arena_lock_in(uint8_t character, uint8_t color, bool random_stage = true, int team = -1);
 // Counts arena pairings: the room bumps it each time it starts a search for a new opponent, and the
 // online character select gives the first game's stage pick to player 1, as a peer-to-peer session
 // does (a fresh pair has no previous winner). 0 outside a room.

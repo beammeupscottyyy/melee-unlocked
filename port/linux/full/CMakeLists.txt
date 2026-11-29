@@ -124,6 +124,19 @@ add_library(full_dxc OBJECT "${PORT}/runtime/gx/gx_dxc_linux.cpp")
 target_include_directories(full_dxc PRIVATE "${PORT}/third_party")
 target_compile_features(full_dxc PRIVATE cxx_std_17)
 set_target_properties(full_dxc PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Chat's hidden-word list as a header, as port/CMakeLists.txt makes it for Windows.
+set(MELEE_CHAT_WORDS "${PORT}/runtime/hle/chat_hidden_words.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MELEE_CHAT_WORDS}")
+file(READ "${MELEE_CHAT_WORDS}" MELEE_CHAT_WORDS_TEXT)
+set(MELEE_CHAT_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/chat_generated")
+file(WRITE "${MELEE_CHAT_GENERATED}/chat_hidden_words.h.new"
+  "// Generated from runtime/hle/chat_hidden_words.txt by port/linux/full/CMakeLists.txt.
+#pragma once
+namespace chat {
+inline constexpr const char* kHiddenWords = R\"WORDS(${MELEE_CHAT_WORDS_TEXT})WORDS\";
+}
+")
+configure_file("${MELEE_CHAT_GENERATED}/chat_hidden_words.h.new" "${MELEE_CHAT_GENERATED}/chat_hidden_words.h" COPYONLY)
 add_library(full_runtime STATIC ${FULL_RUNTIME_SOURCES} $<TARGET_OBJECTS:full_dxc> "${PORT}/third_party/slippilib/SlippiGame.cpp"
   "${COMPAT}/compat.cpp" "${COMPAT}/winhttp_ws.cpp" ../xinput_sdl.cpp ../hid_linux.cpp ../renderer_gl.cpp ../renderer_presenter.cpp
   gx_backend_linux.cpp pc_settings_gl.cpp audio_sdl.cpp linux_media.cpp gpu_features_linux.cpp)
@@ -135,7 +148,8 @@ include("${PORT}/cmake/squad.cmake")
 mu_squad_target(full_runtime)
 target_include_directories(full_runtime PUBLIC "${COMPAT}" "${PORT}/runtime/ppc" "${PORT}/runtime/host" "${PORT}/runtime/hle"
   "${PORT}/runtime/gx" "${PORT}/runtime/mu_net" "${PORT}/runtime/abi" "${MELEE_PORT_GEN}" "${PROJECT_SOURCE_DIR}/native"
-  "${PORT}/third_party" "${PORT}/third_party/onnxruntime/include" "${CMAKE_CURRENT_SOURCE_DIR}/.." ${LIBUSB_INCLUDE_DIRS})
+  "${PORT}/third_party" "${PORT}/third_party/onnxruntime/include" "${CMAKE_CURRENT_SOURCE_DIR}/.." ${LIBUSB_INCLUDE_DIRS}
+  "${MELEE_CHAT_GENERATED}")
 target_compile_features(full_runtime PUBLIC cxx_std_17)
 target_compile_options(full_runtime PRIVATE ${MELEE_LINUX_COMMON_FLAGS})
 target_link_libraries(full_runtime PUBLIC full_native_animation full_enet full_imgui PkgConfig::LIBUSB SDL2::SDL2 OpenGL::GL

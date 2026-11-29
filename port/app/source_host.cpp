@@ -3162,9 +3162,10 @@ int32_t h_slippi_command(uint8_t command, const uint8_t* payload, uint32_t paylo
             for (const char* q = name; *q; ++q) reply.push_back((uint8_t)*q);
           return true;
         }
-        if (c == CMD_ARENA_HAND && (n == 4 || n == 5)) {   // shim/mu_slippi_css.c: the CSS hand, in tenths, and the select's mode
+        if (c == CMD_ARENA_HAND && (n == 4 || n == 5 || n == 6)) {   // shim/mu_slippi_css.c: the CSS hand, in tenths, the select's mode, its controller
           slippi::arena::set_css_hand((int16_t)(p[0] << 8 | p[1]), (int16_t)(p[2] << 8 | p[3]));
-          slippi::arena::set_css_mode(n == 5 ? p[4] : -1);
+          slippi::arena::set_css_mode(n >= 5 ? p[4] : -1);
+          if (n == 6) slippi::arena::set_css_port(p[5]);
           return true;
         }
         if (c == CMD_ARENA_PICK && n == 3) {   // shim/mu_slippi_sss.c: the character select's pick
@@ -5224,7 +5225,7 @@ uint32_t h_costume_visual(const char* dat_name, uint32_t* size) {
   std::memcpy((void*)(skin_visual::kArenaBase + at), bytes->data(), bytes->size());
   skin_visual::g_used = at + (uint32_t)bytes->size();
   *size = (uint32_t)bytes->size();
-  host::log("skins: %s drawn from its skin online (%zu bytes)", dat_name, bytes->size());
+  host::log("skins: %s drawn from its skin%s (%zu bytes)", dat_name, host::cosmetics::online_active() ? " online" : "", bytes->size());
   return (uint32_t)(skin_visual::kArenaBase + at);
 }
 void h_costume_visual_reset() { skin_visual::g_used = 0; }
@@ -5792,6 +5793,7 @@ void h_replay_event(uint8_t command, const uint8_t* payload, uint32_t size) {
         winner = slot;
       }
     host::publish_lobby_result(winner, payload[0], (int)(int8_t)payload[1], payload + 2, 6);
+    slippi::arena::triples_ended(payload, size);   // an Arena room's match of five or six: its result (owner 11-28)
     return;
   }
   // Dolphin closes the file at the Game End event; what the game still sends is not recorded.

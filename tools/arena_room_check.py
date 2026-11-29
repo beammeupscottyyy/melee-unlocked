@@ -222,9 +222,18 @@ def main():
             # ARENA_SHOT_SIZE: the picture-taking members' window (default 1280x720), e.g. 1920x1080 for full HD pictures.
             size = os.environ.get("ARENA_SHOT_SIZE", "1280x720")
             cmd += ["--pc-settings", "--window", size, "--capture", str(d / "shots" / "shot.ppm"), "--capture-every", "120"]
+        # ARENA_ENV_FOR: environment for some members only, "<member>=K=V" entries split by ";" (a value
+        # may hold spaces), e.g. "2=MELEE_TEST_CHAT=5:say:hi" (the chat check).
+        member_env = env
+        for spec in filter(None, os.environ.get("ARENA_ENV_FOR", "").split(";")):
+            k, _, kv = spec.partition("=")
+            name, _, value = kv.partition("=")
+            if k.strip() == str(i) and name:
+                member_env = dict(member_env)
+                member_env[name] = value
         log = open(d / "log.txt", "w")
         # ARENA_ENV_M<i>: more environment for member i, "K=V" entries split on ";;" (tests: MELEE_TEST_MEDIA=...).
-        member_env = dict(env)
+        member_env = dict(member_env)
         for kv in filter(None, os.environ.get(f"ARENA_ENV_M{i}", "").split(";;")):
             k, _, v = kv.partition("=")
             if k.strip():

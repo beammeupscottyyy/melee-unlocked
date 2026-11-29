@@ -27,6 +27,19 @@ class RestartKeepsSigninWiringTest(unittest.TestCase):
             self.assertLess(fn.index("g_before_restart();"), fn.index("CreateProcessW("), start)
         self.assertIn("void set_before_restart(void (*hook)());", source("port/runtime/host/host.h"))
 
+    def test_a_mod_switched_off_in_game_is_left_out_of_the_restart(self):
+        # Report 1177: a disc the launcher played (--mod-iso) came back after Off and Restart now.
+        settings = source("port/runtime/gx/pc_settings.cpp")
+        toggle = body(settings, 'if (settings_toggle(on ? "On" : "Off", &on)) {', "\n      }\n")
+        self.assertIn("mods::choose(d.key, on);", toggle)
+        self.assertIn('host::restart_without(d.card ? "--mod-gci" : "--mod-iso", d.path, !on);', toggle)
+        host = source("port/runtime/host/host.cpp")
+        fn = body(host, "void request_restart(const std::string& extra_arguments) {", "bool restart_after_device_loss(")
+        self.assertIn("source_port::restart_args::without_pairs(cmd, g_restart_without,", fn)
+        self.assertLess(fn.index("without_pairs("), fn.index("CreateProcessW("))
+        self.assertIn("void restart_without(const std::string& flag, const std::filesystem::path& path, bool without);",
+                      source("port/runtime/host/host.h"))
+
     def test_the_link_puts_the_launcher_bridge_back(self):
         link = source("port/runtime/hle/yougame_link.cpp")
         restore = body(link, "void restore_bridge_for_restart() {", "\n}\n")

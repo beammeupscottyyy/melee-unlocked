@@ -31,6 +31,7 @@
 #include "lcancel.h"   // automatic L-cancel, announced in the build message
 #include "controls.h"  // tap jump off and tilt stick: the capability and the exchange's messages
 #include "gecko_session.h"   // Gecko codes agreed for the match, locked with each selection
+#include "chat.h"            // chat: the capability bit (chat::offered)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -1038,7 +1039,10 @@ void NetplayClient::OnData(Packet& packet, ENetPeer* peer) {
         remote_build_[pidx].controls = has_caps4 && (caps4 & MU_BUILD_CAPS4_CONTROLS) != 0;
         remote_build_[pidx].melee103 = has_caps4 && (caps4 & MU_BUILD_CAPS4_20XX103) != 0;
         remote_build_[pidx].arena_stage_pick = has_caps4 && (caps4 & MU_BUILD_CAPS4_ARENA_STAGE_PICK) != 0;
+        remote_build_[pidx].frozen_stadium = has_caps4 && (caps4 & MU_BUILD_CAPS4_FROZEN_STADIUM) != 0;
         remote_build_[pidx].media = has_caps4 && (caps4 & MU_BUILD_CAPS4_MEDIA) != 0 && mu_plugin::media_loaded();
+        remote_build_[pidx].chat = has_caps4 && (caps4 & MU_BUILD_CAPS4_CHAT) != 0;
+        remote_build_[pidx].lobby_rules = has_caps4 && (caps4 & MU_BUILD_CAPS4_LOBBY_RULES) != 0;
         remote_build_[pidx].port_colour[0] = has_colours && colour1 >= 1 && colour1 <= 4 ? (int8_t)(colour1 - 1) : (int8_t)-1;
         remote_build_[pidx].port_colour[1] = has_colours && colour2 >= 1 && colour2 <= 4 ? (int8_t)(colour2 - 1) : (int8_t)-1;
         if (warmup && remote_warmup_[pidx].load(std::memory_order_relaxed) < 0) remote_warmup_[pidx].store(0, std::memory_order_relaxed);
@@ -1210,6 +1214,22 @@ void NetplayClient::OnData(Packet& packet, ENetPeer* peer) {
       gecko_inbox_.emplace_back(packet.data() + head, packet.data() + packet.size());
       break;
     }
+    case NP_MSG_MU_CHAT: {
+      // 'M' 'U' 'T' ... (chat_wire.h) from a peer that announced chat. Kept with the port of its connection
+      // for the game thread, which decodes it and names the sender from its own session (chat.cpp).
+      if (packet.size() < 12 || packet.size() > 1024 || packet.data()[1] != 'M' || packet.data()[2] != 'U' || packet.data()[3] != 'T') break;
+      const int machine = SenderPort(peer);
+      const uint8_t pidx = PlayerIdxFromPort(machine >= 0 ? (uint8_t)machine : packet.data()[6]);
+      if (pidx >= remote_player_count_) break;
+      {
+        std::lock_guard<std::mutex> lk(build_mutex_);
+        if (!remote_build_[pidx].chat) break;
+      }
+      std::lock_guard<std::mutex> lk(mu_chat_mutex_);
+      if (mu_chat_inbox_.size() >= 64) { host::log("slippi: chat inbox full, message dropped"); break; }
+      mu_chat_inbox_.emplace_back(machine_pad_format_ ? machine : -1, std::vector<uint8_t>(packet.data() + 1, packet.data() + packet.size()));
+      break;
+    }
     case NP_MSG_MU_CONTROLS: {
       // 'M' 'U' 'C' version, kind, sender port, ... (controls_wire.h), from a peer that announced it,
       // over that peer's own connection. Kept as is for the game thread, which decodes it.
@@ -1288,6 +1308,13 @@ void NetplayClient::SendGamePrepStep(const GamePrepStep& step) {
   SendAsync(std::move(p)); // reliable, ordered channel 0, like Slippi
 }
 
+// Tests (hidden runs): MELEE_TEST_NO_FROZEN_STADIUM=1 leaves MU_BUILD_CAPS4_FROZEN_STADIUM out, as a build before it.
+static bool test_no_frozen_stadium() {
+  static const bool on = [] { const char* v = host::test_env::getenv("MELEE_TEST_NO_FROZEN_STADIUM"); return v && *v == '1'; }();
+  return on;
+}
+bool frozen_stadium_advertised() { return !test_no_frozen_stadium(); }
+
 void NetplayClient::SendBuild() {
   // Tests only: behave like Slippi Dolphin, which never sends a build.
   if (host::test_env::getenv("MELEE_TEST_NO_BUILD_MESSAGE")) { host::log("slippi: build message suppressed (test)"); return; }
@@ -1363,10 +1390,9 @@ void NetplayClient::SendBuild() {
   }
   // The fourth capability byte (MU_BUILD_CAPS4_*). Older builds stop reading at the port colours.
   // With the SHFFL plugin loaded (host/mu_plugin.h) it also says Together messages are taken; without it, as before.
-  if (mu_plugin::media_loaded())
-    *p << (uint8_t)((controls::advertise() ? MU_BUILD_CAPS4_CONTROLS | MU_BUILD_CAPS4_20XX103 : 0) | MU_BUILD_CAPS4_ARENA_STAGE_PICK | MU_BUILD_CAPS4_MEDIA);
-  else
-    *p << (uint8_t)((controls::advertise() ? MU_BUILD_CAPS4_CONTROLS | MU_BUILD_CAPS4_20XX103 : 0) | MU_BUILD_CAPS4_ARENA_STAGE_PICK);
+  *p << (uint8_t)((controls::advertise() ? MU_BUILD_CAPS4_CONTROLS | MU_BUILD_CAPS4_20XX103 : 0) | MU_BUILD_CAPS4_ARENA_STAGE_PICK |
+                  (mu_plugin::media_loaded() ? MU_BUILD_CAPS4_MEDIA : 0) | (test_no_frozen_stadium() ? 0 : MU_BUILD_CAPS4_FROZEN_STADIUM) |
+                  (chat::offered() ? MU_BUILD_CAPS4_CHAT : 0) | MU_BUILD_CAPS4_LOBBY_RULES);
   host::log("slippi: sending build: %s%s%s", me.mod_view ? "mod " : "retail game", me.mod_view ? name.c_str() : "",
             early ? " (takes early inputs)" : "");
   SendAsync(std::move(p));
@@ -1460,6 +1486,25 @@ bool NetplayClient::SendControls(const std::vector<uint8_t>& message) {
   *p << (uint8_t)NP_MSG_MU_CONTROLS;
   p->append(message.data(), message.size());
   SendAsync(std::move(p));   // the send loop gives it only to peers whose build takes it
+  return true;
+}
+
+bool NetplayClient::SendChat(const std::vector<uint8_t>& message) {
+  if (message.size() < 11 || message.size() > 1000) return false;
+  if (status_.load(std::memory_order_acquire) != ConnectStatus::CONNECTED) return false;
+  auto p = std::make_unique<Packet>();
+  *p << (uint8_t)NP_MSG_MU_CHAT;
+  p->append(message.data(), message.size());
+  SendAsync(std::move(p));   // the send loop gives it only to peers whose build takes it, in its to-mask
+  return true;
+}
+
+bool NetplayClient::PopChat(std::vector<uint8_t>& out, int* machine_port) {
+  std::lock_guard<std::mutex> lk(mu_chat_mutex_);
+  if (mu_chat_inbox_.empty()) return false;
+  if (machine_port) *machine_port = mu_chat_inbox_.front().first;
+  out = std::move(mu_chat_inbox_.front().second);
+  mu_chat_inbox_.pop_front();
   return true;
 }
 
@@ -1720,6 +1765,14 @@ void NetplayClient::Send(Packet& packet) {
       std::lock_guard<std::mutex> lk(build_mutex_);
       if (i >= (size_t)REMOTE_PLAYER_MAX || !remote_build_[i].controls) continue;
     }
+    if (mid == NP_MSG_MU_CHAT) {
+      // Only to a peer whose build takes chat and, for a team line, who is on the team (the to-mask);
+      // reliable, on the control channel.
+      std::lock_guard<std::mutex> lk(build_mutex_);
+      if (i >= (size_t)REMOTE_PLAYER_MAX || !remote_build_[i].chat) continue;
+      const uint8_t to = packet.size() > 7 ? packet.data()[7] : 0;
+      if (to && (remote_build_[i].port >= 8 || !(to & (1u << remote_build_[i].port)))) continue;
+    }
     if (mid == NP_MSG_MU_WARMUP) {
       // Only to a peer whose build said it reads them; reliable, on the control channel.
       std::lock_guard<std::mutex> lk(build_mutex_);
@@ -1805,7 +1858,8 @@ void NetplayClient::SendAsync(std::unique_ptr<Packet> packet) {
 
 void NetplayClient::ThreadFunc() {
   uint64_t start_time = time_ms();
-  const uint64_t timeout = kConnectTimeoutMs;
+  // Three machines or more: their punches end seconds apart (yougame_link punch), so each waits for the others 20 s.
+  const uint64_t timeout = remote_player_count_ > 1 ? 20000 : kConnectTimeoutMs;
   std::vector<bool> connections(remote_player_count_, false);
   std::vector<ENetAddress> remote_addrs;
   for (int i = 0; i < remote_player_count_; ++i) remote_addrs.push_back(server_[i] ? server_[i]->address : ENetAddress{});
@@ -2984,6 +3038,9 @@ void Matchmaking::startMatchmaking() {
     auto route = yougame::mode_policy::matchmaking_route(search_settings_.mode, true, login, agent,
                                                !search_settings_.friend_room.empty(), vanilla);
 #endif
+    // A code typed on the YouGame page's Friends select (menu pick 1) is a YouGame Direct, as it is under the
+    // launcher: it never needs a Slippi sign-in (player reports 11-29: "Sign in to Slippi" on YouGame Friends).
+    if (!agent && youGameDirect()) route = yougame::mode_policy::MatchmakingRoute::YouGame;
     // The online menu's two pages (owner's pick 11-18): a Slippi-page pick searches Slippi for
     // Ranked and Unranked too, and YouGame-page Unranked searches YouGame alone; Both Unranked
     // (pick 2, searches YouGame and Slippi) keeps the app's mixed Unranked.
@@ -3198,9 +3255,15 @@ void Matchmaking::dropSlippi() {
 // Launched by YouGame: the search runs through YouGame (yougame_link.h), which hands back the same
 // facts a get-ticket-resp carries. They go through ingest_ticket like a Slippi ticket, so the
 // netplay client connects exactly as before; the address is the one that answered YouGame's punch.
+// A Direct search the YouGame page's Friends select typed a code for (the menu's pick 1): YouGame's, in the app too.
+bool Matchmaking::youGameDirect() const {
+  return search_settings_.mode == DIRECT && search_settings_.friend_room.empty() && !search_settings_.connect_code.empty() &&
+         yougame::menu_service() == 1;
+}
+
 void Matchmaking::startYouGameMatchmaking(const char* status) {
   // Defense at the YouGame boundary, including scripted/retry callers.
-  if (yougame::active() && !search_settings_.friends_lobby && search_settings_.arena_fighters.empty() &&
+  if (yougame::active() && !search_settings_.friends_lobby && search_settings_.arena_fighters.empty() && !youGameDirect() &&
       yougame::mode_policy::slippi_menu_mode(
           search_settings_.mode, !search_settings_.friend_room.empty())) {
     fail("Sign in to Slippi to play Direct, Teams and Party");
@@ -3221,6 +3284,8 @@ void Matchmaking::startYouGameMatchmaking(const char* status) {
 }
 bool Matchmaking::youGameSearch(yougame::Search* search) {
   search->mode = (int)search_settings_.mode;
+  // Our Slippi code goes with the match details, so a Blocklist on the other side can name us by it on YouGame.
+  if (User* u = slippi_user_ ? slippi_user_.get() : user_) search->slippi_code = u->GetUserInfo().connect_code;
   if (search_settings_.friends_lobby) {
     // Its own mode (lobby::kSearchMode), no code and no 1v1 invite: find_match refuses anything else.
     search->friends_lobby = true;
@@ -3268,6 +3333,21 @@ void Matchmaking::takeYouGameMatch(const yougame::Match& match) {
     if (match.retry) { host::log("slippi: YouGame match not reachable (%s), searching again", match.error.c_str()); state_ = INITIALIZING; return; }
     fail(match.error);
     return;
+  }
+  // The Blocklist on YouGame too (owner 11-28): an opponent named by their YouGame code or by the Slippi code their
+  // game sent is turned down and the search goes on, as Slippi's side does.
+  {
+    std::vector<UserInfo> them;
+    for (const auto& p : match.players) {
+      if (p.local) continue;
+      UserInfo a; a.connect_code = p.code; them.push_back(a);
+      if (!p.slippi_code.empty()) { UserInfo b; b.connect_code = p.slippi_code; them.push_back(b); }
+    }
+    if (IsBlockedMatch(search_settings_.mode, search_settings_.blocked_codes, them, -1)) {
+      host::log("slippi: YouGame matched a code on the Blocklist in Unranked; searching again");
+      state_ = INITIALIZING;
+      return;
+    }
   }
   if (match.udp_port) host_port_ = match.udp_port;
   json resp;
@@ -3552,7 +3632,15 @@ void Matchmaking::blendMatchmaking() {
         // cancel a Slippi match that already won; a live refusal stops both sides before any claim.
         std::lock_guard<std::mutex> lk(mutex);
         match.update_required = coord.live(Side::YouGame);
-        if (match.update_required) {
+        // Owner 11-28: a new release never stops anyone playing. YouGame's site refuses a build it no longer
+        // lists (update_required), but Slippi plays every release: while Slippi's side runs or can still start,
+        // only YouGame's side ends and the search goes on there (the Update offer stays on the status line).
+        // With no Slippi side left the refusal ends the search as before.
+        if (match.update_required && !coord.yougame_only()) {
+          match.update_required = false;
+          match.error = "YouGame wants the new version; searching Slippi";
+          host::log("yougame: unranked blend: YouGame refused this version, Slippi's search goes on");
+        } else if (match.update_required) {
           coord.stop();
           yg.update_required = true;
         }

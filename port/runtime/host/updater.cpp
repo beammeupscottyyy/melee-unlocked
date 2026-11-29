@@ -41,8 +41,23 @@
 
 namespace host::updater {
 namespace {
+// Tests only: MELEE_UPDATER_TEST_BASE=http://127.0.0.1:<port> answers the release list and serves the downloads in
+// GitHub's place (a stand-in release on this computer). Nothing but a loopback address and a port number is taken.
+std::string test_base() {
+  static const std::string base = [] {
+    const char* value = std::getenv("MELEE_UPDATER_TEST_BASE");
+    std::string s = value ? value : "";
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    const std::string prefix = "http://127.0.0.1:";
+    if (s.rfind(prefix, 0) != 0 || s.size() == prefix.size() || s.size() > prefix.size() + 5) return std::string();
+    for (size_t i = prefix.size(); i < s.size(); ++i) if (s[i] < '0' || s[i] > '9') return std::string();
+    return s;
+  }();
+  return base;
+}
 // The release list rather than /releases/latest: that endpoint skips pre-releases (betas).
-const char* REPO_API = "https://api.github.com/repos/hero88go/melee-unlocked/releases?per_page=100";
+const std::string REPO_API = test_base().empty() ? "https://api.github.com/repos/hero88go/melee-unlocked/releases?per_page=100"
+                                                 : test_base() + "/repos/hero88go/melee-unlocked/releases?per_page=100";
 std::atomic<State> g_state{State::Idle};
 std::atomic<bool> g_check_failed{false};   // the last Failed came from the release check, not a download
 std::atomic<bool> g_stopping{false};       // shutdown(): a check waiting to ask again stops waiting
@@ -171,6 +186,18 @@ bool http_get(const std::string& url, std::string* out, int* status, const char*
       // Redirects are followed (release assets move to a CDN), but never from HTTPS down to HTTP.
       DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
       WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof redirect);
+#ifndef _WIN32
+      // Linux's WinHTTP stand-in downloads the whole response inside WinHttpReceiveResponse, so the progress
+      // line moves from there (four times a second, as below).
+      ULONGLONG heard = 0;
+      if (progress || (stream && stream->on_progress))
+        WinHttpSetProgressCallback(req, [&](size_t got, size_t total) {
+          if (GetTickCount64() - heard < 250) return;
+          heard = GetTickCount64();
+          if (progress) download_progress(progress, got, total);
+          if (stream && stream->on_progress) stream->on_progress(got, total);
+        });
+#endif
       if (WinHttpSendRequest(req, L"User-Agent: MeleeUnlocked\r\nAccept: application/vnd.github+json\r\n", (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(req, nullptr)) {
         DWORD code = 0, size = sizeof code;
         WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
@@ -228,6 +255,7 @@ bool safe_version(const std::string& s) {
   return true;
 }
 bool release_url(const std::string& url) {
+  if (!test_base().empty()) return url.rfind(test_base() + "/Hero88go/melee-unlocked/releases/download/", 0) == 0;
   return url.rfind("https://github.com/Hero88go/melee-unlocked/releases/download/", 0) == 0 ||
          url.rfind("https://github.com/hero88go/melee-unlocked/releases/download/", 0) == 0;
 }
@@ -235,8 +263,10 @@ void rollback_message(const std::string& s) { std::lock_guard<std::mutex> lk(g_m
 // The release download for this platform: the Windows zip, or the Linux archive beside it.
 #ifdef _WIN32
 constexpr const char* kPlatformAsset = "-win64.zip";
+constexpr bool kWindowsOnlyAssets = true;    // also MeleePort-<v>-win64.zip and the DLSS5-Experimental zip
 #else
 constexpr const char* kPlatformAsset = "-linux-x86_64.tar.gz";
+constexpr bool kWindowsOnlyAssets = false;
 #endif
 bool valid_install(const std::filesystem::path& p, bool experimental) {
   std::error_code ec;
@@ -249,60 +279,10 @@ bool valid_install(const std::filesystem::path& p, bool experimental) {
          std::filesystem::is_regular_file(p / "Sys" / "codehandler.bin", ec) &&
          (!experimental || std::filesystem::is_regular_file(p / "melee_port_dlss5.exe", ec));
 }
-// tar for the Linux .tar.gz (through the compat layer); zips are read in process below.
-bool tar_paths_safe(const std::filesystem::path& zip, const std::string& root) {
-  std::wstring cmd = L"tar.exe -tf \"" + zip.wstring() + L"\"";
-  SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
-  HANDLE rd = nullptr, wr = nullptr;
-  if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
-  SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-  STARTUPINFOW si{}; si.cb = sizeof si; si.dwFlags = STARTF_USESTDHANDLES;
-  si.hStdOutput = wr; si.hStdError = wr; si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-  PROCESS_INFORMATION pi{};
-  const BOOL started = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                       nullptr, nullptr, &si, &pi);
-  CloseHandle(wr);
-  if (!started) { CloseHandle(rd); return false; }
-  std::string listing; char buf[4096]; DWORD got = 0;
-  while (ReadFile(rd, buf, sizeof buf, &got, nullptr) && got) {
-    listing.append(buf, got);
-    if (listing.size() > 4 * 1024 * 1024) break;
-  }
-  CloseHandle(rd);
-  WaitForSingleObject(pi.hProcess, INFINITE);
-  DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
-  CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-  if (code != 0 || listing.empty() || listing.size() > 4 * 1024 * 1024) return false;
-  size_t pos = 0;
-  while (pos < listing.size()) {
-    const size_t end = listing.find('\n', pos);
-    std::string path = listing.substr(pos, end == std::string::npos ? end : end - pos);
-    if (!path.empty() && path.back() == '\r') path.pop_back();
-    if (path != root && path != root + "/" && path.rfind(root + "/", 0) != 0) return false;
-    if (path.find('\\') != std::string::npos || path.find(':') != std::string::npos) return false;
-    size_t start = 0;
-    while (start < path.size()) {
-      const size_t slash = path.find('/', start);
-      const std::string part = path.substr(start, slash == std::string::npos ? slash : slash - start);
-      if (part == ".." || part == ".") return false;
-      if (slash == std::string::npos) break;
-      start = slash + 1;
-    }
-    if (end == std::string::npos) break;
-    pos = end + 1;
-  }
-  return true;
-}
-bool tar_unpack(const std::filesystem::path& zip, const std::filesystem::path& dest) {
-  std::wstring cmd = L"tar.exe -xf \"" + zip.wstring() + L"\" -C \"" + dest.wstring() + L"\"";
-  STARTUPINFOW si{}; si.cb = sizeof si; PROCESS_INFORMATION pi{};
-  if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
-                      dest.wstring().c_str(), &si, &pi)) return false;
-  WaitForSingleObject(pi.hProcess, INFINITE);
-  DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
-  CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-  return code == 0;
-}
+// The Linux .tar.gz is read in process too (below, with the zip reader): its entry check and its unpack.
+bool tar_paths_safe(const std::filesystem::path& archive, const std::string& root);
+bool unpack_tar_gz(const std::filesystem::path& archive, const std::filesystem::path& dest);
+bool tar_unpack(const std::filesystem::path& archive, const std::filesystem::path& dest) { return unpack_tar_gz(archive, dest); }
 // A zip's central directory: name, method, sizes, CRC and where each entry's data starts.
 struct ZipEntry { std::string name; uint16_t method = 0; uint32_t crc = 0; uint64_t packed = 0, size = 0, local = 0; };
 static uint32_t rd16(const unsigned char* p) { return p[0] | (p[1] << 8); }
@@ -433,9 +413,21 @@ bool relative_inside(const std::string& path) {
   }
   return true;
 }
-// A .tar.gz read in process (one gzip member, plain and GNU long-name tar entries), for downloads
-// that must unpack where there is no tar.exe: Wine, Proton and some Windows installs.
-bool unpack_tar_gz(const std::filesystem::path& archive, const std::filesystem::path& dest) {
+// One entry of a .tar.gz: its name (long names resolved, "./" and a trailing "/" taken off), its type ('0' a file,
+// '5' a folder, '1' and '2' links, anything else a device), its permission bits and its data.
+struct TarEntry { std::string name; char type; unsigned mode; const unsigned char* data; size_t size; };
+// A tar header's octal number (size, mode): leading spaces allowed, ends at the first other character.
+uint64_t tar_octal(const unsigned char* field, int length) {
+  int i = 0;
+  while (i < length && field[i] == ' ') ++i;
+  uint64_t value = 0;
+  for (; i < length && field[i] >= '0' && field[i] <= '7'; ++i) value = value * 8 + (field[i] - '0');
+  return value;
+}
+// A .tar.gz read in process (one gzip member; plain, ustar, GNU long-name and pax entries), for downloads that
+// must unpack where there is no tar.exe (Wine, Proton, some Windows installs) and for the Linux release. `each`
+// hears every entry in order; false from it stops the walk. False when the archive is damaged or was stopped.
+bool each_tar_gz_entry(const std::filesystem::path& archive, const std::function<bool(const TarEntry&)>& each) {
   std::ifstream f(archive, std::ios::binary);
   if (!f) return false;
   std::vector<unsigned char> gz((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -460,18 +452,10 @@ bool unpack_tar_gz(const std::filesystem::path& archive, const std::filesystem::
   for (size_t pos = 0; pos + 512 <= tar.size();) {
     const unsigned char* h = &tar[pos];
     if (std::all_of(h, h + 512, [](unsigned char c) { return c == 0; })) break;
-    uint64_t length = 0;
-    for (int i = 124; i < 136 && h[i] >= '0' && h[i] <= '7'; ++i) length = length * 8 + (h[i] - '0');
+    const uint64_t length = tar_octal(h + 124, 12);
     const size_t data = pos + 512;
     if (length > tar.size() - data) return false;
     const char type = (char)h[156];
-    std::string name;
-    if (!long_name.empty()) { name.swap(long_name); }
-    else {
-      const std::string prefix((const char*)h + 345, strnlen((const char*)h + 345, 155));
-      name.assign((const char*)h, strnlen((const char*)h, 100));
-      if (std::memcmp(h + 257, "ustar", 5) == 0 && !prefix.empty()) name = prefix + "/" + name;
-    }
     if (type == 'L') long_name.assign((const char*)&tar[data], strnlen((const char*)&tar[data], (size_t)length));
     else if (type == 'x') {   // pax: "<length> path=<name>\n" records
       const std::string records((const char*)&tar[data], (size_t)length);
@@ -483,26 +467,58 @@ bool unpack_tar_gz(const std::filesystem::path& archive, const std::filesystem::
         if (record.rfind("path=", 0) == 0) long_name = record.substr(5);
         r += len;
       }
-    } else if (type == '0' || type == '\0' || type == '5') {
-      while (!name.empty() && name.back() == '/') name.pop_back();
-      if (name.rfind("./", 0) == 0) name.erase(0, 2);
-      if (!name.empty() && name != ".") {
-        if (!relative_inside(name)) return false;
-        const std::filesystem::path target = dest / std::filesystem::u8path(name);
-        std::error_code ec;
-        if (type == '5') { std::filesystem::create_directories(target, ec); if (ec) return false; }
-        else {
-          std::filesystem::create_directories(target.parent_path(), ec);
-          std::ofstream o(target, std::ios::binary | std::ios::trunc);
-          if (length) o.write((const char*)&tar[data], (std::streamsize)length);
-          o.close();
-          if (!o) return false;
-        }
+    } else if (type != 'g' && type != 'K') {   // not a pax global header or a GNU long link name
+      std::string name;
+      if (!long_name.empty()) name.swap(long_name);
+      else {
+        const std::string prefix((const char*)h + 345, strnlen((const char*)h + 345, 155));
+        name.assign((const char*)h, strnlen((const char*)h, 100));
+        // POSIX ustar only: the old GNU format keeps other fields where the prefix would be.
+        if (std::memcmp(h + 257, "ustar\0", 6) == 0 && !prefix.empty()) name = prefix + "/" + name;
       }
-    }   // links, pax headers and devices are not needed by any download: skipped
+      while (!name.empty() && name.back() == '/') name.pop_back();
+      while (name.rfind("./", 0) == 0) name.erase(0, 2);
+      if (!name.empty() && name != "." &&
+          !each(TarEntry{name, type == '\0' ? '0' : type, (unsigned)(tar_octal(h + 100, 8) & 07777), &tar[data], (size_t)length}))
+        return false;
+    }
     pos = data + (size_t)((length + 511) / 512 * 512);
   }
   return true;
+}
+// Every entry of a .tar.gz inside the release folder `root`: none absolute, with a backslash, a drive or "..".
+bool tar_paths_safe(const std::filesystem::path& archive, const std::string& root) {
+  size_t entries = 0;
+  const bool whole = each_tar_gz_entry(archive, [&](const TarEntry& e) {
+    ++entries;
+    return relative_inside(e.name) && (e.name == root || e.name.rfind(root + "/", 0) == 0);
+  });
+  return whole && entries;
+}
+// Unpacks a .tar.gz under `dest`, refusing any entry that would land outside it. Files keep their permission bits
+// (the Linux programs, the shader and archive tools in the release must stay runnable); links and devices are not
+// needed by any download and are skipped.
+bool unpack_tar_gz(const std::filesystem::path& archive, const std::filesystem::path& dest) {
+  return each_tar_gz_entry(archive, [&](const TarEntry& e) {
+    namespace fs = std::filesystem;
+    if (!relative_inside(e.name)) return false;
+    if (e.type != '0' && e.type != '5') return true;
+    const fs::path target = dest / fs::u8path(e.name);
+    std::error_code ec;
+    if (e.type == '5') { fs::create_directories(target, ec); if (ec) return false; }
+    else {
+      fs::create_directories(target.parent_path(), ec);
+      std::ofstream o(target, std::ios::binary | std::ios::trunc);
+      if (e.size) o.write((const char*)e.data, (std::streamsize)e.size);
+      o.close();
+      if (!o) { g_unpack_write_error = target.u8string(); return false; }
+    }
+#ifndef _WIN32
+    // Always readable and writable by the player (a folder also enterable), so the next update can replace it.
+    fs::permissions(target, (fs::perms)((e.mode & 0777) | (e.type == '5' ? 0700u : 0600u)), fs::perm_options::replace, ec);
+#endif
+    return true;
+  });
 }
 
 // GitHub's API answers 60 requests an hour per internet address without sign-in, and a check takes two (the
@@ -510,7 +526,7 @@ bool unpack_tar_gz(const std::filesystem::path& archive, const std::filesystem::
 // players) ran out and their update check failed with HTTP 403 (player report 11-20). The releases feed on
 // github.com itself has no such limit: its ten newest releases, turned into the API's shape with this
 // platform's download at its usual address (no size or digest: the API alone lists those).
-constexpr const char* kReleasesFeed = "https://github.com/hero88go/melee-unlocked/releases.atom";
+const std::string kReleasesFeed = (test_base().empty() ? std::string("https://github.com") : test_base()) + "/hero88go/melee-unlocked/releases.atom";
 // &lt; &gt; &quot; &apos; &amp; and &#NN; (ASCII) back to their characters; anything else stays as written.
 std::string unescape_entities(const std::string& s) {
   static const std::pair<const char*, char> kNamed[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}, {"&amp;", '&'}};
@@ -591,7 +607,7 @@ std::string releases_from_feed(const std::string& feed) {
     const std::string name = "MeleeUnlocked-" + tag.substr(1) + kPlatformAsset;
     list.push_back({{"tag_name", tag}, {"published_at", updated}, {"body", notes},
                     {"assets", nlohmann::json::array({{{"name", name},
-                        {"browser_download_url", "https://github.com/Hero88go/melee-unlocked/releases/download/" + tag + "/" + name}}})}});
+                        {"browser_download_url", (test_base().empty() ? std::string("https://github.com") : test_base()) + "/Hero88go/melee-unlocked/releases/download/" + tag + "/" + name}}})}});
   }
   return list.empty() ? std::string() : list.dump();
 }
@@ -626,13 +642,13 @@ void check(const std::string& current_version, bool install_experimental) {
       std::string from_feed_body;
       if (http_get(kReleasesFeed, &feed, &feed_status) && feed_status == 200 &&
           !(from_feed_body = releases_from_feed(feed)).empty()) {
-        host::log("updater: GET %s failed, HTTP %d: the newest releases come from the releases feed instead", REPO_API, status);
+        host::log("updater: GET %s failed, HTTP %d: the newest releases come from the releases feed instead", REPO_API.c_str(), status);
         list = nlohmann::json::parse(from_feed_body, nullptr, false);
         from_feed = true;
         break;
       }
       const int wait = check_retry::delay_ms(++failures, quiet);
-      host::log("updater: GET %s failed (ask %d), HTTP %d, error %lu%s%s", REPO_API, failures, status, error,
+      host::log("updater: GET %s failed (ask %d), HTTP %d, error %lu%s%s", REPO_API.c_str(), failures, status, error,
                 answered ? ", not a release list" : "", wait < 0 ? "" : "; asking again shortly");
       for (int waited = 0; waited < wait && !g_stopping.load(); waited += 100) Sleep(100);
       if (wait < 0 || g_stopping.load()) {
@@ -646,7 +662,7 @@ void check(const std::string& current_version, bool install_experimental) {
     // pages, and the version picker lists every release. A page that fails only shortens the list.
     for (int page = 2; !from_feed && list.is_array() && list.size() == (size_t)(page - 1) * 100 && page <= 20; ++page) {
       std::string more; int more_status = 0;
-      const std::string url = std::string(REPO_API) + "&page=" + std::to_string(page);
+      const std::string url = REPO_API + "&page=" + std::to_string(page);
       if (!http_get(url.c_str(), &more, &more_status) || more_status != 200) { host::log("updater: GET %s failed, HTTP %d", url.c_str(), more_status); break; }
       const auto next = nlohmann::json::parse(more, nullptr, false);
       if (!next.is_array() || next.empty()) break;
@@ -668,6 +684,7 @@ void check(const std::string& current_version, bool install_experimental) {
         const std::string url = a.value("browser_download_url", std::string());
         if (!release_url(url)) continue;
         if (name == "MeleeUnlocked-" + tag + kPlatformAsset) { d.legacy_url = url; d.legacy_size = a.value("size", size_t(0)); d.legacy_digest = asset_digest(a); d.release.legacy = true; }
+        if (!kWindowsOnlyAssets) continue;   // the old names below are Windows zips: never a Linux download
         if (name == "MeleePort-" + tag + "-win64.zip") { d.root_name = "MeleePort-" + tag; d.legacy_url = url; d.legacy_size = a.value("size", size_t(0)); d.legacy_digest = asset_digest(a); d.release.legacy = true; }
         if (name == "MeleeUnlocked-" + tag + "-DLSS5-Experimental.zip") { d.experimental_url = url; d.experimental_size = a.value("size", size_t(0)); d.experimental_digest = asset_digest(a); d.release.experimental = true; }
       }
@@ -692,7 +709,7 @@ void check(const std::string& current_version, bool install_experimental) {
     const std::string fallback = "MeleeUnlocked-" + tag + "-DLSS5-Experimental.zip";
     if (j.count("assets") && j["assets"].is_array()) {
       for (auto& a : j["assets"]) if (a.is_object() && a.value("name", std::string()) == wanted) { zip = a.value("browser_download_url", std::string()); zip_size = a.value("size", size_t(0)); zip_digest = asset_digest(a); break; }
-      if (zip.empty())
+      if (zip.empty() && kWindowsOnlyAssets)
         for (auto& a : j["assets"]) if (a.is_object() && a.value("name", std::string()) == fallback) { zip = a.value("browser_download_url", std::string()); zip_size = a.value("size", size_t(0)); zip_digest = asset_digest(a); break; }
     }
     if (!zip.empty() && !release_url(zip)) zip.clear();   // the same origin rule as the version list
@@ -916,34 +933,79 @@ std::string install_script(const std::string& batch_dir, unsigned long self, con
 }
 
 #ifndef _WIN32
-// Linux: the same steps as update.bat, as a POSIX shell script. It waits for this process and the
-// installation's games to exit, unpacks the archive, copies the release folder over this one
-// (keeping User/, settings, saves, replays) and starts the game again.
+// Linux: the same steps as update.bat, as a POSIX shell script. It waits for this process and the installation's
+// games to exit (each wait with an end, as there), copies the release folder the launcher unpacked into
+// update_tmp over this one (keeping User/, settings, saves, replays and mods: the release has none of them),
+// tried again while a file is still held, and starts the game again. tar is only the fallback for an archive the
+// launcher did not unpack itself.
 std::string shell_quote(const std::string& s) {
   std::string out = "'";
   for (char c : s) { if (c == '\'') out += "'\\''"; else out += c; }
   return out + "'";
 }
 std::string install_script_sh(const std::string& dir, unsigned long self, const std::vector<unsigned long>& others,
-                              const std::string& relaunch) {
+                              const std::string& relaunch, bool show_failure) {
   std::ostringstream b;
   b << "#!/bin/sh\n"
+    << "# Melee Unlocked update: written by the launcher, removes itself when done.\n"
+    << "trap '' HUP\n"   // a terminal the launcher was started from may close meanwhile
+    // Off the launcher's terminal or pipe at once: whatever started the launcher waits for that pipe to close
+    // before it collects the launcher, and a launcher not yet collected still counts as running below.
+    << "exec </dev/null >/dev/null 2>&1\n"
     << "cd " << shell_quote(dir) << " || exit 1\n"
+    << "HERE=$(pwd -P)\n"
     << "LOG=update.log\n"
-    << "echo \"update started $(date)\" > \"$LOG\"\n"
-    << "while kill -0 " << self << " 2>/dev/null; do sleep 1; done\n";
+    << "echo \"update started $(date)\" > \"$LOG\"\n";
+  // The script runs without a terminal, so a failure says so in a window of its own when the desktop has a way.
+  b << "failed() {\n"
+    << "  echo \"$1\" >> \"$LOG\"\n";
+  if (show_failure)
+    b << "  TEXT=\"$1 Close the game, then update again. Details: update.log in the game folder.\"\n"
+      << "  if command -v zenity >/dev/null 2>&1; then zenity --error --no-markup --title='Melee Unlocked update' --text=\"$TEXT\"\n"
+      << "  elif command -v kdialog >/dev/null 2>&1; then kdialog --title 'Melee Unlocked update' --error \"$TEXT\"\n"
+      << "  elif command -v notify-send >/dev/null 2>&1; then notify-send 'Melee Unlocked update' \"$TEXT\"\n"
+      << "  elif command -v xmessage >/dev/null 2>&1; then xmessage \"$TEXT\"; fi\n";
+  b << "  exit 1\n}\n";
+  // Each wait has an end, as in update.bat: a launcher or game from this folder that hung on its way out is ended
+  // after the limit, and only while it is still a program from this folder (a number since given to another
+  // program is left alone).
+  // A process that has exited but was not yet collected by its parent (a zombie) has closed.
+  b << "running() {\n"
+    << "  kill -0 \"$1\" 2>/dev/null || return 1\n"
+    << "  [ \"$(sed 's/.*) //' \"/proc/$1/stat\" 2>/dev/null | cut -c1)\" != Z ]\n"
+    << "}\n"
+    << "wait_for() {\n"
+    << "  WAITS=0\n"
+    << "  while running \"$1\"; do\n"
+    << "    WAITS=$((WAITS + 1))\n"
+    << "    if [ \"$WAITS\" -ge \"$2\" ]; then\n"
+    << "      case \"$(readlink \"/proc/$1/exe\" 2>/dev/null)\" in\n"
+    << "        \"$HERE\"/*) echo \"$3 $1 had not closed after $2 s, ending it\" >> \"$LOG\"; kill -9 \"$1\" 2>/dev/null; sleep 2 ;;\n"
+    << "        *) echo \"$3 $1 had not closed after $2 s and is not from this folder; going on\" >> \"$LOG\" ;;\n"
+    << "      esac\n"
+    << "      return\n"
+    << "    fi\n"
+    << "    sleep 1\n"
+    << "  done\n"
+    << "}\n"
+    << "wait_for " << self << " \"${MU_UPDATE_LAUNCHER_WAIT:-30}\" 'the launcher'\n";
   for (const auto pid : others)
-    if (pid != self) b << "while kill -0 " << pid << " 2>/dev/null; do sleep 1; done\n";
-  b << "rm -rf update_tmp && mkdir update_tmp\n"
-    << "tar -xf update.tar.gz -C update_tmp 2>> \"$LOG\"\n"
-    << "SRC=$(find update_tmp -mindepth 1 -maxdepth 1 -type d -name 'MeleeUnlocked-*' | head -n 1)\n"
-    << "if [ -z \"$SRC\" ]; then echo 'could not unpack update.tar.gz' >> \"$LOG\"; "
-    << "command -v zenity >/dev/null && zenity --error --no-markup --title='Melee Unlocked update' "
-    << "--text='Could not unpack the update. Details: update.log in the game folder.'; exit 1; fi\n"
+    if (pid != self) b << "wait_for " << pid << " \"${MU_UPDATE_GAME_WAIT:-60}\" 'a game'\n";
+  b << "if [ ! -f update_tmp/unpacked.txt ]; then\n"
+    << "  rm -rf update_tmp && mkdir update_tmp\n"
+    << "  tar -xzf update.tar.gz -C update_tmp 2>> \"$LOG\"\n"
+    << "fi\n"
+    << "SRC=$(find update_tmp -mindepth 1 -maxdepth 1 -type d \\( -name 'MeleeUnlocked-*' -o -name 'MeleePort-*' \\) | head -n 1)\n"
+    << "[ -n \"$SRC\" ] || failed 'Could not unpack the update.'\n"
     << "echo \"copying from $SRC\" >> \"$LOG\"\n"
-    << "if ! cp -a \"$SRC\"/. . 2>> \"$LOG\"; then echo 'copy failed' >> \"$LOG\"; "
-    << "command -v zenity >/dev/null && zenity --error --no-markup --title='Melee Unlocked update' "
-    << "--text='Could not copy the update into place. Details: update.log in the game folder.'; exit 1; fi\n"
+    // -f: a program file still mapped by a process that just closed is replaced, not written into.
+    << "TRIES=0\n"
+    << "until cp -af \"$SRC\"/. . 2>> \"$LOG\"; do\n"
+    << "  TRIES=$((TRIES + 1))\n"
+    << "  [ \"$TRIES\" -lt 5 ] || failed 'Could not copy the update into place.'\n"
+    << "  echo \"copy attempt $TRIES failed, retrying\" >> \"$LOG\"\n"
+    << "  sleep 2\n"
+    << "done\n"
     << "rm -rf update_tmp update.tar.gz\n"
     << "echo 'restarting application' >> \"$LOG\"\n"
     << "(" << relaunch << ") >/dev/null 2>&1 &\n"
@@ -951,14 +1013,21 @@ std::string install_script_sh(const std::string& dir, unsigned long self, const 
     << "rm -f \"$0\"\n";
   return b.str();
 }
-// What was started, from /proc/self/cmdline, each argument quoted for the shell.
+// What was started, from /proc/self/cmdline, each argument quoted for the shell. The program itself by its full
+// path: the script runs from the game folder, where a relative one (started from another folder) would not resolve.
 std::string relaunch_command() {
   std::ifstream in("/proc/self/cmdline", std::ios::binary);
   std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::error_code ec;
+  const std::string self = std::filesystem::read_symlink("/proc/self/exe", ec).string();
   std::string out; size_t start = 0;
   for (size_t i = 0; i <= all.size(); ++i)
     if (i == all.size() || all[i] == 0) {
-      if (i > start) { if (!out.empty()) out += ' '; out += shell_quote(all.substr(start, i - start)); }
+      if (i > start) {
+        const std::string arg = out.empty() && !ec && !self.empty() ? self : all.substr(start, i - start);
+        if (!out.empty()) out += ' ';
+        out += shell_quote(arg);
+      }
       start = i + 1;
     }
   return out;
@@ -989,7 +1058,7 @@ void download_and_install() {
 #else
     const auto zip = directory / "update.tar.gz", bat = directory / "update.sh";
 #endif
-    { std::ofstream f(zip, std::ios::binary); f.write(body.data(), (std::streamsize)body.size()); if (!f) { set_message("Cannot write update.zip"); g_state = State::Failed; return; } }
+    { std::ofstream f(zip, std::ios::binary); f.write(body.data(), (std::streamsize)body.size()); if (!f) { set_message("Cannot write " + zip.filename().u8string()); g_state = State::Failed; return; } }
     // The same entry check the side-by-side install makes: every path inside the release folder,
     // none absolute, with a drive or with "..".
     if (!archive_paths_safe(zip, "MeleeUnlocked-" + tag) && !archive_paths_safe(zip, "MeleePort-" + tag)) {
@@ -997,28 +1066,6 @@ void download_and_install() {
       set_message("The update archive has unexpected contents; not installed"); g_state = State::Failed;
       host::log("updater: update.zip rejected, an entry is outside its release folder"); return;
     }
-    // Relaunch exactly what was started, so this works the same from the release batch file, the
-    // launcher, or a development shortcut with its own arguments. Percent signs would be eaten by
-    // the batch interpreter.
-#ifndef _WIN32
-    {
-      std::ofstream b(bat, std::ios::binary);
-      b << install_script_sh(dir, GetCurrentProcessId(), install_processes(dir), relaunch_command());
-      b.close();
-      if (!b) { set_message("Cannot write update installer"); g_state = State::Failed; return; }
-      set_message("Update downloaded; restarting to install");
-      g_state = State::ReadyToInstall;
-      host::log("updater: %zu bytes downloaded, installing via update.sh", body.size());
-      std::wstring cmd = L"sh \"" + bat.wstring() + L"\"";
-      STARTUPINFOW si{}; si.cb = sizeof si; PROCESS_INFORMATION pi{};
-      if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, directory.c_str(), &si, &pi)) {
-        set_message("Cannot start update installer"); g_state = State::Failed; return;
-      }
-      CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
-      host::request_exit(0);
-      return;
-    }
-#endif
     {
       set_message("Unpacking the update...");
       const auto tmp = directory / "update_tmp";
@@ -1032,6 +1079,31 @@ void download_and_install() {
       }
       std::ofstream(tmp / "unpacked.txt") << "unpacked by the launcher\n";
     }
+#ifndef _WIN32
+    // Linux: update.sh (install_script_sh) does what update.bat does, with the files unpacked here.
+    {
+      const size_t downloaded = body.size();
+      std::string().swap(body);
+      std::ofstream b(bat, std::ios::binary);
+      b << install_script_sh(dir, GetCurrentProcessId(), install_processes(dir), relaunch_command(), true);
+      b.close();
+      if (!b) { set_message("Cannot write update installer"); g_state = State::Failed; return; }
+      set_message("Update downloaded; restarting to install");
+      g_state = State::ReadyToInstall;
+      host::log("updater: %zu bytes downloaded, installing via update.sh", downloaded);
+      std::wstring cmd = L"sh \"" + bat.wstring() + L"\"";
+      STARTUPINFOW si{}; si.cb = sizeof si; PROCESS_INFORMATION pi{};
+      if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, directory.c_str(), &si, &pi)) {
+        set_message("Cannot start update installer"); g_state = State::Failed; return;
+      }
+      CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+      host::request_exit(0);
+      return;
+    }
+#endif
+    // Relaunch exactly what was started, so this works the same from the release batch file, the
+    // launcher, or a development shortcut with its own arguments. Percent signs would be eaten by
+    // the batch interpreter.
     std::string relaunch = utf8(GetCommandLineW());
     for (size_t i = relaunch.find('%'); i != std::string::npos; i = relaunch.find('%', i + 2)) relaunch.insert(i, 1, '%');
     std::string batch_dir = dir;

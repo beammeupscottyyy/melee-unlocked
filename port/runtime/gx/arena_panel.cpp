@@ -105,26 +105,35 @@ struct State {
 } g;
 
 // What a lit-up button does.
-enum class Do : uint8_t { None, Rules, AddCode, Spot, Ask, Doubles, Opt0, Opt1, Opt2, Member, Leave, Warmup, Pip, ProAi };
+enum class Do : uint8_t { None, Rules, AddCode, Spot, Ask, Doubles, Opt0, Opt1, Opt2, Member, Leave, Warmup, Pip, ProAi, PipWarm };
 // R's proposal: the other kind of ring the room can play now. From singles: doubles with four or more
 // in the room, else a free-for-all; from doubles: a free-for-all; from a free-for-all: doubles with four
 // or more, else singles. kRingKinds (none) when nothing else is offered.
 slippi::arena::Ring next_kind(const slippi::arena::Room& r) {
   using slippi::arena::Ring;
-  const Ring order[3][3] = {{Ring::Doubles, Ring::Ffa, Ring::Singles}, {Ring::Ffa, Ring::Singles, Ring::Doubles}, {Ring::Doubles, Ring::Singles, Ring::Ffa}};
+  const Ring order[4][4] = {{Ring::Doubles, Ring::Ffa, Ring::Teams, Ring::Singles}, {Ring::Teams, Ring::Ffa, Ring::Singles, Ring::Doubles},
+                            {Ring::Teams, Ring::Doubles, Ring::Singles, Ring::Ffa}, {Ring::Ffa, Ring::Doubles, Ring::Singles, Ring::Teams}};
   for (Ring k : order[(int)r.kind]) if (k != r.kind && slippi::arena::switch_offered(r, k)) return k;
   return (Ring)slippi::arena::kRingKinds;
 }
 const char* switch_label(slippi::arena::Ring k) {
-  return k == slippi::arena::Ring::Singles ? "Back to singles" : k == slippi::arena::Ring::Doubles ? "Doubles" : "Free-for-all";
+  return k == slippi::arena::Ring::Singles ? "Back to singles" : k == slippi::arena::Ring::Doubles ? "Doubles"
+         : k == slippi::arena::Ring::Teams ? "Teams" : "Free-for-all";
 }
 // The ring's kind before the mode, in the gold capitals ("DOUBLES  WINNER STAYS").
 std::string kind_caps(const slippi::arena::Room& r) {
-  return r.kind == slippi::arena::Ring::Doubles ? "DOUBLES  " : r.kind == slippi::arena::Ring::Ffa ? "FFA  " : "";
+  return r.kind == slippi::arena::Ring::Doubles ? "DOUBLES  " : r.kind == slippi::arena::Ring::Ffa ? "FFA  "
+         : r.kind == slippi::arena::Ring::Teams ? "TEAMS  " : "";
 }
+// The ring shown as a row of fighters (a free-for-all, and Teams, whose colours on the select make the teams).
+bool listed(const slippi::arena::Room& r) { return slippi::arena::ffa(r) || slippi::arena::teams(r); }
 // The room's match window's size button (watching): its label says what A on it does.
 constexpr const char* kPipSmall = "Picture in picture";
 constexpr const char* kPipBig = "Full size";
+// Watching a match of the room: one clear row (owner 11-28): the match small and a warm-up against a pro.
+constexpr const char* kPipWarm = "Picture in picture + warm up";
+// The Rules page's "Looking for players" row: off while public Lobbies are (slippi_arena.cpp kPublicLobbies).
+constexpr bool kPublicRow = false;
 bool warmup_row_shown();   // the warm-up room's row at the foot of a room's left bar
 struct Item { int side; float y0, y1; Do what; uint8_t member; };
 std::vector<Item> g_items, g_last_items;   // this frame's buttons, and last frame's (to move the hand over)
@@ -142,7 +151,7 @@ Do do_of(char chip, const std::string& label) {
     case 'X': return Do::Spot;
     case 'R': return Do::Doubles;
     case 'B': return Do::Leave;
-    case 'A': return label.rfind("Ask", 0) == 0 ? Do::Ask : label == kPipSmall || label == kPipBig ? Do::Pip : Do::None;
+    case 'A': return label.rfind("Ask", 0) == 0 ? Do::Ask : label == kPipWarm ? Do::PipWarm : label == kPipSmall || label == kPipBig ? Do::Pip : Do::None;
     case 'L': return Do::Warmup;   // "+ R  Warm up": L and R held, or A on the row
     default: return Do::None;
   }
@@ -929,6 +938,21 @@ void page_box(float x, float y, float w, const View& v) {
       text(lk, x + px(12), yy, g.kick_armed ? "Sure?" : "Remove");
       text(vk, x + px(12), yy + px(10), fit_name(vk, g.kick_armed ? "A again: remove " + who : "< " + who + " >", w - px(24)));
     }
+    if (lobby_host && kPublicRow) {
+      // Looking for: < Off | 2v2 | 3v3 | Free-for-all >. On, the Lobby is public on the board (owner 11-28).
+      static const char* const kWants[4] = {"Off (private)", "2v2", "3v3", "Free-for-all"};
+      const float yy = y + px(44) + 8 * px(28);
+      const bool sel = g.row == 8;
+      if (sel) {
+        const int start = dl()->VtxBuffer.Size;
+        dl()->AddRectFilled(ImVec2(x + px(6), yy - px(2)), ImVec2(x + w - px(6), yy + px(25)), kWhite, px(4));
+        shade_x(start, x + px(6), x + w - px(6), kGold, IM_COL32(233, 168, 26, 255));
+      }
+      const Ink lk{Face::Body, 9.5f, sel ? kInk : kDimText};
+      Ink vk{Face::Bold, 12, sel ? kInk : kWhite};
+      text(lk, x + px(12), yy, "Looking for players");
+      text(vk, x + px(12), yy + px(10), fit_name(vk, std::string("< ") + kWants[v.looking_for & 3] + " >", w - px(24)));
+    }
     hint(x + px(8), y + h - px(22), 'B', "Back", w - px(16), 1.0f, false);
     return;
   }
@@ -940,7 +964,8 @@ void page_box(float x, float y, float w, const View& v) {
     text(small, x + px(8), y + px(8), lobby ? "LOBBY" : "ROOM");
     text(head, x + px(8), y + px(20), lobby ? "JOIN A FRIEND" : "ADD A FRIEND");
     const Ink dim{Face::Body, 10, kDimText};
-    text(dim, x + px(8), y + px(40), lobby ? fit(dim, "OK: go to them. X: invite them", w - px(16)) : std::string("They enter your code too."));
+    text(dim, x + px(8), y + px(40), lobby ? fit(dim, !v.public_line.empty() ? "Y: join " + v.public_line : std::string("OK: go to them. X: invite them"), w - px(16))
+                                           : std::string("They enter your code too."));
     float yy = y + px(56);
     dl()->AddRectFilled(ImVec2(x + px(7), yy), ImVec2(x + w - px(7), yy + px(22)), IM_COL32(5, 7, 11, 255), px(3));
     dl()->AddRect(ImVec2(x + px(7), yy), ImVec2(x + w - px(7), yy + px(22)), kSlotLine, px(3));
@@ -994,7 +1019,7 @@ void submit_code() {
   g.page = Page::None;
   g.code.clear();
 }
-void open_code_page() { g.page = Page::Code; g.code.clear(); g.recent_pick = -1; g.key_row = 0; g.key_col = 0; load_recent(); }
+void open_code_page() { g.page = Page::Code; g.code.clear(); g.recent_pick = -1; g.key_row = 0; g.key_col = 0; load_recent(); ar::act(Act::SeekPublic); }
 
 // The character select's hand reaches the panels: held against the left or right edge of the
 // screen for a moment it goes into that side's panel (out of a room, also just resting beside the
@@ -1096,6 +1121,11 @@ void press(Do what, const View& v) {
       host::log("arena panel: %s pressed", ar::watch_layout() == 1 ? kPipBig : kPipSmall);
       ar::toggle_watch_layout();
       break;
+    case Do::PipWarm:
+      host::log("arena panel: %s pressed", kPipWarm);
+      ar::pip_and_warm_up();
+      leave_panel();
+      break;
     case Do::ProAi:
       // A Direct game becomes a room: the opponent, this player and their Pro AI (Fox; the Rules page
       // changes it), a free-for-all proposed once the friend is in.
@@ -1145,6 +1175,14 @@ void handle_input(const Frame& f, const View& v) {
       else type_key(kKeys[g.key_row][g.key_col]);
     }
     if (pressed & kStart) submit_code();
+    if ((pressed & kY) && !v.public_code.empty()) {
+      // A public Lobby with room for this player: one press joins it (owner 11-28).
+      host::log("arena panel: join the public lobby %s", v.public_code.c_str());
+      send_act(Act::GoCode, 0, v.public_code);
+      g.page = Page::None;
+      g.code.clear();
+      return;
+    }
     if ((pressed & kX) && !v.my_code.empty()) {
       // The Lobby: invite this code here instead (their game shows it; Z there takes them to this lobby).
       std::string c = g.recent_pick >= 0 ? g.recent[g.recent_pick] : g.code;
@@ -1165,9 +1203,20 @@ void handle_input(const Frame& f, const View& v) {
   if (g.page == Page::Rules) {
     const bool lobby_host = !v.my_code.empty() && v.hosting;
     if (step == 1) g.row = std::max(0, g.row - 1);
-    if (step == 2) g.row = std::min(lobby_host ? 7 : 6, g.row + 1);
+    if (step == 2) g.row = std::min(lobby_host ? (kPublicRow ? 8 : 7) : 6, g.row + 1);
     if (g.row != 6) g.leave_armed = false;
     if (g.row != 7) g.kick_armed = false;
+    if (g.row == 8 && lobby_host) {
+      // Looking for players: left/right or A steps through Off, 2v2, 3v3, Free-for-all.
+      const int delta = step == 3 ? -1 : step == 4 || (pressed & kA) ? 1 : 0;
+      if (delta) {
+        const int next = ((int)v.looking_for + delta + 4) % 4;
+        host::log("arena panel: looking for %d", next);
+        send_act(Act::SetPublic, (uint8_t)next);
+      }
+      if (pressed & kB) { g.page = Page::None; g.row = 0; }
+      return;
+    }
     if (g.row == 7 && lobby_host) {
       std::vector<const ar::Member*> others;
       for (const auto& m : v.room.members) if (m.bot_of == ar::kNone && m.id != v.self) others.push_back(&m);
@@ -1351,7 +1400,7 @@ float corner(float x0, float x1, float y0, bool red, const View& v, int side, bo
   if (pair) h += px(18);   // a second name under the pair
   const float y1 = tall_to ? tall_y1 : y0 + h;
   // A free-for-all has no teams: both corners in the same gold, no red or blue edge.
-  const bool solo = ar::ffa(r);
+  const bool solo = listed(r);
   const ImU32 c0 = solo ? IM_COL32(201, 138, 12, 120) : red ? IM_COL32(216, 52, 60, 140) : IM_COL32(58, 86, 216, 153);
   const ImU32 c1 = solo ? IM_COL32(201, 138, 12, 15) : red ? IM_COL32(216, 52, 60, 15) : IM_COL32(58, 86, 216, 15);
   {
@@ -1366,7 +1415,7 @@ float corner(float x0, float x1, float y0, bool red, const View& v, int side, bo
   const Ground ground = solo ? Ground::Slate : red ? Ground::Red : Ground::Blue;
   float y = y0 + px(12);
   const Ink title{Face::Title, 15, kWhite, true, 2};
-  text_center(title, cx, line_top(title, y, 15), ar::ffa(r) ? "FREE-FOR-ALL" : red ? "RED CORNER" : "BLUE CORNER");
+  text_center(title, cx, line_top(title, y, 15), ar::teams(r) ? "TEAMS" : ar::ffa(r) ? "FREE-FOR-ALL" : red ? "RED CORNER" : "BLUE CORNER");
   y += px(15 + 11);
   const Member* m[2] = {nullptr, nullptr};
   for (int k = 0; k < fighters; ++k) m[k] = ar::find(r, r.ring[pair ? side * 2 + k : side]);
@@ -1396,7 +1445,7 @@ float corner(float x0, float x1, float y0, bool red, const View& v, int side, bo
   const Ink big{Face::Black, 15, kWhite, false, 1};
   for (int k = 0; k < fighters; ++k) {
     // A free-for-all of three: the fourth spot reads "open spot".
-    const std::string name = m[k] ? m[k]->name : ar::ffa(r) ? std::string("open spot") : std::string("...");
+    const std::string name = m[k] ? m[k]->name : listed(r) ? std::string("open spot") : std::string("...");
     Ink nk = big;
     if (!m[k]) nk = Ink{Face::Body, 11, IM_COL32(111, 123, 152, 255)};
     if (solo && m[k]) {
@@ -1583,7 +1632,10 @@ void draw_combined(const Bars& b, const View& v, bool corners_look) {
   std::vector<std::pair<char, std::string>> right = {x_action(v)};
   const Role role = ar::role(r, v.self);
   // Watching with the room's match window up: A on this makes it small (picture in picture) or full size.
-  if (role != Role::Fighter && ar::watch_layout() != 0) right.insert(right.begin(), {'A', ar::watch_layout() == 1 ? kPipBig : kPipSmall});
+  // Watching the room's match: Picture in picture + warm up, always there while the match runs (it is the match small
+  // and a warm-up against a pro); once small, Full size.
+  if (role != Role::Fighter && v.room.in_game && v.watching_live && ar::watch_layout() != 1) right.insert(right.begin(), {'A', kPipWarm});
+  else if (role != Role::Fighter && ar::watch_layout() != 0) right.insert(right.begin(), {'A', ar::watch_layout() == 1 ? kPipBig : kPipSmall});
   if (g.side == 2 && role != Role::Fighter && r.asker == ar::kNone) right.push_back({'A', "Ask to play next"});
   if (g.side == 2 && !r.switch_pending && (uint8_t)next_kind(r) < ar::kRingKinds) right.push_back({'R', switch_label(next_kind(r))});
   if (g.side == 2) right.push_back({'B', "Close"});
@@ -1646,7 +1698,7 @@ void draw_card(const Bars& b, const View& v, bool ring_box) {
     dl()->AddRect(ImVec2(bx0 - px(1), by0 - px(1)), ImVec2(bx1 + px(1), by0 + bh + px(1)), kRed, rr + px(1), 0, px(2));
     rect_gradient(bx0, by0, bx1, by0 + bh, rr, IM_COL32(70, 85, 124, 255), IM_COL32(27, 35, 56, 255));
     dl()->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by0 + bh), kIconLine, rr, 0, px(2));
-    for (int side = 0; side < 2 && !ar::ffa(r); ++side) {
+    for (int side = 0; side < 2 && !listed(r); ++side) {
       const Member* m = ar::find(r, r.ring[r.kind != ar::Ring::Singles ? side * 2 : side]);
       // The sheet's ring: portrait (40), 5px, VS, 5px, portrait, centred in the box.
       const float row = px(40 + 5 + 22 + 5 + 40), left = (bx0 + bx1) * .5f - row * .5f;
@@ -1658,8 +1710,8 @@ void draw_card(const Bars& b, const View& v, bool ring_box) {
         text_center(rk, cx, by0 + px(70), record(*m));
       }
     }
-    if (ar::ffa(r)) {
-      // Up to four across: a portrait, the name and the record under it.
+    if (listed(r)) {
+      // Up to six across: a portrait, the name and the record under it.
       const int n = ar::fighters(r);
       const float cell = (bx1 - bx0 - px(8)) / (float)std::max(n, 1), is = std::min(px(34), cell - px(4));
       const Ink fk{Face::Bold, 10, kWhite, false, 1, true};
@@ -1724,6 +1776,10 @@ void draw_card(const Bars& b, const View& v, bool ring_box) {
     std::vector<std::string> lines = wrap(dk, line, w);
     if (lines.size() > 2) { lines.resize(2); lines[1] = fit(dk, lines[1] + " ...", w); }
     float sy = foot - px(8) - lines.size() * px(15);
+    if (!v.couch.empty()) {   // this PC's extra controller: what it can do now (owner 11-28)
+      const Ink ck{Face::Body, 11, kGold};
+      text(ck, x, line_top(ck, sy - px(15), 15), fit(ck, v.couch, w));
+    }
     for (const std::string& l : lines) { text(dk, x, line_top(dk, sy, 15), l); sy += px(15); }
   }
 }
@@ -1746,7 +1802,7 @@ void draw_split(const Bars& b, const View& v) {
   }
   const Member* a = ar::find(r, r.ring[0]);
   const Member* c = ar::find(r, r.ring[r.kind != ar::Ring::Singles ? 2 : 1]);
-  if (a && c && !ar::ffa(r)) {   // a free-for-all has no two sides to score
+  if (a && c && !listed(r)) {   // a free-for-all (or Teams by colour) has no two fixed sides to score
     const Ink sc{Face::Title, 28, kWhite, true, 2};
     const Ink dash{Face::Title, 17, kGold, true, 2};
     const std::string l = std::to_string(a->wins), rr = std::to_string(c->wins);
@@ -1766,6 +1822,10 @@ void draw_split(const Bars& b, const View& v) {
     std::vector<std::string> lines = wrap(dk, line, w);
     if (lines.size() > 2) { lines.resize(2); lines[1] = fit(dk, lines[1] + " ...", w); }
     float sy = lfoot - px(8) - lines.size() * px(15);
+    if (!v.couch.empty()) {   // this PC's extra controller: what it can do now (owner 11-28)
+      const Ink ck{Face::Body, 11, kGold};
+      text(ck, x, line_top(ck, sy - px(15), 15), fit(ck, v.couch, w));
+    }
     for (const std::string& l : lines) { text(dk, x, line_top(dk, sy, 15), l); sy += px(15); }
   }
   // Right: the line, then the watchers.

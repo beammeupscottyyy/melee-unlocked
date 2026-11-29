@@ -1079,7 +1079,7 @@ NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE, PUCHAR buffer, ULONG size, ULONG) {
 
 // ---- WinHTTP over libcurl ----
 namespace {
-struct HttpSession { std::string agent; int connect_ms = 60000, receive_ms = 30000; bool follow = true; };
+struct HttpSession { std::string agent; int connect_ms = 60000, receive_ms = 30000; bool follow = true, https_only = false; };
 struct HttpConnect { HttpSession* session; std::string host; INTERNET_PORT port; };
 struct HttpRequest {
   HttpConnect* connect; std::string verb, path; bool secure; std::vector<std::string> headers;
@@ -1088,6 +1088,8 @@ struct HttpRequest {
   bool upgrade = false;
   HINTERNET websocket = nullptr;
   std::function<bool()> cancelled;
+  std::function<void(size_t, size_t)> progress;
+  bool https_only = false;   // WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP: an HTTPS request never redirects to HTTP
   ~HttpRequest() { if (websocket) winhttp_ws_close(websocket); }
 };
 enum class Kind { Session, Connect, Request };
@@ -1119,12 +1121,17 @@ HINTERNET WinHttpOpenRequest(HINTERNET connect, LPCWSTR verb, LPCWSTR path, LPCW
   if (!a || a->kind != Kind::Connect) return nullptr;
   auto* c = static_cast<HttpConnect*>(a->p);
   auto* r = new HttpRequest{c, verb ? narrow(verb) : "GET", narrow(path), (flags & WINHTTP_FLAG_SECURE) != 0};
-  r->follow = c->session->follow; r->connect_ms = c->session->connect_ms; r->receive_ms = c->session->receive_ms;
+  r->follow = c->session->follow; r->https_only = c->session->https_only;
+  r->connect_ms = c->session->connect_ms; r->receive_ms = c->session->receive_ms;
   return new Any{Kind::Request, r};
 }
 void WinHttpSetCancelCallback(HINTERNET request, const std::function<bool()>& cancelled) {
   auto* a = static_cast<Any*>(request);
   if (a && a->kind == Kind::Request) static_cast<HttpRequest*>(a->p)->cancelled = cancelled;
+}
+void WinHttpSetProgressCallback(HINTERNET request, const std::function<void(size_t, size_t)>& progress) {
+  auto* a = static_cast<Any*>(request);
+  if (a && a->kind == Kind::Request) static_cast<HttpRequest*>(a->p)->progress = progress;
 }
 BOOL WinHttpSetTimeouts(HINTERNET handle, int, int connect, int, int receive) {
   auto* a = static_cast<Any*>(handle);
@@ -1148,8 +1155,9 @@ BOOL WinHttpSetOption(HINTERNET handle, DWORD option, LPVOID buffer, DWORD lengt
   }
   if (!a || option != WINHTTP_OPTION_REDIRECT_POLICY || !buffer) return TRUE;
   const bool follow = *static_cast<DWORD*>(buffer) != WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-  if (a->kind == Kind::Session) static_cast<HttpSession*>(a->p)->follow = follow;
-  if (a->kind == Kind::Request) static_cast<HttpRequest*>(a->p)->follow = follow;
+  const bool https_only = *static_cast<DWORD*>(buffer) == WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+  if (a->kind == Kind::Session) { static_cast<HttpSession*>(a->p)->follow = follow; static_cast<HttpSession*>(a->p)->https_only = https_only; }
+  if (a->kind == Kind::Request) { static_cast<HttpRequest*>(a->p)->follow = follow; static_cast<HttpRequest*>(a->p)->https_only = https_only; }
   return TRUE;
 }
 BOOL WinHttpAddRequestHeaders(HINTERNET request, LPCWSTR headers, DWORD length, DWORD) {
@@ -1198,7 +1206,15 @@ BOOL WinHttpReceiveResponse(HINTERNET request, LPVOID) {
   if (list) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, list);
   if (!r->connect->session->agent.empty()) curl_easy_setopt(curl, CURLOPT_USERAGENT, r->connect->session->agent.c_str());
   curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, r->follow ? 1L : 0L);
-  curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https,http");
+  curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, r->secure && r->https_only ? "https" : "https,http");
+  if (r->progress) {
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, r);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, +[](void* user, curl_off_t total, curl_off_t now, curl_off_t, curl_off_t) -> int {
+      static_cast<HttpRequest*>(user)->progress((size_t)now, (size_t)total);
+      return 0;
+    });
+  }
   if (r->connect_ms > 0) curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, (long)r->connect_ms);
   if (r->receive_ms > 0) { curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, std::max(1L, (long)r->receive_ms / 1000)); curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L); }
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write);

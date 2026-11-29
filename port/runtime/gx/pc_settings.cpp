@@ -109,8 +109,10 @@ static constexpr bool kShowFasterSoundEffects = true;
 #include "replay_control.h"
 #include "replay_coach.h"
 #include "replay_hud.h"
+#include "chat.h"           // chat: its settings lines
 #ifndef MELEE_NO_SLIPPI
 #include "arena_panel.h"
+#include "chat_overlay.h"   // chat on screen
 #include "slippi_arena.h"
 static bool arena_capture() { return arena_panel::wants_capture(); }
 static uint16_t arena_withheld() { return arena_panel::withheld_buttons(); }
@@ -2422,6 +2424,7 @@ void load_pc_settings(RenderOptions& options, int& volume) {
     value = first == std::string::npos ? std::string() : value.substr(first);
     while (!value.empty() && (value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) value.pop_back();
     if (key == "truewsfit") { truewsfit_seen = true; continue; }
+    if (chat::settings_read(key, value)) continue;   // chat's own lines (hle/chat.h)
     // Read outside the long else-if chain below: one more branch there is past MSVC's nesting limit (C1061).
     if (key == "triples") { options.triples_flags = std::atoi(value.c_str()) & 7; continue; }   // five and six players
     if (key == "proaireaction") { options.pro_ai_extra_delay = std::clamp(std::atoi(value.c_str()), 0, phillip_ai::kMaxExtraDelay); continue; }
@@ -2505,8 +2508,16 @@ void load_pc_settings(RenderOptions& options, int& volume) {
         if (key == "directpause") slippi::online::config().direct_pause = value != "0";
         else slippi::online::config().port_colour[key.back() - '1'] = std::clamp(std::atoi(value.c_str()), -1, 3);
       }
-      else if (key == "blockcode1" || key == "blockcode2" || key == "blockcode3")
-        slippi::online::config().blocked_codes[key.back() - '1'] = value.substr(0, 16);
+      else if (key.rfind("blockcode", 0) == 0 && key.size() > 9 && key.size() <= 14 &&
+               key.find_first_not_of("0123456789", 9) == std::string::npos) {
+        // The Blocklist, blockcode1 .. blockcodeN in any order (no limit): slot N, empty slots kept.
+        const long n = std::stol(key.substr(9));
+        auto& list = slippi::online::config().blocked_codes;
+        if (n >= 1 && n <= 100000) {
+          if ((size_t)n > list.size()) list.resize((size_t)n);
+          list[(size_t)n - 1] = value.substr(0, 16);
+        }
+      }
       else if (key == "practicecpu") {
         MuPcConfig pc;
         if (practice_cpu::from_text(value, pc)) {
@@ -4548,6 +4559,26 @@ static void draw_spectate_view_selector() {
   // The room's match in its own window (the default) has the same two buttons: picture in picture and
   // the warm-up are a click away, never forced.
   const bool buttons = big || host::options.spectate_owner != 0;
+  // The room's match in its own window: Picture in picture + warm up stays on screen (it never fades, owner 11-28),
+  // bottom left: one click and the match goes small while this player warms up against a pro.
+  if (host::options.spectate_owner != 0 && host::window_pip_mode() == 0) {
+    const char* label = "PICTURE IN PICTURE + WARM UP";
+    const float text_px = 13.0f * u, pad = 8.0f * u;
+    const float bw = practice_menu::text_width(text_px, label) + pad * 2, bh = text_px + pad * 1.6f;
+    const float x0 = 10.0f * u, y0 = h - bh - 10.0f * u;
+    const bool hover = mouse_in && io.MousePos.x >= x0 && io.MousePos.x < x0 + bw && io.MousePos.y >= y0 && io.MousePos.y < y0 + bh;
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), hover ? IM_COL32(60, 46, 12, 240) : dark, 6.0f * u);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), gold, 6.0f * u, 0, 1.5f);
+    practice_menu::text(dl, x0 + pad, y0 + bh * 0.5f - text_px * 0.55f, text_px, gold, label, 0.0f, false);
+    if (hover && ImGui::IsMouseClicked(0)) {
+      host::window_report_spectate_action(4);
+      host::log("spectate: PICTURE IN PICTURE + WARM UP pressed");
+    }
+    {
+      static bool logged = false;
+      if (!logged) { logged = true; host::log("spectate: the PICTURE IN PICTURE + WARM UP button is up"); }
+    }
+  }
   const bool over = mouse_in && io.MousePos.x < 200.0f * u && io.MousePos.y < (buttons ? 170.0f : 100.0f) * u;
   const float since = (float)std::min(now - shown_at - 7.0, now - moved_at - 2.5);   // > 0: time to hide
   static float a = 1.0f;
@@ -5208,6 +5239,41 @@ static void draw_arena_panel(RenderOptions& options, const host::PadState* pads,
   }
   arena_panel::frame(f);
 }
+
+// Chat (hle/chat.h, gx/chat_overlay.h): where the picture is and what is on screen.
+static void draw_chat(RenderOptions& options) {
+  const ImVec2 screen = ImGui::GetIO().DisplaySize;
+  chat_overlay::Frame f;
+  f.display_w = screen.x;
+  f.display_h = screen.y;
+  const float aspect = presented_aspect(options, (int)screen.x, (int)screen.y, true);
+  float gw = screen.x, gh = gw / std::max(aspect, 0.1f);
+  if (gh > screen.y) { gh = screen.y; gw = gh * aspect; }
+  f.game_x0 = (screen.x - gw) * 0.5f;
+  f.game_y0 = (screen.y - gh) * 0.5f;
+  f.game_x1 = f.game_x0 + gw;
+  f.game_y1 = f.game_y0 + gh;
+  const auto scene = slippi::native_practice::snapshot();
+  const bool friends_lobby = slippi::arena::css_friends_lobby() && slippi::online::friends_lobby_armed() && yougame::session();
+  f.css = scene.scene_major == 0x08 && scene.scene_minor == 0x00 && (slippi::online::in_online_menus() || friends_lobby);
+  f.css_user_block = !yougame::session();
+  f.many_doors = friends_lobby && !slippi::online::in_online_menus();
+  if (!f.css_user_block && !f.many_doors) {
+    const yougame::Identity id = yougame::identity();
+    if (id.ok) f.user_name = id.name.empty() ? id.code : id.name;
+  }
+  f.ranked = slippi::arena::css_mode() == 0;   // Matchmaking::RANKED
+  f.in_match = g_hud_match;
+  f.time = ImGui::GetTime();
+  for (int i = 0; i < 4; ++i) {
+    const HudPlayerSnapshot& p = g_hud_players[(size_t)i];
+    // Off the picture (a fighter off the stage) too: the bubble is kept on the picture's edge.
+    f.tags[i].on = g_hud_match && p.present && std::isfinite(p.tag_x) && std::isfinite(p.tag_y) && (p.tag_x != 0.0f || p.tag_y != 0.0f);
+    f.tags[i].x = true_widescreen_active() ? 320.0f + (p.tag_x - 320.0f) * true_widescreen_factor() : p.tag_x;
+    f.tags[i].y = p.tag_y;
+  }
+  chat_overlay::frame(f);
+}
 #endif
 
 // The settings file. Written by the panel after a change, and at once when the game changes a
@@ -5325,10 +5391,15 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\ndirectpause " << (slippi::online::config().direct_pause ? 1 : 0)
        << "\nportcolour1 " << slippi::online::config().port_colour[0]
        << "\nportcolour2 " << slippi::online::config().port_colour[1]
-       << "\nblockcode1 " << slippi::online::config().blocked_codes[0]
-       << "\nblockcode2 " << slippi::online::config().blocked_codes[1]
-       << "\nblockcode3 " << slippi::online::config().blocked_codes[2]
        << "\npracticecpu " << practice_cpu::to_text(practice_cpu::config());
+  {
+    // The Blocklist: every code (no limit). Cleared boxes are dropped here; the first three are always written so a
+    // cleared code of an older settings file (blockcode1..3) stays cleared.
+    std::vector<std::string> kept;
+    for (const auto& c : slippi::online::config().blocked_codes) if (!c.empty()) kept.push_back(c);
+    while (kept.size() < 3) kept.push_back("");
+    for (size_t i = 0; i < kept.size(); ++i) file << "\nblockcode" << (i + 1) << " " << kept[i];
+  }
   for (int i = 0; i < practice_cpu::kSlots; ++i) {
     MuPcConfig saved;
     if (practice_cpu::slot(i, saved)) file << "\npracticecpuslot" << (i + 1) << " " << practice_cpu::to_text(saved);
@@ -5418,6 +5489,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\ntiltitem " << (controls::settings().tilt_item_tilt_throw ? 1 : 0)
        << "\nmelee103 " << (controls::settings().melee103 ? 1 : 0)
        << "\npalstockicons " << (gecko::option_pal_stock_icons ? 1 : 0)
+       << "\n" << chat::settings_lines()
        << "\nnoscreenshake " << (gecko::option_no_screen_shake ? 1 : 0)
        << "\nscreenshake " << gecko::option_screen_shake_percent
        << "\nswpro_gc_picture " << (g_swpro_gc_picture ? 1 : 0)
@@ -5825,7 +5897,12 @@ static void game_mods_panel(const RenderOptions& options) {
       bool on = d.enabled;
       ImGui::BeginDisabled(!engine_ok || view.scanning || view.importing);
       static std::string toggled;   // the pack switched in this session, which the restart applies
-      if (settings_toggle(on ? "On" : "Off", &on)) { mods::choose(d.key, on); toggled = d.key; }
+      if (settings_toggle(on ? "On" : "Off", &on)) {
+        mods::choose(d.key, on); toggled = d.key;
+        // A disc the launcher played (--mod-iso, a save --mod-gci) outranks the saved choice: the restart
+        // leaves it out once it is switched Off here (report 1177: Off, Restart now, the mod still loaded).
+        host::restart_without(d.card ? "--mod-gci" : "--mod-iso", d.path, !on);
+      }
 #ifdef MELEE_NO_SLIPPI   // one engine in this build: there is no other one to send the player to
       ImGui::EndDisabled();
       if (!engine_ok) ImGui::TextDisabled("This build cannot play it.");
@@ -6491,6 +6568,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   }
   if (state.legacy_presentation) options.overlay_style = launcher_window ? 7 : options.legacy_menu_style;
   bool tab_pressed = host::window_take_practice_toggle();
+  // Picture in picture + warm up (a Lobby's match): once the pro's AI plays, Fight a pro opens over the match.
+  if (slippi::native_practice::take_open_fight_a_pro()) {
+    practice_menu::open_on_fight_a_pro();
+    state.practice_open = true;
+    host::log("practice menu: Fight a pro opens over the warm-up");
+  }
   // Screenshot tooling (MELEE_TEST_PRACTICE_PAGE=<page>,<frame>): the Practice panel opens on that
   // page at that frame, wherever the game is.
   {
@@ -10985,6 +11068,61 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         ImGui::SameLine();
         settings_hint("(applies from the next match)");
       }
+      {
+        // Chat (hle/chat.h): typed lines with everyone in the match or the room. Y or Enter opens a line
+        // to everyone, U one to the team; a controller's Z + D-pad Up opens its keyboard.
+        chat::Settings cs = chat::settings();
+        bool chat_changed = false;
+        static const char* const who[] = {"Everyone", "Friends and Lobby", "Off"};
+        static const char* const stamps[] = {"Off", "h:mm", "h:mm:ss"};
+        static const char* const sizes[] = {"Small", "Normal", "Large"};
+        static const char* const css_places[] = {"Under your name", "Side bar", "Bottom drawer"};
+        static const char* const match_places[] = {"Automatic", "Bottom right", "Side bar", "Top right", "Bottom drawer"};
+        static const char* const keyboards[] = {"Wheel", "Grid"};
+        ImGui::SetNextItemWidth(220.0f);
+        chat_changed |= settings_combo("Chat", &cs.mode, who, 3);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Everyone: anyone you play or watch with. Friends and Lobby: only Direct, Teams, the Friends room\n"
+                            "and arena rooms or Lobbies. Off: no chat at all, nothing shown or sent.\n"
+                            "Y or Enter: chat to everyone. U: to your team. Esc closes, Tab switches All / Team,\n"
+                            "Ctrl+E emoji and fighter icons, Ctrl+M the mute list. Controllers: Z + D-pad Up.");
+        ImGui::SetNextItemWidth(220.0f);
+        chat_changed |= settings_combo("Chat timestamps", &cs.timestamps, stamps, 3);
+        chat_changed |= settings_toggle("Censor chat", &cs.hide_words);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: bad words in other players' lines show as asterisks. Off: uncensored.\nOnly changes what you see: everyone types what they like.");
+        ImGui::SetNextItemWidth(220.0f);
+        chat_changed |= settings_combo("Chat size", &cs.feed_size, sizes, 3);
+        ImGui::SetNextItemWidth(220.0f);
+        chat_changed |= settings_toggle("Show chat on the select", &cs.css_show);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: nothing of chat shows on the online select, and Y and U do nothing there.\nOn the select, Ctrl+H or a controller's Z + D-pad Down hides and shows it too.\nIn matches chat stays as set above. Chat Off (above) turns it off everywhere.");
+        ImGui::SetNextItemWidth(220.0f);
+        chat_changed |= settings_combo("Chat on the select", &cs.css_place, css_places, 3);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Under your name: below your user name, the input at the foot of your card (with several\n"
+                            "players on this PC it goes to the side bar). Side bar: the bar beside the picture on a wide\n"
+                            "screen. Bottom drawer: a strip at the very bottom, only while typing.");
+        ImGui::SetNextItemWidth(220.0f);
+        chat_changed |= settings_combo("Chat in a match", &cs.feed_position, match_places, 5);
+        ImGui::SetNextItemWidth(220.0f);
+        chat_changed |= settings_combo("Controller keyboard", &cs.pad_layout, keyboards, 2);
+        static const char* const bubble_kinds[] = {"Off", "Emoji only", "Short lines and emoji"};
+        ImGui::SetNextItemWidth(220.0f);
+        chat_changed |= settings_combo("Chat over the fighter", &cs.bubbles, bubble_kinds, 3);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("In a match, a line of emoji or fighter icons (or, with Short lines, any line of 24 characters\n"
+                            "or fewer) also shows for 3 s over the player's fighter, in their port colour.");
+        if (!cs.muted.empty()) {
+          ImGui::TextDisabled("Muted in chat:");
+          for (size_t i = 0; i < cs.muted.size(); ++i) {
+            ImGui::PushID((int)i + 7000);
+            ImGui::TextUnformatted(cs.muted[i].name.c_str());
+            ImGui::SameLine();
+            if (settings_widgets::Button("Unmute")) { cs.muted.erase(cs.muted.begin() + (long)i); chat_changed = true; ImGui::PopID(); break; }
+            ImGui::PopID();
+          }
+        }
+        if (chat_changed) { chat::set_settings(cs); changed = true; }
+      }
       // Whether Start pauses Direct and Friends matches (Ranked and Unranked never pause).
       if (settings_toggle("Pause in Direct and Friends", &slippi::online::config().direct_pause)) changed = true;
       {
@@ -11020,14 +11158,22 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
           }
         }
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Skip in Unranked");
+        ImGui::TextUnformatted("Blocklist");
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("Up to three connect codes you do not want to play in Unranked. When the search finds one,\n"
-                            "Melee Unlocked turns the match down and keeps searching. Other modes are not affected.");
-        for (int i = 0; i < 3; ++i) {
+          ImGui::SetTooltip("Connect codes (Slippi or YouGame) you do not want to play in Unranked, on Slippi and on YouGame,\n"
+                            "as many as you like. When the search finds one, Melee Unlocked turns the match down and keeps\n"
+                            "searching. On YouGame a Slippi code works when the other player's game sends it (1.0.44 and later).\n"
+                            "Other modes are not affected.");
+        // Every code and one empty box after the last, four to a line.
+        auto& block_list = slippi::online::config().blocked_codes;
+        size_t used = 0;
+        for (size_t i = 0; i < block_list.size(); ++i) if (!block_list[i].empty()) used = i + 1;
+        if (block_list.size() < used + 1) block_list.resize(used + 1);
+        const int shown = (int)used + 1;
+        for (int i = 0; i < shown; ++i) {
           char buf[17];
-          std::snprintf(buf, sizeof buf, "%s", slippi::online::config().blocked_codes[i].c_str());
-          ImGui::SameLine();
+          std::snprintf(buf, sizeof buf, "%s", block_list[(size_t)i].c_str());
+          if (i == 0 || i % 4) ImGui::SameLine();   // beside the label, then four to a line
           ImGui::SetNextItemWidth(110.0f);
           char id[24]; std::snprintf(id, sizeof id, "##blockcode%d", i);
           if (settings_widgets::InputTextWithHint(id, "CODE#123", buf, sizeof buf, ImGuiInputTextFlags_CharsUppercase)) {
@@ -12911,6 +13057,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   }
 #ifndef MELEE_NO_SLIPPI
   if (!state.fill_window && !state.open && !state.menu_open && !replay_control::active()) draw_arena_panel(options, pads, pad, have_pad);
+  if (!state.fill_window && !state.open && !state.menu_open && !replay_control::active()) draw_chat(options);
+  if (chat::take_settings_changed()) state.dirty = true;   // a mute, the remembered controller keyboard
   if (!state.fill_window && !state.open && !state.menu_open && !replay_control::active()) draw_gecko_offer_panel();
 #endif
   if (!state.fill_window && !state.open && !state.menu_open && !replay_control::active() && walter_egg::active()) {

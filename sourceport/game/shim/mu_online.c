@@ -574,6 +574,9 @@ static int command(unsigned int cmd, const u8* payload, unsigned int size, u8* r
  * changes which seat is whose). */
 int mu_proai_seat_pad(int port, int pro, PADStatus* out);
 static int proai_port = -1, proai_pro = 0;
+/* An Arena Lobby's couch player on this machine (owner 11-28): the controller they hold, which plays this machine's
+ * second port (couch_partner) or its only port while their owner sits out (the host says which). -1 none. */
+static int couch_partner = -1;
 static int match_20xx;   /* this match's setup has 20XX CPUs (owner 11-24): mu_20xx_ai_enabled online */
 int mu_online_match_20xx(void) { return mu_online.active && match_20xx; }
 static u8 proai_reply[RESPONSE_CAPACITY];
@@ -585,20 +588,30 @@ static void proai_seat_ask(void)
     const int model = mu_lobby_partner_pro_model();
     const u8 friends_pro = model >= 0 && model < 0x80 ? (u8) model : 0xFF;
     proai_port = -1;
+    couch_partner = -1;
     match_20xx = 0;
     if (command_into(CMD_PROAI_SEAT, &friends_pro, 1, proai_reply, sizeof proai_reply, &got) == 0 && got >= 4 && proai_reply[3]) {
         match_20xx = 1;
         logf_("online: this match's CPUs play the 20XX AI");
     }
     if (got >= 3 &&
-        proai_reply[0] == 1 && proai_reply[1] < 4)
+        proai_reply[0] == 1 && proai_reply[1] < 6)
     {
         proai_port = proai_reply[1];
         proai_pro = proai_reply[2];
         logf_("online: Pro AI seat: port %d, pro %d (played on this machine)", proai_port, proai_pro);
     }
+    if (got >= 7 && proai_reply[5] < 4) {
+        couch_partner = proai_reply[5];
+        logf_("online: couch player on controller %d plays this machine's second port", couch_partner + 1, 0, 0);
+    }
+    if (got >= 7 && proai_reply[6] < 4) {
+        mu_online.input_source = proai_reply[6];
+        logf_("online: couch player on controller %d plays this machine's port", (int) proai_reply[6] + 1, 0, 0);
+    }
 }
-MU_EXCLUSIONS(proai_seat, MU_EXCLUDE(proai_port), MU_EXCLUDE(proai_pro), MU_EXCLUDE(proai_reply), MU_EXCLUDE(match_20xx))
+MU_EXCLUSIONS(proai_seat, MU_EXCLUDE(proai_port), MU_EXCLUDE(proai_pro), MU_EXCLUDE(proai_reply), MU_EXCLUDE(match_20xx),
+              MU_EXCLUDE(couch_partner))
 /* The Pro AI seat this machine plays in the running network match, -1 none (shim/mu_controls.c: a
  * seat the model plays never takes a person's control options). */
 int mu_online_proai_port(void)
@@ -1144,7 +1157,7 @@ int mu_online_pad_renew(PADStatus* stat)
         pad_to_wire(mu_online.last_partner, &ai);
         memcpy(tx + TXB_SIZE, mu_online.last_partner, PAD_RNG_BITS);
     } else {
-        const int partner_source = mu_lobby_partner_source();
+        const int partner_source = couch_partner >= 0 ? couch_partner : mu_lobby_partner_source();
         if (partner_source >= 0 && partner_source < 4) {
             PADStatus* second = &stat[partner_source];
             clamp_stick_at_rest(second);

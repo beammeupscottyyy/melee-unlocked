@@ -92,9 +92,16 @@ struct Plan {
   // A match made from connect codes (an Arena room, a Direct game with a Pro AI): the people pick on
   // the select as usual (their own selections); only the Pro AI seats take the setup's pick.
   bool code_match = false;
+  // An Arena room's Teams (owner 11-28): each machine's team colour on the select makes the teams, its partner
+  // port wears the same, and uneven teams are refused (slippi_online, the code match's block).
+  bool colour_teams = false;
   // The match has 20XX CPUs (an Arena room's 20XX bots, owner 11-24): every machine plays its CPU ports with
   // the 20XX AI on, so they stay in step (the game asks once a match, CMD_PROAI_SEAT).
   bool cpu_20xx = false;
+  // A Friends lobby's items and damage: the host's (lobby::Session::rules_x, MU_LOBBY_OP_RULES_X), as it was when
+  // the match froze. Played only when every peer's build plays them (MU_BUILD_CAPS4_LOBBY_RULES).
+  bool rules_x_on = false;
+  std::array<uint8_t, 11> rules_x{};
 };
 
 inline Plan refuse(const char* why) { Plan p; p.why = why; return p; }
@@ -169,6 +176,13 @@ inline Plan plan(const Setup& s, const std::string& me, const std::string& setti
         if (i == 0 || x.connection_id.empty() || x.pro > 0x7F || owner.kind != Kind::Human || owner.local_index != 0 ||
             owner.connection_id != x.connection_id || x.id != "proai:" + x.connection_id)
           return refuse("pro ai owner");
+      } else if (x.local_index == 1 && x.id.rfind("couch:", 0) == 0) {
+        // An Arena room's couch player (owner 11-28): a person on the owner's machine (the port before it), its
+        // second controller, any team. The room's own setup: no Rooms digests.
+        const auto& owner = s.seats[i - (i ? 1 : 0)];
+        if (i == 0 || x.connection_id.empty() || owner.kind != Kind::Human || owner.local_index != 0 ||
+            owner.connection_id != x.connection_id || x.id != "couch:" + x.connection_id)
+          return refuse("couch owner");
       } else if (x.local_index == 1) {
         if (profile != Profile::Doubles || i == 0 || x.connection_id.empty() || x.settings_digest.empty() || x.card_digest.empty()) return refuse("local outside doubles or no owner");
         const auto& owner = s.seats[i - 1];

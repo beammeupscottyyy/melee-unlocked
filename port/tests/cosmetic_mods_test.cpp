@@ -351,7 +351,7 @@ std::vector<uint8_t> two_file_fst(const std::string& first, uint32_t first_start
 std::vector<uint8_t> skeleton_dat(uint32_t root_flags, float child_y, bool extra_joint,
                                   const std::string& name = "PlyFox5K_Share_joint",
                                   bool child_at_zero = false, bool sibling_as_child = false,
-                                  bool drop_child_relocation = false) {
+                                  bool drop_child_relocation = false, bool extra_under_first = false) {
   const uint32_t joints = extra_joint ? 4 : 3, data = joints * 0x40;
   const uint32_t at[4] = {child_at_zero ? 0x40u : 0u, child_at_zero ? 0u : 0x40u, 0x80u, 0xC0u};
   std::vector<uint32_t> relocations;
@@ -364,7 +364,8 @@ std::vector<uint8_t> skeleton_dat(uint32_t root_flags, float child_y, bool extra
   be32(out, joint(0) + 4, root_flags);
   point(0, 8, 1, !drop_child_relocation);            // child: joint 1
   point(1, sibling_as_child ? 8 : 12, 2);            // next (or child): joint 2
-  if (extra_joint) point(2, 8, 3);                   // joint 2 gains a child
+  // joint 2 gains a child (after the others in the game's part walk), or joint 1 does (between them)
+  if (extra_joint) point(extra_under_first ? 1 : 2, 8, 3);
   uint32_t bits; std::memcpy(&bits, &child_y, 4); be32(out, joint(1) + 0x30, bits);
   for (uint32_t i = 0; i < joints; ++i) { float one = 1.0f; std::memcpy(&bits, &one, 4);
     be32(out, joint(i) + 0x20, bits); be32(out, joint(i) + 0x24, bits); be32(out, joint(i) + 0x28, bits); }
@@ -887,6 +888,25 @@ int main(int argc, char** argv) {
           "costume skeleton: an extra joint keeps the costume offline");
     check(!host::cosmetics::testing::costume_skeleton_matches(vanilla, fox_dat(), &why),
           "costume skeleton: a different tree is refused");
+    {
+      using host::cosmetics::CostumeParts;
+      using host::cosmetics::costume_parts_fit;
+      const auto four = skeleton_dat(0x2, 5.0f, true);
+      uint32_t a = 0, b = 0;
+      check(costume_parts_fit(vanilla, vanilla, &a, &b) == CostumeParts::Same && a == 3 && b == 3,
+            "costume parts: the costume's own bones fill the fighter's parts table");
+      check(costume_parts_fit(vanilla, four, &a, &b) == CostumeParts::AddsBones && a == 3 && b == 4,
+            "costume parts: a bone added after the costume's is drawn over the disc's costume");
+      check(costume_parts_fit(four, vanilla, &a, &b) == CostumeParts::Differ && a == 4 && b == 3,
+            "costume parts: a skin a bone short plays the disc's costume");
+      check(costume_parts_fit(vanilla, skeleton_dat(0x2 | 0x1000, 5.0f, false), &a, &b) == CostumeParts::Differ && b == 1,
+            "costume parts: an instance bone's children are not parts, as the game walks them");
+      check(costume_parts_fit(vanilla, skeleton_dat(0x2, 5.0f, false, "PlyFox5K_Share_joint", false, true), &a, &b) ==
+                CostumeParts::Same,
+            "costume parts: another shape with as many bones fills the table as before");
+      check(costume_parts_fit(vanilla, std::vector<uint8_t>(16, 0), &a, &b) == CostumeParts::Unknown,
+            "costume parts: a file without a skeleton is not judged");
+    }
     using host::cosmetics::online_reason_short;
     const std::string name = "PlyFox5K_Share_joint";
     // A pointer is an offset into the data block, so the value 0 points at the joint stored first.
@@ -1465,12 +1485,10 @@ int main(int argc, char** argv) {
   g_disc_target = "PlFxNr.dat";
   check(host::cosmetics::online_status_column(longer_import.asset_id, false) ==
             " | online unknown (pass --iso)", "an import has no online verdict without a disc");
-  check(host::cosmetics::online_status_column(longer_import.asset_id, true) ==
-            " | online off: bone count differs (4 instead of 3)",
-        "status compares a selected import before runtime initialization");
+  check(host::cosmetics::online_status_column(longer_import.asset_id, true) == " | online ok",
+        "status compares a selected import before runtime initialization (a bone added after the standard ones is drawn)");
   check(host::cosmetics::disable_target("PlFxNr.dat", &error) &&
-            host::cosmetics::online_status_column(longer_import.asset_id, true) ==
-                " | online off: bone count differs (4 instead of 3)",
+            host::cosmetics::online_status_column(longer_import.asset_id, true) == " | online ok",
         "status also compares an unselected import");
   const auto safe_path = length_folder / L"safe.dat";
   write_file(safe_path, three_joints);
@@ -1494,15 +1512,22 @@ int main(int argc, char** argv) {
     const auto listed = host::cosmetics::assets();
     const auto longer = std::find_if(listed.begin(), listed.end(),
         [&](const auto& asset) { return asset.id == longer_import.asset_id; });
-    check(longer != listed.end() && !longer->online_allowed && longer->online_message == "bone count differs (4 instead of 3)",
-          "a costume with an extra joint is listed as off online, with the reason");
+    check(longer != listed.end() && longer->online_allowed,
+          "a costume with a bone added after the standard ones is listed as shown online (drawn over the disc's)");
     uint32_t swapped_stages = 7;
-    check(host::cosmetics::swapped_online_count(&swapped_stages) == 1 && swapped_stages == 0,
-          "one applied costume is counted as swapped online");
+    check(host::cosmetics::swapped_online_count(&swapped_stages) == 0 && swapped_stages == 0,
+          "a costume drawn over the disc's is not counted as swapped online");
   }
   std::vector<uint8_t> offline(file_length), online(file_length, 0xcc);
-  check(host::cosmetics::read(0, 0, offline.data(), file_length) == OverrideRead::Success && offline == four_joints,
-        "offline the longer costume is served as it is");
+  // One bone over the fighter's parts table stops the game when the skin is the costume (ftparts.c:458):
+  // offline too the disc's costume is served, and the skin is handed over to be drawn on it.
+  const auto drawn_offline = host::cosmetics::costume_visual("PlFxNr.dat");
+  check(host::cosmetics::read(0, 0, offline.data(), file_length) == OverrideRead::Success &&
+            read_be32(offline.data()) == file_length &&
+            std::equal(three_joints.begin() + 4, three_joints.end(), offline.begin() + 4) &&
+            std::all_of(offline.begin() + three_joints.size(), offline.end(), [](uint8_t b) { return b == 0; }) &&
+            drawn_offline && *drawn_offline == four_joints,
+        "offline the disc's costume is served for a skin with an added bone, and the skin is drawn over it");
   host::cosmetics::freeze_for_online_session();
   check(host::cosmetics::read(0, 0, online.data(), file_length) == OverrideRead::Success &&
             read_be32(online.data()) == file_length &&
@@ -1527,11 +1552,9 @@ int main(int argc, char** argv) {
   check(file_length == four_joints.size() && !host::cosmetics::online_allowed(0),
         "an offline-only costume shorter than the disc file keeps the disc file's length");
   offline.assign(file_length, 0xcc); online.assign(file_length, 0xcc);
-  check(host::cosmetics::read(0, 0, offline.data(), file_length) == OverrideRead::Success &&
-            read_be32(offline.data()) == file_length &&
-            std::equal(moved_bone.begin() + 4, moved_bone.end(), offline.begin() + 4) &&
-            std::all_of(offline.begin() + moved_bone.size(), offline.end(), [](uint8_t b) { return b == 0; }),
-        "offline the shorter costume is padded and its length field says the file's length");
+  check(host::cosmetics::read(0, 0, offline.data(), file_length) == OverrideRead::Success && offline == four_joints &&
+            host::cosmetics::costume_visual("PlFxNr.dat") == nullptr,
+        "offline a skin a bone short of the fighter's parts plays the disc's own costume, shown plainly");
   host::cosmetics::freeze_for_online_session();
   check(host::cosmetics::read(0, 0, online.data(), file_length) == OverrideRead::Success && online == four_joints,
         "online the disc's own longer file is served unchanged");
@@ -2179,7 +2202,8 @@ int main(int argc, char** argv) {
     const auto retail_default = skeleton_dat(0x2, 5.0f, false);
     const auto alt_l = skeleton_dat(0x2 | 0x10, 5.0f, false);   // drawing flag only: stays on online
     const auto moved = skeleton_dat(0x2, 5.5f, false);           // a moved bone: off online
-    const auto longer = skeleton_dat(0x2, 5.0f, true);           // one more joint: off online, and a longer file
+    // one more joint, between the standard ones: off online, and a longer file
+    const auto longer = skeleton_dat(0x2, 5.0f, true, "PlyFox5K_Share_joint", false, false, false, true);
     constexpr uint32_t retail_default_at = 0x100;
     g_disc_bytes.assign(0x400, 0);
     std::copy(retail_default.begin(), retail_default.end(), g_disc_bytes.begin() + retail_default_at);
@@ -2235,8 +2259,12 @@ int main(int argc, char** argv) {
     check(published.ok && published.files.size() == 1 && published.files[0].asset_id == mine.asset_id &&
               published.files[0].length == longer.size() && read_be32(fst.data() + 20) == longer.size() &&
               host::cosmetics::read(retail_default_at, 0, served.data(), (uint32_t)served.size()) == OverrideRead::Success &&
-              served == longer,
-          "the served bytes switch to the new skin and the table carries its length");
+              read_be32(served.data()) == longer.size() &&
+              std::equal(retail_default.begin() + 4, retail_default.end(), served.begin() + 4) &&
+              std::all_of(served.begin() + retail_default.size(), served.end(), [](uint8_t b) { return b == 0; }) &&
+              host::cosmetics::costume_visual("PlFxNr.dat") == nullptr,
+          "a skin whose bones do not line up with the fighter's: the table carries its length and offline too the "
+          "slot serves the disc's own costume (it would stop the game at ftparts.c:458), shown plainly");
     // It is not proven to change looks alone: the caller gives it the alias entry, and online the
     // disc's own costume is what the slot serves.
     check(published.files.size() == 1 && !published.files[0].online_allowed && !host::cosmetics::online_allowed(retail_default_at),
@@ -2489,7 +2517,7 @@ int main(int argc, char** argv) {
     const auto plain = skeleton_dat(0x2 | 0x40000, 5.0f, false);   // the pack's own plain costume
     const auto alt_l = skeleton_dat(0x2 | 0x10, 5.0f, false);      // drawing flag only: stays on online
     const auto alt_r = skeleton_dat(0x2, 5.5f, false);             // a moved bone: off online
-    const auto longer = skeleton_dat(0x2, 5.0f, true);
+    const auto longer = skeleton_dat(0x2, 5.0f, true, "PlyFox5K_Share_joint", false, false, false, true);
     constexpr uint32_t retail_default_at = 0x100;
     g_disc_bytes.assign(0x400, 0);
     std::copy(retail_default.begin(), retail_default.end(), g_disc_bytes.begin() + retail_default_at);

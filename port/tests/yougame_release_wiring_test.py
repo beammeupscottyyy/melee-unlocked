@@ -197,7 +197,11 @@ int main() {
         self.assertIn('m.retry = retry && !update_required;', literal_function(link, 'fail'))
         self.assertIn('return fail(update::kMessage, false, true);', find)
         refused = block(literal_function(link, 'fail').split('if (update_required) {', 1)[1], 0)
-        self.assertIn('set_status(update::kMessage);', refused)
+        # Owner 11-28: "Updating to the latest version" only when a newer release is listed; a build YouGame has
+        # not listed yet keeps the plain words (not_listed_text), never the Update offer.
+        self.assertIn('if (why == update::kMessage && !g_update_notice.available())', refused)
+        self.assertIn('update::not_listed_text(build_version())', refused)
+        self.assertIn('set_status(why);', refused)
         self.assertIn('return m;', refused)
         self.assertIn('catch (const update::Required&) { cancel_open_ = {}; throw; }', literal_function(link, 'open_session'))
     def test_queue_and_room_refusal_before_assignment(self):

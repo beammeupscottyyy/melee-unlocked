@@ -22,3 +22,18 @@ set_source_files_properties(launcher_linux.cpp "${PORT}/app/launcher_replay_data
 target_link_libraries(melee_launcher PRIVATE port_disc_rvz full_imgui full_monocypher SDL2::SDL2 OpenGL::GL GLEW::GLEW CURL::libcurl
   OpenSSL::Crypto Threads::Threads ${CMAKE_DL_LIBS})
 target_link_options(melee_launcher PRIVATE "-Wl,-rpath,\$ORIGIN/lib" -Wl,--enable-new-dtags)
+
+# The updater's Linux half (the release .tar.gz's checks and unpack, update.sh on install folders made here), and
+# the launcher's whole update against a stand-in release on 127.0.0.1.
+add_executable(linux_updater_test "${PORT}/tests/updater_linux_test.cpp" "${PORT}/runtime/host/updater.cpp"
+  "${COMPAT}/compat.cpp" "${COMPAT}/winhttp_ws.cpp")
+target_include_directories(linux_updater_test PRIVATE "${COMPAT}" "${PORT}/runtime/host" "${PORT}/runtime/hle" "${PORT}/runtime/ppc"
+  "${PORT}/runtime/gx" "${PORT}/third_party")
+target_compile_features(linux_updater_test PRIVATE cxx_std_17)
+target_compile_definitions(linux_updater_test PRIVATE MELEE_LINUX)
+set_source_files_properties("${PORT}/tests/updater_linux_test.cpp" PROPERTIES COMPILE_OPTIONS "-include;${COMPAT}/windows.h;-Wno-unknown-pragmas")
+target_link_libraries(linux_updater_test PRIVATE SDL2::SDL2 CURL::libcurl OpenSSL::Crypto Threads::Threads ${CMAKE_DL_LIBS})
+add_test(NAME linux_updater COMMAND linux_updater_test)
+add_test(NAME linux_launcher_update
+  COMMAND "${Python3_EXECUTABLE}" "${PORT}/tests/linux_launcher_update_test.py" $<TARGET_FILE:melee_launcher>)
+set_tests_properties(linux_launcher_update PROPERTIES TIMEOUT 300)

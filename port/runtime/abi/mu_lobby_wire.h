@@ -77,7 +77,12 @@
 #define MU_LOBBY_OP_LINEUP 19       /* {op, count, four char/color pairs}; unused pairs zero */
 #define MU_LOBBY_OP_CYCLE_MODE 20
 #define MU_LOBBY_OP_SQUAD_ADMISSION 21 /* after the game passed the budget scan */
-#define MU_LOBBY_OP_COUNT 22
+/* Friends: the host's items and damage (its native Rules and Item Switch screens), MU_LOBBY_RULES_X_SIZE bytes:
+ * {item frequency (0xFF off, 0-4), the match's item mask (8 bytes, big end, as StartMeleeRules x20), damage
+ * ratio (5-20, tenths), 0}. They travel between the room's games (not Rooms), every game plays the host's. */
+#define MU_LOBBY_OP_RULES_X 22
+#define MU_LOBBY_OP_COUNT 23
+#define MU_LOBBY_RULES_X_SIZE 11
 
 #define MU_LOBBY_SEATS 6            /* the most a Friends room seats (Triples); a v1 room has 4 */
 #define MU_LOBBY_SEATS_V1 4
@@ -263,6 +268,7 @@ static inline size_t mu_lobby_request_size(unsigned op)
     case MU_LOBBY_OP_HOVER: case MU_LOBBY_OP_PICK: return 4;
     case MU_LOBBY_OP_LINEUP: return 10;
     case MU_LOBBY_OP_RULES: return 1 + MU_LOBBY_RULES_SIZE;
+    case MU_LOBBY_OP_RULES_X: return 1 + MU_LOBBY_RULES_X_SIZE;
     case MU_LOBBY_OP_SEAT: return 3;
     case MU_LOBBY_OP_CPU_PICK: return 5;
     case MU_LOBBY_OP_LOCAL_SEAT: case MU_LOBBY_OP_START: case MU_LOBBY_OP_STAGE_SELECT: return 2;
@@ -284,6 +290,11 @@ static inline int mu_lobby_rules_ok(const unsigned char* r)
 {
     return r[0] <= 1 && r[1] <= 1 && r[2] <= 1 && r[3] >= MU_LOBBY_RULE_MIN && r[3] <= MU_LOBBY_RULE_MAX &&
            r[4] >= (r[2] ? MU_LOBBY_RULE_MIN : MU_LOBBY_NO_TIMER) && r[4] <= MU_LOBBY_RULE_MAX && r[5] <= 1;
+}
+
+static inline int mu_lobby_rules_x_ok(const unsigned char* x)
+{
+    return (x[0] == 0xFF || x[0] <= 4) && x[9] >= 5 && x[9] <= 20 && x[10] == 0;
 }
 
 /* Melee's own costume counts by fighter (gm_1601.c lbl_803D51A0 ncolors), for a build that never said. */
@@ -320,6 +331,7 @@ static inline int mu_lobby_request_ok(const unsigned char* p, size_t n)
         return 1;
     }
     case MU_LOBBY_OP_RULES: return mu_lobby_rules_ok(p + 1);
+    case MU_LOBBY_OP_RULES_X: return mu_lobby_rules_x_ok(p + 1);
     case MU_LOBBY_OP_SEAT: return p[1] < MU_LOBBY_SEATS && p[2] <= 9;
     case MU_LOBBY_OP_CPU_PICK:
         return p[1] < MU_LOBBY_SEATS && (p[2] == MU_LOBBY_NONE || mu_lobby_pick_ok(p[2], p[3], p[4]));

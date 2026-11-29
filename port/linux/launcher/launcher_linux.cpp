@@ -693,6 +693,74 @@ void yougame_line() {
   if (g_yg_save.exchange(false)) save_ini();
 }
 
+// ---------------------------------------------------------------------------- updates
+bool g_update_prompted = false;   // the one yes/no per launch, as on Windows (refresh_updater)
+void update_row() {
+  using host::updater::State;
+  const State st = host::updater::state();
+  const bool choosing = host::updater::rollback_state() == host::updater::RollbackState::Downloading;
+  const std::string line = st == State::Checking ? std::string("Checking for updates...") : host::updater::message();
+  const ImVec4 colour = st == State::UpdateAvailable ? ImVec4(1, 0.8f, 0.4f, 1)
+                      : st == State::Failed && !host::updater::check_failed() ? ImVec4(1, 0.55f, 0.5f, 1)
+                      : st == State::Checking || st == State::Failed ? ImVec4(0.6f, 0.6f, 0.7f, 1) : ImVec4(0.5f, 0.9f, 0.6f, 1);
+  ImGui::TextColored(colour, "Version %s. %s", MELEE_PORT_VERSION, line.c_str());
+  const char* label = st == State::Failed ? "Retry" : st == State::UpdateAvailable ? "Update and restart"
+                    : st == State::Checking ? "Checking..." : st == State::Downloading || st == State::ReadyToInstall ? "Updating..."
+                    : "Check for updates";
+  ImGui::BeginDisabled(choosing || st == State::Checking || st == State::Downloading || st == State::ReadyToInstall);
+  if (ImGui::Button(label)) {
+    if (st == State::UpdateAvailable) host::updater::download_and_install();
+    else { g_update_prompted = false; host::updater::check(MELEE_PORT_VERSION); }   // a release found now asks again
+  }
+  ImGui::EndDisabled();
+}
+// One yes/no per launch when a newer release exists (the Windows launcher's words). Nothing installs without a Yes.
+void update_prompt() {
+  if (!g_update_prompted && host::updater::state() == host::updater::State::UpdateAvailable) {
+    g_update_prompted = true;
+    ImGui::OpenPopup("Update available");
+  }
+  if (!ImGui::BeginPopupModal("Update available", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+  ImGui::Text("Melee Unlocked %s is available (you have %s).", host::updater::latest_version().c_str(), MELEE_PORT_VERSION);
+  ImGui::Spacing();
+  ImGui::TextUnformatted("Update now? The game folder is updated in place; settings, saves and replays are kept.");
+  ImGui::Spacing();
+  ImGui::TextUnformatted("No keeps this version; the Update button stays on the Play page.");
+  ImGui::Spacing();
+  if (ImGui::Button("Yes", ImVec2(90, 0))) { host::updater::download_and_install(); ImGui::CloseCurrentPopup(); }
+  ImGui::SameLine();
+  if (ImGui::Button("No", ImVec2(90, 0))) ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
+}
+// --update: the same update without a window (a terminal, Steam Game Mode, a machine over SSH). Asks GitHub; with
+// a newer release, installs it the way the button does and restarts what was started (this command again, which
+// then finds itself up to date). Exit 0 when up to date or handing over to update.sh, 1 when it could not.
+int update_from_command_line() {
+  using host::updater::State;
+  std::string shown;
+  const auto say = [&] {
+    const std::string m = host::updater::message();
+    if (!m.empty() && m != shown) { std::printf("%s\n", m.c_str()); std::fflush(stdout); shown = m; }
+  };
+  host::updater::check(MELEE_PORT_VERSION);
+  while (host::updater::state() == State::Checking) { say(); std::this_thread::sleep_for(std::chrono::milliseconds(100)); }
+  say();
+  if (host::updater::state() != State::UpdateAvailable) {
+    const bool current = host::updater::state() == State::UpToDate;
+    host::updater::shutdown();
+    return current ? 0 : 1;
+  }
+  host::updater::download_and_install();
+  while (host::updater::state() == State::Downloading && !host::g_exit_requested.load()) {
+    say(); std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  host::updater::shutdown();
+  say();
+  if (!host::g_exit_requested.load()) return 1;
+  std::printf("Installing Melee Unlocked %s: it starts again when the files are in place.\n", host::updater::latest_version().c_str());
+  return 0;
+}
+
 void page_play() {
   ImGui::TextColored(ImVec4(0.85f, 0.7f, 1, 1), "MELEE UNLOCKED %s", MELEE_PORT_VERSION);
   ImGui::Separator();
@@ -752,14 +820,9 @@ void page_play() {
     if (ImGui::Button("Default##replaydir")) { g_replay_folder.clear(); std::snprintf(folder, sizeof folder, "%s", replay_dir().c_str()); save_ini(); }
   }
   ImGui::Separator();
-  // Updates: the same release check the game's settings panel makes.
-  const auto state = host::updater::state();
-  ImGui::Text("Updates: %s", host::updater::message().c_str());
-  if (state == host::updater::State::UpdateAvailable) {
-    if (ImGui::Button(("Update to " + host::updater::latest_version()).c_str())) { host::updater::download_and_install(); }
-  } else if (state != host::updater::State::Checking && state != host::updater::State::Downloading) {
-    if (ImGui::Button("Check for updates")) host::updater::check(MELEE_PORT_VERSION);
-  }
+  // Updates, as on the Windows launcher's Play page: the version line and one button. Check for updates asks
+  // GitHub again; with a newer release found it is Update and restart (download, SHA-256 check, unpack, update.sh).
+  update_row();
   // What's new: each release's notes from GitHub (the same text as the release pages), newest first.
   const auto releases = host::updater::releases();
   if (!releases.empty() && ImGui::CollapsingHeader("What's new")) {
@@ -941,6 +1004,7 @@ int main(int argc, char** argv) {
   g_dir = exe_dir();
   host::g_log = std::fopen((g_dir + "/launcher.log").c_str(), "w");
   load_ini();
+  if (argc > 1 && std::strcmp(argv[1], "--update") == 0) return update_from_command_line();
   // Steam Game Mode: open the game directly with the saved ISO, CPU compatibility choice,
   // controller/card paths and replay preference, without creating a launcher window.
   if (argc > 1 && std::strcmp(argv[1], "--play") == 0) {
@@ -1130,6 +1194,7 @@ int main(int argc, char** argv) {
     }
     ImGui::EndChild();
     ImGui::TextDisabled("%s", status_text().c_str());
+    update_prompt();
     if (!g_crash_offer.empty()) ImGui::OpenPopup("Crash report");
     if (ImGui::BeginPopupModal("Crash report", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
       ImGui::TextUnformatted(g_crash_offer.c_str());

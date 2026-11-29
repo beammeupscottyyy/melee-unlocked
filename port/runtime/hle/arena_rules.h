@@ -4,7 +4,15 @@
 // so every function here is deterministic and checks what it is given.
 //
 // The ring holds the fighters: two in singles (slots 0 and 1), four in doubles (team A in slots 0 and
-// 1, team B in slots 2 and 3), three or four in a free-for-all (slots 0 to 3, each their own team).
+// 1, team B in slots 2 and 3), three or four in a free-for-all (slots 0 to 3, each their own team); in a
+// room every build of which reads wire 5 (`wide`), up to six in a free-for-all, and Teams: four to six
+// fighters whose team colours on the select make the format (2v2, 3v3, 2v2v2).
+//
+// A couch player (owner 11-28) is a person on another member's PC: an extra controller plugged into it.
+// They are a member with that owner (bot_of) and kCouch as their pro, play from the owner's machine
+// (its second port, or its only one while the owner sits out), and count as a player everywhere a
+// player counts: the ring, the line, winner stays and take turns. A machine fields at most two
+// fighters (its own port and one partner), never both sides of a singles ring.
 // The line holds members waiting to play, front first. Everyone else is watching. The lineup
 // changes only when a game ends.
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -24,8 +32,10 @@ constexpr uint8_t kNone = 0xFF;
 // A Slippi connect code: 10 at most, upper case. A YouGame room's members are YouGame player ids (no '#'), kept
 // whole and as they are, up to kMaxId: the room's games find each fighter by that id (11-24 production).
 constexpr size_t kMaxCode = 10, kMaxId = 40, kMaxName = 31;
-constexpr int kRingMax = 4;
+constexpr int kRingMax = 6;         // slots in the ring (wire 5; builds before it read 4)
+constexpr int kRingMaxLegacy = 4;   // the ring's slots on wires 2 to 4
 constexpr int kFfaMin = 3;   // a free-for-all needs this many fighters
+constexpr int kTeamsMin = 4; // Teams needs this many (two teams of two at least)
 
 enum class Mode : uint8_t {
   WinnerStays = 0,   // the losers go to the back of the line, the front of the line plays the winners
@@ -34,10 +44,11 @@ enum class Mode : uint8_t {
 };
 enum class Answer : uint8_t { No = 0, Yes = 1, YesAndPlayWinner = 2 };
 enum class Role : uint8_t { Absent, Fighter, InLine, Watching };
-// What the ring plays: the room's one "Match" setting (Singles | Doubles | Free-for-all).
-enum class Ring : uint8_t { Singles = 0, Doubles = 1, Ffa = 2 };
-constexpr uint8_t kRingKinds = 3;
-const char* ring_name(Ring kind);   // "Singles", "Doubles", "Free-for-all"
+// What the ring plays: the room's one "Match" setting (Singles | Doubles | Free-for-all | Teams). Teams only
+// in a `wide` room.
+enum class Ring : uint8_t { Singles = 0, Doubles = 1, Ffa = 2, Teams = 3 };
+constexpr uint8_t kRingKinds = 4;
+const char* ring_name(Ring kind);   // "Singles", "Doubles", "Free-for-all", "Teams"
 
 struct Member {
   uint8_t id = kNone;
@@ -57,8 +68,13 @@ struct Member {
 // rather than a model on its owner's machine. Only in rooms every build of which reads wire 4.
 constexpr uint8_t kPro20xx = 0x0F;
 constexpr uint8_t kBotLevelMin = 1, kBotLevelMax = 9;
-inline bool is_bot(const Member& m) { return m.bot_of != kNone; }
+// A couch player: a person on the owner's PC (their extra controller), not a model. Only in `wide` rooms.
+constexpr uint8_t kCouch = 0x0E;
+inline bool is_bot(const Member& m) { return m.bot_of != kNone; }   // a member with no machine of its own
+inline bool is_couch(const Member& m) { return is_bot(m) && m.pro == kCouch; }
 inline bool is_cpu_bot(const Member& m) { return is_bot(m) && m.pro == kPro20xx; }
+inline bool is_ai(const Member& m) { return is_bot(m) && !is_couch(m); }   // a Pro AI or a 20XX CPU
+inline bool is_player(const Member& m) { return !is_bot(m) || is_couch(m); }   // a person, on their own PC or a couch
 constexpr int kMinPeople = 2;   // a match needs two machines: a ring with Pro AIs needs two people in it
 
 struct Room {
@@ -69,9 +85,12 @@ struct Room {
   // carries it). Off: Free-for-all cannot be proposed, and a ring that would fall back to it goes
   // to singles instead.
   bool ffa_allowed = false;
+  // Every member's build reads wire 5 (the host's word, from the hellos): couch players, Teams and rings of
+  // five and six. Off: none of them, and a free-for-all holds four.
+  bool wide = false;
   std::vector<Member> members;         // in the order they joined
-  uint8_t ring[kRingMax] = {kNone, kNone, kNone, kNone};
-  uint16_t tenure[kRingMax] = {0, 0, 0, 0};   // games in a row each has finished in the ring
+  uint8_t ring[kRingMax] = {kNone, kNone, kNone, kNone, kNone, kNone};
+  uint16_t tenure[kRingMax] = {0, 0, 0, 0, 0, 0};   // games in a row each has finished in the ring
   std::vector<uint8_t> line;           // waiting to play, front first
   uint32_t games = 0;                  // games finished with a winner
   uint8_t streak_id = kNone;           // the member (singles, free-for-all) or team leader (doubles) on a streak
@@ -100,13 +119,23 @@ bool set_character(Room& room, uint8_t id, uint8_t character, uint8_t costume);
 Role role(const Room& room, uint8_t id);
 inline bool doubles(const Room& r) { return r.kind == Ring::Doubles; }
 inline bool ffa(const Room& r) { return r.kind == Ring::Ffa; }
-int ring_size(const Room& room);                   // slots the ring has: 2 singles, 4 doubles and free-for-all
+inline bool teams(const Room& r) { return r.kind == Ring::Teams; }
+// Slots the ring has: 2 singles, 4 doubles, 4 a free-for-all (6 in a wide room), 6 Teams.
+int ring_size(const Room& room);
+// The machine a member plays from: their owner's for a Pro AI or a couch player, their own otherwise.
+uint8_t machine_of(const Room& room, uint8_t id);
+int machines_in_ring(const Room& room);            // different machines among the fighters
+int players(const Room& room);                     // people, couch players included (no Pro AIs)
+uint8_t couch_of(const Room& room, uint8_t owner); // the owner's couch player, kNone
+uint8_t partner_of(const Room& room, uint8_t owner); // the owner's one partner: a Pro AI or a couch player, kNone
 int fighters(const Room& room);                    // slots holding a member
 // The ring can play: every slot filled, or in a free-for-all at least kFfaMin filled and nobody waiting
 // for an open slot.
 bool ring_ready(const Room& room);
 int ring_slot(const Room& room, uint8_t id);       // the slot, or -1
-int team_of_slot(const Room& room, int slot);      // singles and free-for-all: the slot; doubles: 0 for slots 0-1, 1 for 2-3
+// Singles and free-for-all: the slot; doubles: 0 for slots 0-1, 1 for 2-3; Teams: the slot's team as the ring
+// begins (0 for the first half of the fighters, 1 for the rest; the colours on the select decide the match).
+int team_of_slot(const Room& room, int slot);
 int line_place(const Room& room, uint8_t id);      // 0 is next, -1 not in line
 uint8_t owner(const Room& room);                   // the lowest id present, kNone in an empty room
 uint8_t next_up(const Room& room);                 // who comes in at the next change, kNone if nobody
@@ -133,6 +162,13 @@ bool leave(Room& room, uint8_t id);
 // A person adds their Pro AI (one each, the room's new features on: ffa_allowed), or takes it away.
 // The Pro AI's id, kNone when refused. `character` is Slippi's external id.
 uint8_t add_bot(Room& room, uint8_t owner, uint8_t character, uint8_t pro, uint8_t level = kBotLevelMax);
+// A couch player joins on the owner's PC (a `wide` room, one per owner, no Pro AI of theirs in: the machine's
+// second port is one or the other). Their id, kNone when refused; `why` says why in the panel's words.
+uint8_t add_couch(Room& room, uint8_t owner, std::string* why = nullptr);
+bool remove_couch(Room& room, uint8_t owner);
+// Every build reads wire 5 (the host's word). Turning it off takes the couch players out, ends Teams and
+// takes a ring of five or six back to what four can play.
+bool set_wide(Room& room, bool wide);
 bool has_cpu_bot(const Room& room);                 // a 20XX CPU among the members
 bool remove_bot(Room& room, uint8_t owner);
 uint8_t bot_of(const Room& room, uint8_t owner);   // the person's Pro AI, kNone
@@ -161,13 +197,18 @@ bool game_start(Room& room);
 // winner_team: the winning team (doubles 0 or 1), the winning slot (singles 0 or 1, free-for-all 0 to
 // 3), or kNone for a game with no winner (quit out, lost connection): nothing moves then.
 bool game_end(Room& room, uint8_t winner_team);
+// A game whose winners are named by ring slot (bit per slot): Teams, where the colours on the select made the
+// teams. 0: no winner. Fighters not named lost.
+bool game_end_slots(Room& room, uint8_t winner_slots);
 
 // ---- wire form ----
 // Wire 2 is what builds before free-for-all read: it carries no ring kind beyond doubles, so a room
 // encoded for them must not be a free-for-all (the host keeps ffa_allowed off while such a build is
 // in the room). Wire 3 adds the kind, the proposed kind, ffa_allowed and each member's Pro AI owner and
-// pro. Wire 4 adds each member's bot level, and a bot's pro may be kPro20xx (a 20XX CPU). decode reads all three.
-constexpr uint8_t kWireLegacy = 2, kWireFfa = 3, kWireVersion = 4;
+// pro. Wire 4 adds each member's bot level, and a bot's pro may be kPro20xx (a 20XX CPU). Wire 5 has six ring
+// slots, the wide flag, Teams and couch players (pro kCouch). decode reads all four. A room is encoded for an
+// older wire only while it has none of what that wire lacks (the host keeps it so).
+constexpr uint8_t kWireLegacy = 2, kWireFfa = 3, kWireLevels = 4, kWireWide = 5, kWireVersion = 5;
 std::vector<uint8_t> encode(const Room& room, uint8_t version = kWireVersion);
 bool decode(const uint8_t* data, size_t size, Room& out);
 

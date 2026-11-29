@@ -97,6 +97,11 @@ void submit_acknowledge_failure();
 // Warm-up room: go to Training from the online character select (the button), or back to the select.
 void submit_warmup();
 void submit_warmup_return();
+// Picture in picture + warm up (a Lobby's match, owner 11-28): the warm-up straight into Training against Fight a
+// pro's Fox specialist, playing, with the Fight a pro menu open over it (the pro for the last opponent's character when its
+// AI is missing). take_open_fight_a_pro: true once when that menu should open (the overlay opens it).
+void submit_warmup_pro();
+bool take_open_fight_a_pro();
 // The ARENA card on the YouGame Friends lobby's select (slippi_arena FromFriends): to the online select.
 void submit_arena_from_friends();
 // A launcher room starts on Direct's character select, before opening its arena.

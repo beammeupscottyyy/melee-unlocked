@@ -1065,6 +1065,8 @@ class D3D12Backend : public Backend {
   float rtx_projection_[16]{};        // the first scene draw's unjittered projection (row major)
   D3D12_VIEWPORT rtx_viewport_{};     // and its viewport, in EFB pixels
   bool rtx_have_camera_ = false;
+  bool rtx_camera_widened_ = false;  // rtx_projection_ came from a draw True widescreen widens
+  bool rtx_lens_logged_ = false;     // the one-time log line when a later draw gave the lens
   bool rtx_build_scene();
   // Persistent caches (opts_.shader_cache): compiled shader blobs as files, pipelines in a D3D12
   // pipeline library the cache saver serializes while the game runs (start_cache_saver). First
@@ -4032,6 +4034,7 @@ void D3D12Backend::rtx_begin_present(const Frame& frame) {
   rtx_capture_ = false;
   rtx_gbuffer_ = false;
   rtx_have_camera_ = false;
+  rtx_camera_widened_ = false;
   // Whether the present before this one wrote the G-buffer (any present that returns early here did not).
   const bool gbuffer_last = rtx_gbuffer_last_;
   rtx_gbuffer_last_ = false;
@@ -4207,12 +4210,21 @@ void D3D12Backend::rtx_record_draw(const Frame& frame, const DrawCall& dc, D3D12
   // ray-traced scene it would enclose its model and shadow, occlude and darken everything inside it.
   if (dc.bp.cullmode() == 2) { ++rtx_hull_draws_; return; }
   if (&dc < frame.draws.data() || &dc >= frame.draws.data() + frame.draws.size()) return;
-  if (!rtx_have_camera_) {
-    // Primary rays (the debug view) are cast through exactly the projection and viewport the raster
-    // drew the scene with, sub-frame zoom included.
+  // Primary rays (the debug view) are cast through exactly the projection and viewport the raster
+  // drew the scene with, sub-frame zoom included. The lens is a draw of the world's: under True
+  // widescreen a backdrop plane (Final Destination's and most stages' sky, drawn first) keeps the
+  // authored 73:60 projection, and pixels unprojected through it put every traced reflection and
+  // shadow 1.46 times too far from the picture's centre at 16:9 (Stache, B-1558).
+  const bool widened = true_widescreen_widens(dc);
+  if (!rtx_have_camera_ || (widened && !rtx_camera_widened_)) {
+    if (rtx_have_camera_ && !rtx_lens_logged_) {
+      rtx_lens_logged_ = true;
+      host::log("rtx: True widescreen lens from frame draw %zu, not the unwidened first draw", (size_t)(&dc - frame.draws.data()));
+    }
     build_projection(dc, rtx_projection_, override_matrices && override_matrices->has_projection ? override_matrices->projection : nullptr);
     rtx_viewport_ = viewport;
     rtx_have_camera_ = true;
+    rtx_camera_widened_ = widened;
   }
   RtxDrawInput in;
   in.vertices = vertices;

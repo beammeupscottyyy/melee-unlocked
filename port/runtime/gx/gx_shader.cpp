@@ -872,6 +872,17 @@ static bool is_nametag_layer(const float* p) {
          std::fabs(p[4] + 1.0f / 32767.9f) < 2e-6f;
 }
 
+// Whether build_projection widens this draw's projection for True widescreen: perspective draws of the world
+// in the full picture, not the backdrop planes, the layers authored to fill or pin to the screen, or the small
+// render-to-texture views (the reasons are in build_projection).
+bool true_widescreen_widens(const DrawCall& dc) {
+  const float* vp = (const float*)&dc.xf_regs[0x1A];
+  const float* authored_proj = (const float*)&dc.xf_regs[0x20];
+  return dc.xf_regs[0x26] == 0 && g_true_widescreen.load(std::memory_order_relaxed) &&
+         std::fabs(vp[0]) >= 320.0f && std::fabs(vp[1]) >= 240.0f && !dc.frustum_backdrop &&
+         !is_authored_fullscreen(authored_proj) && !is_authored_screen_pinned(authored_proj);
+}
+
 void build_projection(const DrawCall& dc, float m[16], const float* override_projection) {
   const float* vp = (const float*)&dc.xf_regs[0x1A];
   const float* authored_proj = (const float*)&dc.xf_regs[0x20];
@@ -905,11 +916,9 @@ void build_projection(const DrawCall& dc, float m[16], const float* override_pro
     // FoD's 80x60 mirrored view is projected onto the water with the game's own
     // (unwidened) texture matrix. Widening that view independently makes the image
     // disagree with those coordinates and clamps its outer pixels across the water.
-    const bool full_viewport = std::fabs(vp[0]) >= 320.0f && std::fabs(vp[1]) >= 240.0f;
     // A backdrop plane that exactly fills the authored frustum (DrawCall::frustum_backdrop) keeps that
     // projection too: widened, Poke Floats' sky gradient covered only the middle 4:3 of the picture.
-    if (g_true_widescreen.load(std::memory_order_relaxed) && full_viewport && !dc.frustum_backdrop &&
-        !is_authored_fullscreen(authored_proj) && !is_authored_screen_pinned(authored_proj)) {
+    if (true_widescreen_widens(dc)) {
       const float widen = g_true_widen.load(std::memory_order_relaxed);   // 16:9: (73/60) * (320/219) == 16/9
       for (int i = 0; i < 4; ++i) m[i] *= widen;
       if (widen < 219.0f / 320.0f - 1e-6f && g_css_scene.load(std::memory_order_relaxed)) stretch_css_band(dc, m, widen);

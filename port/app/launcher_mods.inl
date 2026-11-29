@@ -44,7 +44,7 @@ bool offered_here(const CatalogMod& m) {
 }
 // Game plugins (kind "plugin", runtime/host/mu_plugin.h): built in, never in the published list, which launchers
 // from before this kind would refuse whole. A published list replaces the rest; these stay. Get needs the
-// pinned SHA-256 of the release zip (a plugin is code the game runs): SHFFL 1.0.0, published 11-28.
+// pinned SHA-256 of the release zip (a plugin is code the game runs): SHFFL 1.0.1, published 11-28 (1.0.0: a null in a service answer stopped the game).
 std::vector<CatalogMod> plugin_catalog() {
   std::vector<CatalogMod> mods; std::string error;
   catalog_core::parse(R"plugins({
@@ -57,15 +57,15 @@ std::vector<CatalogMod> plugin_catalog() {
       "license": "GPL-2.0-or-later",
       "page": "https://github.com/Hero88go/melee-unlocked-shffl",
       "repo": "Hero88go/melee-unlocked-shffl",
-      "tag": "v1.0.0",
+      "tag": "v1.0.1",
       "asset_pattern": "SHFFL.zip",
       "kind": "plugin",
       "folder": "SHFFL",
       "one_click": true,
       "policy": "licensed",
-      "version": "1.0.0",
-      "url": "https://github.com/Hero88go/melee-unlocked-shffl/releases/download/v1.0.0/SHFFL.zip",
-      "sha256": "7b0e6d780a0ebd5959c62e886a35ef87c3d6d3296d47543e668daf9f0c0d438d"
+      "version": "1.0.1",
+      "url": "https://github.com/Hero88go/melee-unlocked-shffl/releases/download/v1.0.1/SHFFL.zip",
+      "sha256": "2fa39104a93abab9d2439c0cb4caaabf0d7a4cd5193c8cf06c96c7b9ba941d80"
     }
   ]
 })plugins", &mods, &error);

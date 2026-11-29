@@ -112,5 +112,6 @@ void set_true_widescreen(bool on, float aspect = 16.0f / 9.0f);   // aspect: the
 float true_widescreen_factor();   // the x scale widened draws get (219/320 at 16:9)
 bool true_widescreen_active();   // what the renderer is doing now (True 16:9 on and the Slippi code off)
 float true_widen();   // the factor True widescreen scales a widened projection's x row by (219/320 at 16:9)
+bool true_widescreen_widens(const DrawCall& dc);   // build_projection widens this draw (the world, not backdrops)
 
 }  // namespace gx

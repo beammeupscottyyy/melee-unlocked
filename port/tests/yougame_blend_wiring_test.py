@@ -161,6 +161,15 @@ class BlendWiringTest(unittest.TestCase):
         self.assertNotIn("CheckOnlineCompatibility", self.blend)
         self.assertLess(check.index("if (version < 0)"), check.index("openSlippiTicket("))
 
+    def test_update_refusal_keeps_slippi_searching(self):
+        # Owner 11-28: a release never stops anyone playing. YouGame's update_required ends only YouGame's side
+        # while Slippi's runs or can still start; the whole search stops only when YouGame was searching alone.
+        helper = self.blend.split("yg.result = std::async(", 1)[1].split("enum class Slippi", 1)[0]
+        soft = helper.index("if (match.update_required && !coord.yougame_only()) {")
+        self.assertIn("match.update_required = false;", helper[soft:soft + 400])
+        self.assertLess(soft, helper.index("coord.stop();"))
+        self.assertIn("} else if (match.update_required) {", helper)
+
     def test_every_way_out_ends_both_sides(self):
         # YouGame's side is joined by its holder's destructor, declared after what it uses.
         helper = self.blend.split("struct Helper {", 1)[1].split("} yg;", 1)[0]

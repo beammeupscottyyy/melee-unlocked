@@ -78,6 +78,13 @@ void mu_mex_boot(void)
         check(host_view == 0, "menu uses the offline view before m-ex registry load");
     }
 }
+static int audio_follow_releases = -1, audio_follow_view = -1;
+void mu_audio_follow_view(void)
+{
+    check(releases == resets, "sound follows the view after the archive release and reset, never between them");
+    audio_follow_releases = releases;
+    audio_follow_view = host_view;
+}
 void mu_tmce_boot(void) {}
 int mu_tmce_active(void) { return 0; }
 void mu_tmce_ev_scene_lists(int active) { (void) active; }
@@ -124,6 +131,8 @@ int main(void)
     runGameMode(next);
     check(releases == 1 && resets == 1 && strcmp(callbacks, "AUDRBU") == 0,
           "old unload, full release/reset, new load callback order");
+    check(audio_follow_releases == 1 && audio_follow_view == 1,
+          "the sound scripts and banks are checked against the retail view at the major that applies it");
 
     callbacks[0] = '\0'; callback_count = 0;
     runGameMode(GM_HANYU_CSS);
@@ -153,6 +162,8 @@ int main(void)
     runGameMode(GM_MENU);
     check(releases == 4 && resets == 4 && strcmp(callbacks, "DRMU") == 0 && host_view == 0,
           "online-to-menu return selects mod view and resets before any menu load");
+    check(audio_follow_releases == 4 && audio_follow_view == 0,
+          "back in the menu the sound scripts and banks are checked against the mod view");
 
     callbacks[0] = '\0'; callback_count = 0;
     next_view = 1;

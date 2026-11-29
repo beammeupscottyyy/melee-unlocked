@@ -776,15 +776,19 @@ TEST(links_in_doubles_connect_all_four_players) {
 // singles, and a ring with a Pro AI has two people in it.
 bool bots_seated_right(const Room& r) {
   if (r.in_game) return true;
-  int people_in = 0, bots_in = 0;
+  int bots_in = 0;
+  std::map<uint8_t, int> per_machine;
   for (int s = 0; s < ring_size(r); ++s) {
     const Member* m = find(r, r.ring[s]);
     if (!m) continue;
-    if (!is_bot(*m)) { ++people_in; continue; }
+    if (!is_cpu_bot(*m)) ++per_machine[machine_of(r, m->id)];   // a 20XX CPU is no PC's pad
+    if (!is_bot(*m)) continue;
     ++bots_in;
-    if (r.kind == Ring::Singles || ring_slot(r, m->bot_of) < 0) return false;
+    if (is_ai(*m) && (r.kind == Ring::Singles || (!is_cpu_bot(*m) && ring_slot(r, m->bot_of) < 0))) return false;
   }
-  return bots_in == 0 || people_in >= kMinPeople;
+  // A machine fields two at most, one in singles.
+  for (const auto& [mach, n] : per_machine) if (n > (r.kind == Ring::Singles ? 1 : 2)) return false;
+  return bots_in == 0 || machines_in_ring(r) >= kMinPeople;
 }
 Room two_people_ffa_ok() {
   Room r = room_of(2);
@@ -903,6 +907,7 @@ TEST(random_operations_keep_the_room_valid) {
   for (uint32_t seed = 1; seed <= 40; ++seed) {
     std::mt19937 rng(seed);
     Room r;
+    if (seed % 2) set_wide(r, true);   // odd seeds: wire 5 rooms, couch players and Teams too
     int next_code = 0;
     for (int step = 0; step < 600; ++step) {
       const uint32_t before = r.rev;
@@ -913,7 +918,13 @@ TEST(random_operations_keep_the_room_valid) {
       Room prior = r;
       switch (op) {
         case 0: { char code[16]; std::snprintf(code, sizeof code, "P%d#1", next_code++); changed = join(r, code, "P") != kNone; break; }
-        case 1: changed = (rng() % 4 == 0) && leave(r, id); break;
+        case 1:
+          // As the room's host does (apply_action Leave): a fighter who leaves mid-game ends that game first.
+          if (rng() % 4 == 0) {
+            if (r.in_game && ring_slot(r, id) >= 0) game_end(r, kNone);
+            changed = leave(r, id) || r.rev != before;
+          }
+          break;
         case 2: changed = set_mode(r, (Mode)(rng() % 3)); break;
         case 3: changed = toggle_line(r, id); break;
         case 4: changed = ask(r, id); break;
@@ -925,6 +936,10 @@ TEST(random_operations_keep_the_room_valid) {
         case 11: changed = (rng() % 8 == 0) && set_ffa_allowed(r, rng() % 4 != 0); break;
         case 14: changed = add_bot(r, id, (uint8_t)(rng() % 26), (uint8_t)(rng() % 5)) != kNone; break;
         case 15: changed = (rng() % 3 == 0) && remove_bot(r, id); break;
+        case 12: changed = seed % 2 ? (rng() % 2 ? add_couch(r, id) != kNone : remove_couch(r, id))
+                                    : (rng() % 10 == 0) && set_wide(r, rng() % 3 != 0); break;
+        case 13: changed = (seed % 2) && (rng() % 2 ? propose_switch(r, id, Ring::Teams)
+                                                    : game_end_slots(r, (uint8_t)(rng() % 64))); break;
         default: changed = game_end(r, (uint8_t)(rng() % 3 == 0 ? kNone : rng() % 4)); break;
       }
       CHECK(valid(r));
@@ -1035,6 +1050,166 @@ TEST(hand_reaches_the_card) {
   CHECK(at_side(2, 24.3f, false) && !at_side(2, 24.0f, false));
   CHECK(at_side(2, 25.4f, true) && !at_side(2, 24.8f, true));
   CHECK(at_side(1, -30.6f, false) && !at_side(1, -30.6f, true));
+}
+
+// ---- couch players and Teams (owner 11-28) ----
+Room wide_room(int n) {
+  Room r = room_of(n);
+  set_ffa_allowed(r, true);
+  set_wide(r, true);
+  return r;
+}
+// A couch player joins only a wide room, one per PC, never beside their owner's Pro AI.
+TEST(couch_needs_wide_and_one_per_pc) {
+  Room r = room_of(2);
+  std::string why;
+  CHECK(add_couch(r, 0, &why) == kNone && why.find("latest") != std::string::npos);
+  set_ffa_allowed(r, true);
+  set_wide(r, true);
+  const uint8_t c = add_couch(r, 0, &why);
+  CHECK(c != kNone && find(r, c)->name == "HERO P2" && is_couch(*find(r, c)) && machine_of(r, c) == 0);
+  CHECK(add_couch(r, 0, &why) == kNone && why.find("One extra") != std::string::npos);
+  CHECK(add_bot(r, 0, 2, 3) == kNone);   // the PC's second port is the couch player's
+  CHECK(players(r) == 3 && people(r) == 2);
+  CHECK(remove_couch(r, 0) && players(r) == 2);
+  CHECK(add_bot(r, 0, 2, 3) != kNone);
+  CHECK(add_couch(r, 0, &why) == kNone && why.find("Pro AI") != std::string::npos);
+  CHECK(valid(r));
+}
+// Singles: the couch pair never fight each other; they take turns against the others.
+TEST(couch_takes_turns_in_singles) {
+  Room r = wide_room(2);   // HERO 0, WISE 1
+  const uint8_t c = add_couch(r, 0);   // HERO P2
+  CHECK(ring_ids(r) == (std::vector<uint8_t>{0, 1}) && r.line == std::vector<uint8_t>{c});
+  win(r, 0);   // HERO beats WISE: WISE out, the couch player may not face HERO, so WISE stays in
+  CHECK(r.ring[0] == 0 && machine_of(r, r.ring[1]) != 0);
+  win(r, 1);   // WISE beats HERO: HERO out, the couch player comes in against WISE
+  CHECK(ring_slot(r, c) >= 0 && ring_slot(r, 1) >= 0 && ring_slot(r, 0) < 0);
+  CHECK(ring_ready(r));
+  win(r, 1);   // WISE beats HERO P2: HERO back in
+  CHECK(ring_slot(r, 0) >= 0 && ring_slot(r, 1) >= 0 && line_place(r, c) >= 0);
+  CHECK(bots_seated_right(r) && valid(r));
+}
+// Four players on three PCs: doubles puts the couch pair on one team.
+TEST(couch_pair_one_team_in_doubles) {
+  Room r = wide_room(3);   // HERO 0, WISE 1, PEACE 2
+  const uint8_t c = add_couch(r, 0);
+  CHECK(propose_switch(r, 0, Ring::Doubles));
+  for (uint8_t v : switch_voters(r)) vote_switch(r, v, true);
+  CHECK(doubles(r) && fighters(r) == 4 && ring_ready(r));
+  CHECK(team_of_slot(r, ring_slot(r, 0)) == team_of_slot(r, ring_slot(r, c)));
+  win(r, 1);
+  CHECK(team_of_slot(r, ring_slot(r, 0)) == team_of_slot(r, ring_slot(r, c)));
+  CHECK(valid(r) && bots_seated_right(r));
+}
+// One PC alone (a person and their couch player) is no online match.
+TEST(couch_pair_alone_is_no_match) {
+  Room r = wide_room(1);
+  add_couch(r, 0);
+  CHECK(!ring_ready(r) && machines_in_ring(r) <= 1);
+}
+// Teams: six players make one ring of six; its winners are named by slot.
+TEST(teams_of_six_by_slot) {
+  Room r = wide_room(6);
+  CHECK(!switch_offered(room_of(6), Ring::Teams));   // not without wire 5
+  CHECK(switch_offered(r, Ring::Teams));
+  CHECK(propose_switch(r, 0, Ring::Teams));
+  for (uint8_t v : switch_voters(r)) vote_switch(r, v, true);
+  CHECK(teams(r) && fighters(r) == 6 && ring_ready(r) && ring_size(r) == 6);
+  // 2v2v2: slots 0 and 3 win.
+  CHECK(game_start(r));
+  CHECK(game_end_slots(r, 0x09));
+  CHECK(find(r, 0)->wins == 1 && find(r, 3)->wins == 1 && find(r, 1)->losses == 1);
+  CHECK(r.games == 1 && valid(r));
+  const std::vector<uint8_t> bytes = encode(r);
+  Room back;
+  CHECK(decode(bytes.data(), bytes.size(), back) && same(back, r) && back.wide);
+}
+// Eight in a Teams lobby: winner stays sends the losers to the line and the line's front comes in.
+TEST(teams_winner_stays_with_eight) {
+  Room r = wide_room(8);
+  propose_switch(r, 0, Ring::Teams);
+  for (uint8_t v : switch_voters(r)) vote_switch(r, v, true);
+  CHECK(fighters(r) == 6 && r.line.size() == 2);
+  CHECK(game_start(r));
+  const uint8_t winners = 0x07;   // slots 0-2
+  std::vector<uint8_t> before = ring_ids(r);
+  CHECK(game_end_slots(r, winners));
+  for (int s = 0; s < 3; ++s) CHECK(r.ring[s] == before[(size_t)s]);
+  int newcomers = 0;
+  for (int s = 3; s < 6; ++s) newcomers += r.ring[s] == 6 || r.ring[s] == 7;
+  CHECK(newcomers == 2 && r.line.size() == 2);
+  CHECK(valid(r));
+}
+// A free-for-all of six in a wide room; four without it.
+TEST(ffa_of_six_when_wide) {
+  Room narrow = room_of(6);
+  set_ffa_allowed(narrow, true);
+  propose_switch(narrow, 0, Ring::Ffa);
+  for (uint8_t v : switch_voters(narrow)) vote_switch(narrow, v, true);
+  CHECK(ffa(narrow) && fighters(narrow) == 4);
+  Room r = wide_room(6);
+  propose_switch(r, 0, Ring::Ffa);
+  for (uint8_t v : switch_voters(r)) vote_switch(r, v, true);
+  CHECK(ffa(r) && fighters(r) == 6 && ring_ready(r));
+  win(r, r.ring[4]);
+  CHECK(r.games == 1 && find(r, r.ring[4] == kNone ? 0 : r.ring[4]) != nullptr && valid(r));
+  // Five: a free-for-all of five plays.
+  Room five = wide_room(5);
+  propose_switch(five, 0, Ring::Ffa);
+  for (uint8_t v : switch_voters(five)) vote_switch(five, v, true);
+  CHECK(ffa(five) && fighters(five) == 5 && ring_ready(five));
+}
+// Teams with couch pairs: three PCs of two each make 3v3 or 2v2v2 from three machines.
+TEST(teams_from_three_couch_pairs) {
+  Room r = wide_room(3);
+  for (uint8_t o = 0; o < 3; ++o) CHECK(add_couch(r, o) != kNone);
+  CHECK(players(r) == 6 && people(r) == 3);
+  CHECK(propose_switch(r, 0, Ring::Teams));
+  for (uint8_t v : switch_voters(r)) vote_switch(r, v, true);
+  CHECK(teams(r) && fighters(r) == 6 && ring_ready(r) && machines_in_ring(r) == 3);
+  CHECK(valid(r) && bots_seated_right(r));
+}
+// An older build arriving turns wide off: the couch players go, a Teams ring falls back to what four play.
+TEST(wide_off_takes_couch_and_teams_away) {
+  Room r = wide_room(6);
+  add_couch(r, 0);
+  propose_switch(r, 0, Ring::Teams);
+  for (uint8_t v : switch_voters(r)) vote_switch(r, v, true);
+  CHECK(teams(r));
+  CHECK(set_wide(r, false));
+  CHECK(!teams(r) && fighters(r) <= 4 && couch_of(r, 0) == kNone && valid(r));
+  const std::vector<uint8_t> old = encode(r, kWireLevels);
+  Room back;
+  CHECK(decode(old.data(), old.size(), back));
+}
+// Teams needs four: under it, a free-for-all of three, or singles.
+TEST(teams_falls_back_under_four) {
+  Room r = wide_room(4);
+  propose_switch(r, 0, Ring::Teams);
+  for (uint8_t v : switch_voters(r)) vote_switch(r, v, true);
+  CHECK(teams(r) && fighters(r) == 4 && ring_ready(r));
+  leave(r, 3);
+  CHECK(ffa(r) && fighters(r) == 3);
+}
+
+// Owner 11-28: a person who comes in takes a bot's seat at the next game (watching the one on now), the bot on the
+// team with fewer people first; a fourth takes the last bot's.
+TEST(joiners_replace_bots_between_games) {
+  Room r = two_people_ffa_ok();   // HERO 0, WISE 1
+  const uint8_t a = add_bot(r, 0, 2, 3), b = add_bot(r, 1, 20, 0);
+  CHECK(propose_switch(r, 0, Ring::Doubles));
+  for (uint8_t v : switch_voters(r)) vote_switch(r, v, true);
+  CHECK(doubles(r) && fighters(r) == 4);
+  CHECK(game_start(r));
+  const uint8_t c = join(r, "PEACE#102", "PEACE");
+  CHECK(line_place(r, c) == 0 && ring_slot(r, a) >= 0 && ring_slot(r, b) >= 0);   // watches the game on now
+  CHECK(game_end(r, 0));
+  CHECK(ring_slot(r, c) >= 0);
+  CHECK((ring_slot(r, a) < 0) != (ring_slot(r, b) < 0));   // one bot stepped out for them
+  const uint8_t d = join(r, "NOVA#103", "NOVA");   // between games: at once
+  CHECK(ring_slot(r, d) >= 0 && ring_slot(r, a) < 0 && ring_slot(r, b) < 0);
+  CHECK(fighters(r) == 4 && valid(r) && bots_seated_right(r));
 }
 
 int main() {

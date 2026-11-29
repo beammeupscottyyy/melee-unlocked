@@ -97,7 +97,10 @@ class GameStateWiring(unittest.TestCase):
     def test_states_from_the_scene_every_retrace(self):
         practice = source("port/runtime/hle/native_practice.cpp")
         tick = body(practice, "\nvoid tick() {")
-        self.assertTrue(tick.lstrip().startswith("report_game_state();"), "before every early return")
+        # Chat pumps first (every frame, any scene); the game state is next, still before every early return.
+        lead = tick.lstrip()
+        if lead.startswith("slippi::online::chat_pump();"): lead = lead.split("\n", 1)[1].lstrip()
+        self.assertTrue(lead.startswith("report_game_state();"), "before every early return")
         # Every retrace in every mode: host::retrace() polls the Slippi options unconditionally, and the
         # Source Port's branch of that poll (host::game_image, offline Training/VS/1P/menus included)
         # ticks the practice bridge before it returns.

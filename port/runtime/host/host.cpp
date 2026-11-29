@@ -23,6 +23,7 @@
 #include "guest_heap_trace.h"
 #include "disc_fst_paths.h"
 #include "startup_clock.h"
+#include "restart_args.h"
 #include <windows.h>
 #include <psapi.h>
 #include <bcrypt.h>
@@ -1390,12 +1391,29 @@ void request_user_exit() {
 }
 static void (*g_before_restart)() = nullptr;
 void set_before_restart(void (*hook)()) { g_before_restart = hook; }
+static std::vector<source_port::restart_args::Pair> g_restart_without;   // restart_without
+void restart_without(const std::string& flag, const std::filesystem::path& path, bool without) {
+  std::error_code ec;
+  const std::filesystem::path full = std::filesystem::absolute(path, ec);
+  const std::wstring wflag(flag.begin(), flag.end()), value = (ec ? path : full).wstring();
+  std::vector<source_port::restart_args::Pair> kept;
+  for (auto& p : g_restart_without)
+    if (!(p.first == wflag && source_port::restart_args::same_path(p.second, value, L""))) kept.push_back(p);
+  if (without) kept.push_back({wflag, value});
+  g_restart_without = std::move(kept);
+}
 void request_restart(const std::string& extra_arguments) {
   // Start the replacement first and only then ask for a clean shutdown: if the launch fails there
   // is nothing to recover to, so the running game is left alone rather than closed into nothing.
   wchar_t exe[MAX_PATH];
   if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) { log("restart: cannot find this executable"); return; }
   std::wstring cmd = GetCommandLineW();
+  if (!g_restart_without.empty()) {
+    std::error_code ec;
+    const std::wstring before = cmd;
+    cmd = source_port::restart_args::without_pairs(cmd, g_restart_without, std::filesystem::current_path(ec).wstring());
+    if (cmd != before) log("restart: the mods switched off on the Mods page are left out of the new command line");
+  }
   if (!extra_arguments.empty()) cmd += L" " + std::wstring(extra_arguments.begin(),extra_arguments.end());
   // The replacement reads the shader and pipeline caches as it starts: write them first.
   ::gx::cache_store::flush_all("relaunch", std::chrono::milliseconds(3000));

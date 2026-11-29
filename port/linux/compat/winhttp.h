@@ -72,6 +72,9 @@ BOOL WinHttpQueryDataAvailable(HINTERNET request, LPDWORD available);
 BOOL WinHttpReadData(HINTERNET request, LPVOID buffer, DWORD size, LPDWORD read);
 BOOL WinHttpCloseHandle(HINTERNET handle);
 void WinHttpSetCancelCallback(HINTERNET request, const std::function<bool()>& cancelled);
+// Linux only: hears (bytes so far, total or 0) while the response downloads (a request is performed in full at
+// WinHttpReceiveResponse here, so ReadData alone cannot show a long download moving).
+void WinHttpSetProgressCallback(HINTERNET request, const std::function<void(size_t, size_t)>& progress);
 HINTERNET WinHttpWebSocketCompleteUpgrade(HINTERNET request, DWORD_PTR context);
 DWORD WinHttpWebSocketSend(HINTERNET socket, WINHTTP_WEB_SOCKET_BUFFER_TYPE type, LPVOID buffer, DWORD size);
 DWORD WinHttpWebSocketReceive(HINTERNET socket, LPVOID buffer, DWORD size, LPDWORD got, WINHTTP_WEB_SOCKET_BUFFER_TYPE* type);

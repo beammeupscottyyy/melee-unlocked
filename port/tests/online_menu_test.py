@@ -1127,6 +1127,7 @@ namespace host { void log(const char*, ...) {} }
 namespace friends { const char* kTeamWaiting = "team"; const char* kWaiting = "friend"; }
 namespace lobby { const char* kWaiting = "friends lobby"; const char* kDoublesWaiting = "doubles"; }
 struct { void refuse() {} } g_update_notice;
+void note_update_refusal(const json&) { g_update_notice.refuse(); }
 static uint64_t now_ms() { return 1; }
 static void Sleep(int) { std::abort(); }
 static void set_status(const std::string&) {}

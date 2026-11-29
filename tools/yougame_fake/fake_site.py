@@ -204,7 +204,7 @@ class Handler(socketserver.BaseRequestHandler):
                     room = s.rooms.setdefault(q['room'], {'conns': []})
                     if 'lobby' not in room:
                         room['lobby'] = fake_lobby.Lobby(seats, s.log)
-                        s.log(route='lobby-room', room=q['room'], seats=seats, asked_six=asked)
+                        s.log(route='lobby-room', room=q['room'], seats=seats, asked_six=asked, user=user['id'])
                 host = headers.get('host', '127.0.0.1')
                 return 200, {'url': f'ws://{host}', 'ticket': 'tk-' + user['id'], 'room': q['room'], 'queue': 'private',
                              'player': {'id': user['id']}, 'rank': 'Unranked'}
@@ -331,6 +331,8 @@ class Handler(socketserver.BaseRequestHandler):
                         c.send({'t': 'msg', 'from': conn.id, 'd': m.get('d')})
                     if (m.get('d') or {}).get('kind') == 'mu-cand':
                         s.log(route='room-cand', room=code, conn=conn.id, compat=m['d'].get('compat'))
+                    if (m.get('d') or {}).get('kind') == 'mu-rules-x':
+                        s.log(route='room-rules-x', room=code, conn=conn.id, x=m['d'].get('x'), to=len(targets))
                 elif t != 'ping':
                     s.log(route='room-msg', room=code, conn=conn.id, t=t)
         except (ConnectionError, OSError, ValueError):
@@ -377,20 +379,33 @@ def doubles_place():
     s = STATE
     entries = [e for e in s.dqueue if isinstance(s.rooms.get(e['home'], {}).get('lobby'), fake_lobby.DoublesHome)]
     size = {id(e): len(s.rooms[e['home']]['lobby'].seats_used()) for e in entries}
+    # A home of two friends on two PCs searches with one ticket each (party n 2): it is one team once both are in.
+    # Each such home is represented by its first ticket; the second rides along (party_extra).
+    party_extra, firsts, seen = {}, [], {}
+    for e in entries:
+        humans = len([x for x in s.rooms[e['home']]['lobby'].seats if x['kind'] == 'human'])
+        if humans == 2 and size[id(e)] == 2:
+            if e['home'] in seen: party_extra[id(seen[e['home']])] = e
+            else: seen[e['home']] = e; firsts.append(e)
+        else:
+            firsts.append(e)
+    entries = [e for e in firsts if not (e['home'] in seen and seen[e['home']] is e and id(e) not in party_extra)]
     pairs = [e for e in entries if size[id(e)] == 2]
     solos = [e for e in entries if size[id(e)] == 1]
     if len(pairs) >= 2: teams = [[pairs[0]], [pairs[1]]]
     elif len(pairs) == 1 and len(solos) >= 2: teams = [[pairs[0]], solos[:2]]
     elif len(solos) >= 4: teams = [solos[:2], solos[2:4]]
     else: return None
+    teams = [[x for e in t for x in ([e, party_extra[id(e)]] if id(e) in party_extra else [e])] for t in teams]
     s.next_room += 1
     code = f'dbl{s.next_room}'
     match_id = f'doubles-{random.randrange(1 << 30):08x}'
     conn_of = {e['owner']: e['match_conn'] for t in teams for e in t}
-    setup = fake_lobby.doubles_setup(match_id, [[(s.rooms[e['home']]['lobby'], e['owner']) for e in t] for t in teams], conn_of)
-    homes = [s.rooms[e['home']]['lobby'] for t in teams for e in t]
+    extras = {id(x) for x in party_extra.values()}   # a friend pair's second ticket: its home is in once
+    setup = fake_lobby.doubles_setup(match_id, [[(s.rooms[e['home']]['lobby'], e['owner']) for e in t if id(e) not in extras] for t in teams], conn_of)
+    homes = [s.rooms[e['home']]['lobby'] for t in teams for e in t if id(e) not in extras]
     match = fake_lobby.DoublesMatch(code, setup, [e['match_conn'] for t in teams for e in t], homes, s.log)
-    match.home_codes = [e['home'] for t in teams for e in t]
+    match.home_codes = list(dict.fromkeys(e['home'] for t in teams for e in t))
     s.rooms[code] = {'conns': [], 'lobby': match}
     placed = [e for t in teams for e in t]
     s.dqueue = [e for e in s.dqueue if e not in placed]

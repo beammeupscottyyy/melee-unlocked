@@ -216,6 +216,9 @@ bool g_replay_hide_short = false;
 std::string g_slippi_line, g_version_line;
 COLORREF g_version_dot = C_FAINT;
 std::atomic<bool> g_building{false}, g_playing{false};
+// Install new releases without asking (launcher.ini autoupdate=1). Off by default (owner 11-28: an option, never forced):
+// the versions menu and the update prompt's checkbox turn it on. Never while a game runs.
+bool g_auto_update = false;
 bool g_slippi_missing = false;
 int g_tab = 0, g_nav_hot = -1;
 int g_seg_hot = -1;              // the GAME BUILD segment under the mouse, when a click would pick it
@@ -322,6 +325,7 @@ void load_ini() {
         if (v >= CPU_AUTO && v <= CPU_COMPAT) g_cpu_build = v;
       } else if (line.rfind("activeversion=", 0) == 0 && safe_version_folder(line.substr(14))) g_active_version = line.substr(14);
       else if (line == "warmcache=1") g_warm_cache_on_play = true;
+      else if (line == "autoupdate=1") g_auto_update = true;
       else if (line.rfind("notesseen=", 0) == 0) g_notes_seen = line.substr(10);
       else if (line == "dlss5asked=1") g_dlss5_asked = true;
       else if (line == "replayasplayed=1") g_replay_as_played = true;
@@ -369,6 +373,7 @@ void save_ini() {
     f << "iso=" << g_iso << "\n";
     if (!g_active_version.empty()) f << "activeversion=" << g_active_version << "\n";
     if (g_warm_cache_on_play) f << "warmcache=1\n";
+    if (g_auto_update) f << "autoupdate=1\n";
     if (!g_notes_seen.empty()) f << "notesseen=" << g_notes_seen << "\n";
     if (g_dlss5_asked) f << "dlss5asked=1\n";
     if (g_replay_as_played) f << "replayasplayed=1\n";
@@ -1046,7 +1051,9 @@ void load_rail_art() {
   const int box_w = S(RAIL_W - 46), box_h = S(480 - (NAV_Y + 5 * NAV_GAP + NAV_H + 10) - 12);
   if (g_dog) { DeleteObject(g_dog); g_dog = nullptr; }
   const std::string custom = rail_image_path();
-  if (!custom.empty()) g_dog = load_art_file(widen(custom), box_w, box_h, g_dog_w, g_dog_h);
+  // A player's picture loads at the size the roomiest place shows it (the newer look's space between the pages
+  // and the card, about 175x300 at 100%, twice that for sharp high-DPI screens); each look scales it down to fit.
+  if (!custom.empty()) g_dog = load_art_file(widen(custom), S(360), S(600), g_dog_w, g_dog_h);
   if (!g_dog) g_dog = load_art(IDB_BAILEY, box_w, box_h, g_dog_w, g_dog_h);
   launcher::skin::set_rail_art(g_dog, g_dog_w, g_dog_h);
   g_wordmark = load_art(IDB_MELEE_MARK, S(RAIL_W - 44), S(NAV_Y - 22), g_wordmark_w, g_wordmark_h);
@@ -1061,7 +1068,10 @@ void paint_rail(HDC dc) {
   // load_rail_art) and drawn over the gradient at her own aspect, whole.
   vgrad(dc, r, C_RAIL_TOP, C_RAIL_BOT);
   if (g_dog && g_dog_w > 0 && g_dog_h > 0) {
-    const int dw = g_dog_w, dh = g_dog_h;
+    // Fit the rail's box under the page list, at the picture's own aspect (Bailey loads at that size already).
+    const int box_w = S(RAIL_W - 46), box_h = std::max(S(40), (int)client.bottom - S(NAV_Y + 5 * NAV_GAP + NAV_H + 10) - S(12));
+    const double k = std::min({1.0, (double)box_w / g_dog_w, (double)box_h / g_dog_h});
+    const int dw = std::max(1, (int)(g_dog_w * k)), dh = std::max(1, (int)(g_dog_h * k));
     // Centred in what is left of the rail under the nav, so the gap above her matches the gap below.
     // Bottom-anchored left a dead band between the page list and her head.
     const int top = S(NAV_Y + 5 * NAV_GAP + NAV_H + 10);
@@ -2402,6 +2412,20 @@ void browse() {
 }
 
 bool g_update_prompted = false;
+// The update question: Yes / No with "Install updates automatically from now on" under them (a Windows task dialog,
+// in the player's language). True on Yes; *always: the box was ticked.
+bool update_question(const std::wstring& text, bool* always) {
+  const std::wstring body = launcher::lang::txw(text.c_str()), box = launcher::lang::txw(L"Install updates automatically from now on");
+  TASKDIALOGCONFIG c{}; c.cbSize = sizeof c; c.hwndParent = g_main;
+  c.dwFlags = TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ALLOW_DIALOG_CANCELLATION;
+  c.pszWindowTitle = L"Melee Unlocked Launcher"; c.pszMainIcon = TD_INFORMATION_ICON; c.pszContent = body.c_str();
+  c.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON; c.nDefaultButton = IDNO; c.pszVerificationText = box.c_str();
+  int button = IDNO; BOOL ticked = FALSE;
+  if (FAILED(TaskDialogIndirect(&c, &button, nullptr, &ticked)))   // no task dialogs: the plain box
+    return centered_box(g_main, text.c_str(), L"Melee Unlocked Launcher", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+  *always = ticked != FALSE && button == IDYES;
+  return button == IDYES;
+}
 // An NVIDIA RTX 50 series card in this computer: the cards NVIDIA's DLSS 5 model runs on.
 bool rtx50_present() {
   IDXGIFactory1* factory = nullptr;
@@ -2458,10 +2482,22 @@ void refresh_updater() {
     settings_standby_stop();
     host::updater::download_and_install();
     st = host::updater::state();
+  } else if (st == State::UpdateAvailable && g_auto_update && !g_update_prompted) {
+    // Install updates automatically: no question, only while no game runs (it waits for the game to close).
+    if (!g_playing && !g_building) {
+      g_update_prompted = true;
+      settings_standby_stop();
+      host::updater::download_and_install();
+      st = host::updater::state();
+    }
   } else if (st == State::UpdateAvailable && !g_update_prompted) {
     g_update_prompted = true;
     std::string text = "Melee Unlocked " + host::updater::latest_version() + " is available (you have " MELEE_PORT_VERSION ").\n\nUpdate now? The game folder is updated in place; settings, saves and replays are kept.\n\nNo keeps this version; the Update button stays on the Play page.";
-    if (centered_box(g_main, widen(text).c_str(), L"Melee Unlocked Launcher", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) { settings_standby_stop(); host::updater::download_and_install(); }
+    bool always = false;
+    if (update_question(widen(text), &always)) {
+      if (always) { g_auto_update = true; save_ini(); }
+      settings_standby_stop(); host::updater::download_and_install();
+    }
     st = host::updater::state();
   }
   std::string line = "Version " MELEE_PORT_VERSION ". " + host::updater::message() + " | " + launcher::lang::tx("What's new");
@@ -2577,6 +2613,8 @@ void choose_version() {
     return;
   }
   HMENU menu = CreatePopupMenu();
+  AppendMenuW(menu, MF_STRING | (g_auto_update ? MF_CHECKED : 0), 1901, launcher::lang::txw(L"Install updates automatically").c_str());
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING | (g_active_version.empty() ? MF_CHECKED : 0), 1900, launcher::lang::txw(L"Current install").c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   if (!installed.empty()) {
@@ -2605,6 +2643,7 @@ void choose_version() {
   const UINT picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN, r.left, r.top, 0, g_main, nullptr);
   DestroyMenu(menu);
   SetTimer(g_main, ID_TIMER_STANDBY, 800, nullptr);
+  if (picked == 1901) { g_auto_update = !g_auto_update; save_ini(); g_update_prompted = false; return; }
   if (picked == 1900) { g_active_version.clear(); save_ini(); InvalidateRect(g_main, nullptr, FALSE); return; }
   if (picked >= 3000 && picked - 3000 < installed.size()) {
     g_active_version = installed[picked - 3000]; save_ini(); InvalidateRect(g_main, nullptr, FALSE); return;

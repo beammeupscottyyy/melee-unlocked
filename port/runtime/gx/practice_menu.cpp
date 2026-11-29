@@ -334,7 +334,7 @@ const char* page_title(Page p) {
     case Page::Root: return "Practice";
     case Page::Queue: return "Search";
     case Page::Code: return "Direct code";
-    case Page::Blocked: return "Skip in Unranked";
+    case Page::Blocked: return "Blocklist";
     case Page::Cpu: return "CPU";
     case Page::Moves: return "Movement";
     case Page::Attacks: return "Attacks";
@@ -372,7 +372,9 @@ enum Action : int {
   kActTeams = 500, kActBlocked = 600, kActWarmupBack = 650, kActWarmupAdjust = 651, kActGhostOff = 652,
   // "Stronger Pro AI (Requires additional download)": the question after picking a pro, and the
   // Fight a pro page's own download row.
-  kActStrongerYes = 700, kActStrongerNotNow, kActStrongerAlways, kActStrongerNever, kActStrongerAll
+  kActStrongerYes = 700, kActStrongerNotNow, kActStrongerAlways, kActStrongerNever, kActStrongerAll,
+  // The Blocklist's rows (no limit): kActBlockList + its index. kActBlocked (600) is from the three-slot list.
+  kActBlockList = 100000
 };
 
 struct Row {
@@ -408,7 +410,8 @@ double g_page_changed_at = -10.0;
 const char kKeys[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#@";   // @: a Teams code with a teammate
 constexpr int kKeyCols = 13;
 constexpr int kKeyCount = (int)sizeof(kKeys) - 1;   // 38 characters, then Delete / Paste / OK
-int g_kb_target = 0;          // 0 Direct, 1..3 a skipped code, 4 Teams
+int g_kb_target = 0;          // 0 Direct, 4 Teams, kKbBlock + i the Blocklist's code i
+constexpr int kKbBlock = 1000;
 std::string g_kb_text;
 int g_kb_cursor = 0;          // 0..37 characters, 38 Delete, 39 Paste, 40 OK
 std::string g_last_direct, g_last_teams;
@@ -621,15 +624,22 @@ std::vector<Row> rows_for(Page p) {
         int n = 0;
         for (const std::string& code : slippi::online::config().blocked_codes) n += code.empty() ? 0 : 1;
         char b[24]; std::snprintf(b, sizeof b, n ? "%d codes" : "None", n);
-        rows.push_back(page_row("Skip in Unranked", Page::Blocked, b, "Codes you do not want to play in Unranked."));
+        rows.push_back(page_row("Blocklist", Page::Blocked, b, "Codes you do not want to play in Unranked, on Slippi and YouGame."));
       }
       break;
     case Page::Blocked:
-      for (int i = 0; i < 3; ++i) {
-        const std::string& code = slippi::online::config().blocked_codes[i];
-        char label[24]; std::snprintf(label, sizeof label, "Code %d", i + 1);
-        rows.push_back(action_row(label, kActBlocked + i, code.empty() ? "Empty" : code,
-                                  "A: type it. Unranked turns such a match down and keeps searching."));
+      {
+        // Every code, then one row to add another (no limit).
+        auto& list = slippi::online::config().blocked_codes;
+        int row = 0;
+        for (size_t i = 0; i < list.size(); ++i) {
+          if (list[i].empty()) continue;
+          char label[24]; std::snprintf(label, sizeof label, "Code %d", ++row);
+          rows.push_back(action_row(label, kActBlockList + (int)i, list[i], "A: change it (clear it to remove). Unranked turns such a match down."));
+        }
+        size_t slot = 0;
+        while (slot < list.size() && !list[slot].empty()) ++slot;
+        rows.push_back(action_row("Add a code", kActBlockList + (int)slot, "", "A: type a Slippi or YouGame connect code to block in Unranked."));
       }
       break;
     case Page::Cpu:
@@ -1095,13 +1105,16 @@ void press(Page p, Row& r, Result& out) {
   }
   if (r.action >= kActSave && r.action < kActSave + 100) { practice_cpu::set_slot(r.action - kActSave, g_c); out.changed = true; return; }
   if (r.action == kActTeams) { open_keyboard(4, g_last_teams); return; }
-  if (r.action >= kActBlocked && r.action < kActBlocked + 3) {
-    open_keyboard(1 + r.action - kActBlocked, slippi::online::config().blocked_codes[r.action - kActBlocked]);
+  if (r.action >= kActBlockList) {
+    const size_t i = (size_t)(r.action - kActBlockList);
+    auto& list = slippi::online::config().blocked_codes;
+    if (i >= list.size()) list.resize(i + 1);
+    open_keyboard(kKbBlock + (int)i, list[i]);
     return;
   }
 }
 
-const char* kb_title() { return g_kb_target == 0 ? "Direct code" : g_kb_target == 4 ? "Teams code" : "Skip this code"; }
+const char* kb_title() { return g_kb_target == 0 ? "Direct code" : g_kb_target == 4 ? "Teams code" : "Block this code"; }
 
 void keyboard_finish(Result& out) {
   if (g_kb_target == 0 || g_kb_target == 4) {
@@ -1110,7 +1123,10 @@ void keyboard_finish(Result& out) {
     (g_kb_target == 0 ? out.start_direct : out.start_teams) = true;
     out.direct_code = g_kb_text;
   } else {
-    slippi::online::config().blocked_codes[g_kb_target - 1] = g_kb_text;
+    auto& list = slippi::online::config().blocked_codes;
+    const size_t i = (size_t)std::max(0, g_kb_target - kKbBlock);
+    if (i >= list.size()) list.resize(i + 1);
+    list[i] = g_kb_text;
     out.changed = true;
     pop();
   }
@@ -2115,7 +2131,7 @@ void rail_status(ImDrawList* dl, float x, float y, float w, float u, const Frame
   int n = 0;
   for (const std::string& code : slippi::online::config().blocked_codes) n += code.empty() ? 0 : 1;
   char b[24]; std::snprintf(b, sizeof b, n ? "%d codes" : "None", n);
-  y += rail_card(dl, x, y, w, u, "Skipped codes", b, false, true, a) + 9 * u;
+  y += rail_card(dl, x, y, w, u, "Blocklist", b, false, true, a) + 9 * u;
   const practice_cpu::Status st = practice_cpu::status();
   y += rail_card(dl, x, y, w, u, "CPU now", !g_c.enabled ? "Off" : (st.driving ? plan_text(st.plan) : "Waiting"), false, true, a) + 9 * u;
   y += rail_card(dl, x, y, w, u, "Save states", (g_c.tools & MU_PC_TOOL_DPAD) ? "D-pad" : "Off", false, true, a) + 9 * u;
@@ -2347,7 +2363,7 @@ void draw_strip(ImDrawList* dl, const Frame& f, std::vector<Row>& rows, float a)
   if (lv.cursor >= lv.top + visible) lv.top = lv.cursor - visible + 1;
   lv.top = std::clamp(lv.top, 0, std::max(0, count - visible));
   const int shown = std::min(visible, count);
-  // The path title ("Practice / Skip in Unranked") sets the width too, so it is never cut short.
+  // The path title ("Practice / Blocklist") sets the width too, so it is never cut short.
   std::string path;
   for (size_t i = 0; i < g_stack.size(); ++i) { if (i) path += " / "; path += page_title(g_stack[i].page); }
   float need = std::max(260 * u, text_width(17 * u, path.c_str()) + 32 * u);
@@ -2417,10 +2433,17 @@ void fill_rect(ImDrawList* dl, float x0, float y0, float x1, float y1, uint32_t 
 }  // namespace gold
 void font_ensure() { font_ready(); }
 
+bool g_open_ghosts = false;   // open_on_fight_a_pro: the next open shows Fight a pro
+void open_on_fight_a_pro() { g_open_ghosts = true; }
 void opened() {
   if (g_stack.empty()) g_stack.push_back(Level{});
   // Back to the top level unless the player is mid-way through a page.
   while (g_stack.size() > 1 && (g_stack.back().page == Page::Code || g_stack.back().page == Page::Stronger)) g_stack.pop_back();
+  if (g_open_ghosts) {
+    g_open_ghosts = false;
+    while (g_stack.size() > 1) g_stack.pop_back();
+    g_stack.push_back(Level{Page::Ghosts, 0, 0});
+  }
   g_page_changed_at = ImGui::GetTime();
   g_prev_buttons = 0xFFFF;
   g_error.clear();

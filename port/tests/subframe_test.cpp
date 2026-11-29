@@ -52,7 +52,20 @@ int main() {
     std::memcpy(&camera.xf_regs[0x1A], viewport, sizeof viewport);
     gx::build_projection(camera, reflection);
     check(std::memcmp(original, reflection, sizeof original) == 0, "FoD reflection keeps authored projective mapping");
+    // The path tracer takes its lens from a draw true_widescreen_widens() accepts (B-1558): it must agree with
+    // build_projection on the world camera, a sky backdrop and the small reflection view.
+    check(!gx::true_widescreen_widens(camera), "small view: not a widened lens");
+    viewport[0] = 320; viewport[1] = -240; viewport[3] = 662; viewport[4] = 582;
+    std::memcpy(&camera.xf_regs[0x1A], viewport, sizeof viewport);
+    check(gx::true_widescreen_widens(camera), "main camera: the widened lens");
+    camera.frustum_backdrop = true;
+    float backdrop[16];
+    gx::build_projection(camera, backdrop);
+    check(!gx::true_widescreen_widens(camera) && std::memcmp(original, backdrop, sizeof original) == 0,
+          "sky backdrop keeps the authored projection and is not the lens");
+    camera.frustum_backdrop = false;
     gx::set_true_widescreen(false);
+    check(!gx::true_widescreen_widens(camera), "True widescreen off: nothing widens");
   }
   gx::DrawCall shader_draw{};
   auto uid = gx::make_vs_uid(shader_draw);

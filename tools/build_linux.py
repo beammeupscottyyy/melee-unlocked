@@ -137,6 +137,7 @@ def main():
                     'port_controller_relay_test', 'port_yougame_controller_relay_test', 'port_slippi_link_test', 'port_slippi_address_test', 'port_css_state_test']
         if full:
             targets += ['linux_ws_frame_test']  # YouGame's WebSocket framing (port/linux/compat/tests)
+            targets += ['linux_updater_test']  # the updater's .tar.gz checks and update.sh (port/tests/updater_linux_test.cpp)
             # The app-owned ring (fake ring, POSIX attach) and the transport routing tests.
             targets += ['yg_enet_socket_test', 'yg_enet_posix_ring_test', 'yougame_transport_test']
     run('cmake', '--build', host_build, '--target', *targets, '-j', args.jobs)

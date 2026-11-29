@@ -92,6 +92,7 @@ bool pro_active(const MuPcConfig& c);
 // strip), and handles the controller and keyboard. Call once per overlay frame inside ImGui.
 Result frame(int style, const Frame& f);
 void opened();                          // the menu was just opened
+void open_on_fight_a_pro();             // the next open shows the Fight a pro page (Picture in picture + warm up)
 
 // The replay viewer's settings (Start while watching a replay, gx/replay_hud.h), in the same look.
 struct ReplaySettings {

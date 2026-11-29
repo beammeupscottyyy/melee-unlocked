@@ -882,7 +882,7 @@ int main() {
         self.assertIn('s->kind == MU_LOBBY_KIND_LOCAL) continue;', body(inc, 'static void mu_f4_host_doors('))
         self.assertIn('mu_f4_p2_claim("tab");', body(inc, 'static int mu_friends4_partner_cycle(u8 door)'))
         self.assertIn('strcpy(p->line[2], "Partner: Player 2");', body(inc, 'static void mu_f4_panel_text('))
-        self.assertIn('const int partner_source = mu_lobby_partner_source();', online)
+        self.assertIn('const int partner_source = couch_partner >= 0 ? couch_partner : mu_lobby_partner_source();', online)
         # Slippi 3.7.0: after the 27-byte TXB, the partner's inputs; its RNG bits byte stays zero.
         self.assertIn('memcpy(tx + TXB_SIZE, mu_online.last_partner, PAD_RNG_BITS);', online)
         self.assertIn('memset(tx + TXB_SIZE, 0, TXB_PARTNER_PAD_SIZE);', online)

@@ -276,6 +276,9 @@ struct Search {
 #endif
   int mode = 1;               // Slippi's ids: 0 ranked, 1 unranked, 2 direct, 3 teams
   std::string direct_code;    // the opponent's connect code (Direct)
+  // This player's Slippi connect code (empty when not signed in to Slippi): sent with the match details so the other
+  // player's Blocklist can name them by it on YouGame too (owner 11-28). Older builds ignore it.
+  std::string slippi_code;
   std::string friend_room;    // internal invite; never an opponent connect code
   uint16_t udp_port = 0;      // the netplay port; STUN and the punch run from it so the NAT mapping is the one ENet uses
   bool udp_port_fixed = false;   // udp_port was asked for (a fixed Slippi port): bound explicitly, else the system picks
@@ -308,6 +311,7 @@ struct Player {
   int port = 0;               // 1-based, the in-game port (room seat + 1)
   bool local = false;
   std::string id, name, code; // id: the room's player id
+  std::string slippi_code;    // the Slippi connect code that player's game sent, empty when none (Blocklist)
   std::string address;        // virtual "ip:port" in direct mode, otherwise the punched address; empty locally
 };
 
@@ -358,6 +362,12 @@ std::shared_ptr<const lobby::Plan> code_plan_now();
 // The game refused the Friends lobby's frozen setup before frame 1: a guest ends that match in the room
 // (lobby::Session::refuse_setup); the host's own call-off follows the park (next_match).
 void lobby_refuse_setup();
+// Chat on a Friends lobby or Doubles home (chat.h): in such a room now, this player's name there; send a line to
+// everyone in it; take the lines that came (the sender's name and room id from the room's seats).
+bool lobby_chat_room(std::string* my_name);
+void lobby_chat_send(const std::vector<uint8_t>& bytes);
+struct LobbyChatLine { std::string id, name; std::vector<uint8_t> bytes; };
+std::vector<LobbyChatLine> lobby_chat_take();
 // The Friends lobby's key: friends-lobby-1 ahead of this build's own compatibility key (64 at most).
 std::string friends_lobby_compatibility();
 
@@ -437,6 +447,7 @@ void invite();
 int invite_state(std::string* error = nullptr);
 // Side connections for the Lobby (slippi_arena.cpp): 0 the door, a room on this player's own code that sends
 // friends on to the lobby they are in; 1 the messenger, a short visit to a friend's code room with an invite.
+// 2 the board: the room public Lobbies list themselves on (slippi_arena.cpp public_tick).
 // Each is its own room connection (ticket, socket, pings); state as above (2 open, -1 failed or ended).
 void side_open(int which, const std::string& code);
 void side_close(int which);

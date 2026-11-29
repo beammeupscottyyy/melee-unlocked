@@ -83,6 +83,10 @@ void mu_content_begin_major(int mode)
         OSReport("[content] preload archives reset for %s view\n", view ? "retail" : "mod");
     }
     preload_view = view;
+    /* The sound scripts are read once at the audio setup and a bank stays in audio memory while
+     * it is asked for again: both are compared with what this view serves (the first major
+     * included: a harness can be in the retail view before any major). */
+    mu_audio_follow_view();
 }
 
 /* A view the host changed inside an online major. In Direct, when the opponent turns out to be on
@@ -114,6 +118,7 @@ void mu_content_begin_state(int mode)
     lbDvd_80018F68();
     preload_view = view;
     mu_mex_boot();
+    mu_audio_follow_view();
     OSReport("[content] %s view inside the online mode: preloads released, tables follow it\n",
              view ? "retail" : "mod");
 }

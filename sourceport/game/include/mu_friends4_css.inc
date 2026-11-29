@@ -61,6 +61,8 @@ static struct {
     unsigned char cpu_sent[MU_F4_DOORS][3];   /* the host's last CPU_PICK {ch, color, team} per door */
     MuLobbyRules rules_sent, rules_drawn;
     int rules_sent_ok, rules_drawn_ok;
+    unsigned char rules_x_sent[MU_LOBBY_RULES_X_SIZE];   /* the host's last items and damage (OP_RULES_X) */
+    int rules_x_sent_ok;
     unsigned char mode_seen, seat_seen, lineup_sent[10];
     int mode_pending, rules_sync;
     unsigned char refusal_seq;
@@ -325,6 +327,28 @@ static int mu_f4_p2_claim(const char* why)
     OSReport("doubles: Player 2 takes the partner door (%s)\n", why);
     mu_f4.partner_p2_wait = MU_F4_HOLD;   /* the tab waits for the seat, then turns again */
     return 1;
+}
+
+/* Doubles, the host's own home: a second controller on this PC pressing A or START takes the open partner door as
+ * Player 2 by itself (player reports 11-28: nobody found the partner tab), as the tab's Player 2 does. Only while the
+ * door is open and the tab is on Find or Invite with no invite out, never during a search or a setup. */
+static void mu_f4_p2_auto(void)
+{
+    const int host_pad = gm_801677F0() & 3;
+    const int want = mu_lobby_partner_want();
+    int c;
+    if (!mu_lobby_css() || !mu_f4_doubles() || !mu_f4_host() || mu_f4_mine() != 0) return;
+    if ((mu_f4.view.flags & (MU_LOBBY_F_STARTED | MU_LOBBY_F_INVITING)) || mu_f4_searching()) return;
+    if (mu_f4.view.seats[1].kind != MU_LOBBY_KIND_OPEN || mu_f4.partner_p2_wait > 0 || mu_f4.partner_cpu_wait > 0) return;
+    if (want != MU_LOBBY_WANT_FIND && want != MU_LOBBY_WANT_INVITE) return;
+    for (c = 0; c < 4; ++c) {
+        if (c == host_pad || HSD_PadCopyStatus[c].err != 0) continue;
+        if (!(HSD_PadCopyStatus[c].trigger & (HSD_PAD_A | HSD_PAD_START))) continue;
+        OSReport("doubles: controller %d pressed in, Player 2 joins\n", c + 1);
+        mu_f4_want(MU_LOBBY_WANT_P2, "second controller");
+        (void) mu_f4_p2_claim("second controller");
+        return;
+    }
 }
 
 /* A on the partner door's tab (the cursor think, before Melee flips the door). 1: Melee's flip is skipped. */
@@ -1274,6 +1298,50 @@ static int mu_f4_rules_same(const MuLobbyRules* a, const MuLobbyRules* b)
 {
     return a->teams == b->teams && a->ff == b->ff && a->time == b->time && a->stocks == b->stocks &&
            a->minutes == b->minutes && a->pause == b->pause;
+}
+
+/* The host's items and damage, as its own VS match would take them (gm_1601.c: Item Switch's frequency and
+ * list, the Rules screen's damage ratio): to the room whenever they change. Every game in the room plays
+ * them (slippi_online, the match block). */
+void fn_801640B0(u64* item_mask);
+static void mu_f4_rules_x(void)
+{
+    unsigned char req[1 + MU_LOBBY_RULES_X_SIZE];
+    struct GamePrefs* prefs = gmMainLib_GetGamePrefs();
+    GameRules* g = gmMainLib_GetGameRules();
+    u64 mask = (u64) -1;
+    int i;
+    if (!mu_f4_host() || mu_f4_doubles() || mu_f4.mode_pending || (mu_f4.view.mode & MU_LOBBY_M_SQUAD)) {
+        mu_f4.rules_x_sent_ok = 0;   /* a new host sends its own */
+        return;
+    }
+    {
+        /* Tests only (MELEE_TEST_LOBBY_ITEMS=<frequency 0-4>[:<damage ratio 5-20>]): the host's Item Switch
+         * and Rules screens set as a player would set them. */
+        extern const char* mu_test_getenv(const char* name);
+        const char* t = mu_test_getenv("MELEE_TEST_LOBBY_ITEMS");
+        if (t && t[0] >= '0' && t[0] <= '4') {
+            prefs->item_freq = (u8) (t[0] - '0');
+            if (t[1] == ':' && t[2] >= '0' && t[2] <= '9') {
+                int d = t[2] - '0';
+                if (t[3] >= '0' && t[3] <= '9') d = d * 10 + (t[3] - '0');
+                if (d >= 5 && d <= 20) g->damage_ratio = (u8) d;
+            }
+        }
+    }
+    fn_801640B0(&mask);
+    req[0] = MU_LOBBY_OP_RULES_X;
+    req[1] = prefs->item_freq == 0xFF || prefs->item_freq <= 4 ? prefs->item_freq : 0xFF;
+    for (i = 0; i < 8; ++i) req[2 + i] = (unsigned char) (mask >> (56 - 8 * i));
+    req[10] = g->damage_ratio >= 5 && g->damage_ratio <= 20 ? g->damage_ratio : 10;
+    req[11] = 0;
+    if (mu_f4.rules_x_sent_ok && !memcmp(mu_f4.rules_x_sent, req + 1, MU_LOBBY_RULES_X_SIZE)) return;
+    if (mu_f4_send(req, sizeof req)) {
+        memcpy(mu_f4.rules_x_sent, req + 1, MU_LOBBY_RULES_X_SIZE);
+        mu_f4.rules_x_sent_ok = 1;
+        OSReport("friends lobby: the room plays items %s (frequency %d), damage ratio %d.%d\n",
+                 req[1] == 0xFF ? "off" : "on", req[1] == 0xFF ? -1 : (int) req[1], req[10] / 10, req[10] % 10);
+    }
 }
 
 /* The host's rules (its Rules screen and Teams toggle) go to the room; everyone else plays the room's,
@@ -2420,9 +2488,11 @@ static void mu_friends4_css_frame(void)
         mu_f4_doors(css, mine);        /* the view first: the host's doors then see what the room has */
         mu_f4_partner_sync(css, mine);
         mu_f4_test_partner(mine);
+        mu_f4_p2_auto();
         mu_f4_pair_paint(css, mine);
         mu_f4_host_doors(css, mine);
         mu_f4_rules(css);
+        mu_f4_rules_x();
         mu_f4.rules_sync = 0;
 #if MU_SQUAD
         squad_lobby_heading();
@@ -2446,6 +2516,12 @@ static void mu_friends4_css_frame(void)
         static int ready_frames;
         extern const char* mu_test_getenv(const char* name);
         const char* test_stage = mu_test_getenv("MELEE_TEST_LOBBY_STAGE");
+        /* MELEE_TEST_LOBBY_HUMANS=<n>: and only once n people sit in the home (a friend on another PC joined). */
+        const char* test_humans = mu_test_getenv("MELEE_TEST_LOBBY_HUMANS");
+        int humans = 0, s;
+        for (s = 0; mu_f4.view_ok && s < mu_f4.view.seat_count && s < MU_LOBBY_SEATS; ++s)
+            humans += mu_f4.view.seats[s].kind == MU_LOBBY_KIND_HUMAN;
+        if (test_humans != NULL && *test_humans && humans < test_humans[0] - '0') test_stage = NULL;
         if (test_stage != NULL && *test_stage && mu_f4.view_ok && mu_f4_host() && !mu_f4.leaving &&
             (mu_f4.view.block_hint == MU_LOBBY_HINT_PRESS_START ||
              (mu_f4_doubles() && (mu_f4.view.block_hint == MU_LOBBY_HINT_START_SEARCH ||

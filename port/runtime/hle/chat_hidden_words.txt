@@ -1,0 +1,40 @@
+# Chat: words "Hide bad words" shows as asterisks (one a line, any case; look-alike digits such as
+# 0 for o and repeated letters are matched too, and the plural and -ing forms). Applies to what each
+# player sees, and only while Settings > Online > Hide bad words is on.
+fuck
+fucker
+motherfucker
+fck
+fuk
+shit
+bullshit
+bitch
+cunt
+dick
+dickhead
+cock
+pussy
+asshole
+arsehole
+bastard
+wanker
+twat
+prick
+slut
+whore
+retard
+retarded
+fag
+faggot
+dyke
+tranny
+nigger
+nigga
+chink
+gook
+spic
+wetback
+kike
+beaner
+raghead
+kys

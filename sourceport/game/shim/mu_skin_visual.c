@@ -166,10 +166,18 @@ static void skin_costume_load(int kind, int costume, const char* dat_name, const
     }
 }
 
-/* The game dropped its costume files (a new scene): the skins' copies in host memory go with them. */
+/* The game dropped its costume files (a new scene): the skins' copies in host memory go with them.
+ * This runs as the fighter system starts over for a scene (Fighter_800679B0, which also starts the
+ * fighters' allocators over), so every fighter of the scene before is gone and its skin model with
+ * it: the game does not destroy its objects one by one when a scene ends, it starts their memory
+ * over, so Fighter_Unload_8006DABC (mu_skin_fighter_destroy) never ran for them. Their records are
+ * forgotten here, nothing freed (that memory is no longer theirs). Kept, a record would still name
+ * the address the next scene's fighter gets, and that fighter would be drawn through bones that
+ * are now other objects. */
 void mu_skin_costume_clear_all(void)
 {
     memset(skin_costumes, 0, sizeof(skin_costumes));
+    memset(skin_fighters, 0, sizeof(skin_fighters));
     mu_costume_visual_reset();
 }
 
@@ -238,7 +246,10 @@ static int skin_setup_parts(Fighter* fp, MuSkinFighter* s)
     fp->dobj_list.data = own;
     fp->dobj_list.count = own_count;
     s->dobj_count = (u32) dobj_count;
-    return part == s->parts_num && jobj == NULL;
+    /* Every part filled. Bones the skin adds after the costume's (the host hands such a skin over
+     * only when its first bones are the costume's, cosmetic_mods.cpp costume_parts_fit) are no part:
+     * they rest on their parents as the skin's file has them. */
+    return part == s->parts_num;
 }
 
 /* After the fighter's own model, parts and texture list are set up (fighter.c, Fighter_Create). */
@@ -259,6 +270,14 @@ static void skin_fighter_create(HSD_GObj* gobj)
     MuSkinFighter* s = NULL;
     DObjList list;
     u32 i;
+    /* A fighter made at this address: any record still naming it belongs to a fighter that is gone
+     * (a fighter freed without Fighter_Unload_8006DABC). It is forgotten, nothing freed, before this
+     * fighter's own record, or the lookup by address would find the old one first. */
+    for (i = 0; i < MU_SKIN_FIGHTERS; i++) {
+        if (skin_fighters[i].fp == fp) {
+            memset(&skin_fighters[i], 0, sizeof(skin_fighters[i]));
+        }
+    }
     if (c == NULL || c->joint == NULL || fp->parts == NULL || DP(ftPartsTable[fp->kind]) == NULL) {
         return;
     }

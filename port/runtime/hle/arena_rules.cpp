@@ -31,18 +31,29 @@ uint8_t pop_front(Room& r) {
   return id;
 }
 
-// Whether `id` may take a ring slot now: a person always; a Pro AI only in a doubles or free-for-all ring
-// its owner is already in.
+// Fighters a machine may field: its own port and one partner (a couch player or a Pro AI), and one only in
+// singles (both sides of a singles ring on one PC would be no online match).
+int machine_limit(const Room& r) { return r.kind == Ring::Singles ? 1 : 2; }
+// Other fighters from `id`'s machine in the ring.
+int same_machine_fighters(const Room& r, uint8_t id) {
+  const uint8_t mach = machine_of(r, id);
+  int n = 0;
+  for (int s = 0; s < ring_size(r); ++s)
+    if (r.ring[s] != kNone && r.ring[s] != id && machine_of(r, r.ring[s]) == mach) ++n;
+  return n;
+}
+// Whether `id` may take a ring slot now: a person or couch player when their machine has room; a Pro AI only
+// in a doubles, free-for-all or Teams ring its owner is already in.
 bool may_fight(const Room& r, uint8_t id) {
   const Member* m = find(r, id);
   if (!m) return false;
-  if (!is_bot(*m)) return true;
-  return r.kind != Ring::Singles && ring_slot(r, m->bot_of) >= 0;
+  if (is_ai(*m)) return r.kind != Ring::Singles && ring_slot(r, m->bot_of) >= 0;
+  return same_machine_fighters(r, id) < machine_limit(r);
 }
-int people_in_ring(const Room& r) {
+int ais_in_ring(const Room& r) {
   int n = 0;
   for (int s = 0; s < ring_size(r); ++s)
-    if (const Member* m = find(r, r.ring[s])) n += is_bot(*m) ? 0 : 1;
+    if (const Member* m = find(r, r.ring[s])) n += is_ai(*m) ? 1 : 0;
   return n;
 }
 
@@ -58,7 +69,7 @@ void reset_tenure(Room& r) { for (uint16_t& t : r.tenure) t = 0; }
 // A free-for-all keeps its fighters in the first slots (a slot freed in the middle closes up), so
 // slot order stays join order and the panel's corners read the same everywhere.
 void compact_ring(Room& r) {
-  if (!ffa(r)) return;
+  if (!ffa(r) && !teams(r)) return;
   int to = 0;
   for (int s = 0; s < kRingMax; ++s) {
     if (r.ring[s] == kNone) continue;
@@ -78,6 +89,11 @@ void shrink_to_singles(Room& r) {
     for (int s = 0; s < kRingMax; ++s) in.push_back(r.ring[s]);
   }
   in.erase(std::remove(in.begin(), in.end(), kNone), in.end());
+  // Two from one machine can't be the two sides: the second of them waits (the next from another machine plays).
+  if (in.size() >= 2 && machine_of(r, in[1]) == machine_of(r, in[0])) {
+    const auto it = std::find_if(in.begin() + 2, in.end(), [&](uint8_t id) { return machine_of(r, id) != machine_of(r, in[0]); });
+    if (it != in.end()) std::rotate(in.begin() + 1, it, it + 1);
+  }
   r.kind = Ring::Singles;
   for (int s = 0; s < kRingMax; ++s) { r.ring[s] = kNone; r.tenure[s] = 0; }
   for (size_t i = 0; i < in.size(); ++i) {
@@ -94,7 +110,17 @@ void shrink_to_singles(Room& r) {
 // when three remain and every build plays one, else as singles; a free-for-all under kFfaMin goes to
 // singles.
 void seat_bots(Room& r);
+void keep_machines_together(Room& r);
 void normalize(Room& r) {
+  if (!r.wide && (teams(r) || (ffa(r) && fighters(r) > kRingMaxLegacy) || r.ring[4] != kNone || r.ring[5] != kNone)) {
+    // A room that can no longer play five or six (a build before wire 5 came in): what four can play.
+    for (int s = kRingMaxLegacy; s < kRingMax; ++s)
+      if (r.ring[s] != kNone) { r.line.insert(r.line.begin(), r.ring[s]); r.ring[s] = kNone; r.tenure[s] = 0; }
+    if (teams(r)) {
+      r.kind = fighters(r) == 4 ? Ring::Doubles : r.ffa_allowed && fighters(r) >= kFfaMin ? Ring::Ffa : Ring::Singles;
+      clear_switch(r); clear_choices(r);
+    }
+  }
   const int n = ring_size(r);
   if (!r.in_game) {
     seat_bots(r);
@@ -115,17 +141,29 @@ void normalize(Room& r) {
   } else if (ffa(r) && !r.in_game) {
     compact_ring(r);
     if (fighters(r) < kFfaMin) shrink_to_singles(r);
+  } else if (teams(r) && !r.in_game) {
+    compact_ring(r);
+    if (fighters(r) < kTeamsMin) {
+      if (r.ffa_allowed && fighters(r) >= kFfaMin) {
+        r.kind = Ring::Ffa;
+        clear_switch(r); clear_choices(r);
+        r.streak_id = kNone; r.streak = 0;
+      } else {
+        shrink_to_singles(r);
+      }
+    }
   }
+  if (!r.in_game) keep_machines_together(r);
   // Doubles with two people and their two bots: the people are one team, the bots the other (slots 0-1
   // and 2-3). Seated as they came in, each person had their own bot as partner, and the players had no
   // way to team up against the bots (daretodair, 11-25).
-  if (doubles(r) && !r.in_game && fighters(r) == 4 && people_in_ring(r) == 2) {
+  if (doubles(r) && !r.in_game && fighters(r) == 4 && ais_in_ring(r) == 2) {
     uint8_t ring[4]; uint16_t tenure[4];
     int k = 0;
     for (int pass = 0; pass < 2; ++pass)
       for (int s = 0; s < 4; ++s) {
         const Member* m = find(r, r.ring[s]);
-        if (m && is_bot(*m) == (pass == 1)) { ring[k] = r.ring[s]; tenure[k] = r.tenure[s]; ++k; }
+        if (m && is_ai(*m) == (pass == 1)) { ring[k] = r.ring[s]; tenure[k] = r.tenure[s]; ++k; }
       }
     if (k == 4) for (int s = 0; s < 4; ++s) { r.ring[s] = ring[s]; r.tenure[s] = tenure[s]; }
   }
@@ -145,9 +183,22 @@ void seat_bots(Room& r) {
   if (r.in_game) return;
   const int n = ring_size(r);
   for (int s = 0; s < n; ++s) {
-    if (r.ring[s] == kNone || may_fight(r, r.ring[s])) continue;
+    const Member* m = find(r, r.ring[s]);
+    if (r.ring[s] == kNone || !m || !is_ai(*m) || may_fight(r, r.ring[s])) continue;
     r.line.insert(r.line.begin(), r.ring[s]);
     r.ring[s] = kNone; r.tenure[s] = 0;
+  }
+  // A machine with more fighters than it can field (a couch player who came in beside their owner in singles):
+  // the newest of them goes back to the front of the line, and the next from another machine comes in.
+  for (int guard = 0; guard < kRingMax; ++guard) {
+    int out = -1;
+    for (int s = 0; s < n; ++s) {
+      if (r.ring[s] == kNone || same_machine_fighters(r, r.ring[s]) < machine_limit(r)) continue;
+      if (out < 0 || r.tenure[s] < r.tenure[out] || (r.tenure[s] == r.tenure[out] && s > out)) out = s;
+    }
+    if (out < 0) break;
+    r.line.insert(r.line.begin(), r.ring[out]);
+    r.ring[out] = kNone; r.tenure[out] = 0;
   }
   for (int pass = 0; pass < 2; ++pass)   // a person seated in pass 0 lets their Pro AI in, in pass 1
     for (int s = 0; s < n; ++s) {
@@ -159,10 +210,14 @@ void seat_bots(Room& r) {
           break;
         }
     }
-  if (people_in_ring(r) < kMinPeople && fighters(r) > people_in_ring(r)) {
+  // A ring of one machine (its person and their partner) trades its partner for the first player waiting
+  // from another machine.
+  if (machines_in_ring(r) < kMinPeople && fighters(r) > machines_in_ring(r)) {
+    uint8_t mach = kNone;
+    for (int s = 0; s < n && mach == kNone; ++s) if (r.ring[s] != kNone) mach = machine_of(r, r.ring[s]);
     for (size_t i = 0; i < r.line.size(); ++i) {
       const Member* m = find(r, r.line[i]);
-      if (!m || is_bot(*m)) continue;
+      if (!m || !is_player(*m) || machine_of(r, m->id) == mach) continue;
       for (int s = n - 1; s >= 0; --s) {
         const Member* b = find(r, r.ring[s]);
         if (!b || !is_bot(*b)) continue;
@@ -175,7 +230,55 @@ void seat_bots(Room& r) {
       break;
     }
   }
+  // A person waiting takes a bot's seat (owner 11-28: "automatically replace the bot with the player"), between games
+  // only: the bot on the team with fewer people first, the later slot in a tie. The bot waits in the line (it comes
+  // back only to a free seat beside its owner).
+  for (int guard = 0; guard < kRingMax; ++guard) {
+    size_t li = r.line.size();
+    for (size_t i = 0; i < r.line.size() && li == r.line.size(); ++i) {
+      const Member* m = find(r, r.line[i]);
+      if (m && is_player(*m) && same_machine_fighters(r, m->id) < machine_limit(r)) li = i;
+    }
+    if (li == r.line.size()) break;
+    int out = -1, out_people = 0;
+    for (int s = 0; s < n; ++s) {
+      const Member* b = find(r, r.ring[s]);
+      if (!b || !is_ai(*b)) continue;
+      int people_on_team = 0;
+      for (int k = 0; k < n; ++k)
+        if (const Member* f = find(r, r.ring[k])) people_on_team += is_player(*f) && team_of_slot(r, k) == team_of_slot(r, s) ? 1 : 0;
+      if (out < 0 || people_on_team < out_people || (people_on_team == out_people && s > out)) { out = s; out_people = people_on_team; }
+    }
+    if (out < 0) break;
+    const uint8_t person = r.line[li];
+    r.line.erase(r.line.begin() + (std::ptrdiff_t)li);
+    r.line.push_back(r.ring[out]);
+    r.ring[out] = person;
+    r.tenure[out] = 0;
+  }
   compact_ring(r);
+}
+
+// Doubles and Teams: a machine's two fighters (a couch pair, a person and their Pro AI) on one team as the ring
+// begins. In Teams the colours on the select still decide; this only starts them together.
+void keep_machines_together(Room& r) {
+  if (!doubles(r) && !teams(r)) return;
+  const int n = ring_size(r);
+  for (int a = 0; a < n; ++a) {
+    if (r.ring[a] == kNone) continue;
+    for (int b = a + 1; b < n; ++b) {
+      if (r.ring[b] == kNone || machine_of(r, r.ring[a]) != machine_of(r, r.ring[b])) continue;
+      if (team_of_slot(r, a) == team_of_slot(r, b)) continue;
+      // b joins a's team: swapped with a teammate of a's from another machine.
+      for (int c = 0; c < n; ++c) {
+        if (c == a || r.ring[c] == kNone || team_of_slot(r, c) != team_of_slot(r, a)) continue;
+        if (machine_of(r, r.ring[c]) == machine_of(r, r.ring[a])) continue;
+        std::swap(r.ring[b], r.ring[c]);
+        std::swap(r.tenure[b], r.tenure[c]);
+        break;
+      }
+    }
+  }
 }
 
 bool switch_complete(const Room& r) {
@@ -203,10 +306,13 @@ void apply_switch(Room& r) {
     r.ring[0] = v[0]; r.ring[1] = v[2]; r.ring[2] = v[1]; r.ring[3] = v[3];
     r.kind = Ring::Doubles;
   } else {
-    if (v.size() < (size_t)kFfaMin || v.size() > (size_t)kRingMax) return;
+    const size_t least = to == Ring::Teams ? (size_t)kTeamsMin : (size_t)kFfaMin;
+    if (v.size() < least || v.size() > (size_t)kRingMax) return;
+    for (int s = 0; s < kRingMax; ++s)
+      if (r.ring[s] != kNone && std::find(v.begin(), v.end(), r.ring[s]) == v.end()) r.line.insert(r.line.begin(), r.ring[s]);
     for (uint8_t id : v) remove_from_line(r, id);
-    for (int s = 0; s < kRingMax; ++s) r.ring[s] = s < (int)v.size() ? v[s] : kNone;
-    r.kind = Ring::Ffa;
+    for (int s = 0; s < kRingMax; ++s) { r.ring[s] = s < (int)v.size() ? v[s] : kNone; r.tenure[s] = 0; }
+    r.kind = to;
   }
   reset_tenure(r);
 }
@@ -214,6 +320,46 @@ void apply_switch(Room& r) {
 // The losers of `winner_team` go out and the front of the line comes in, one slot at a time; a slot
 // stays when nobody is waiting. Only members waiting before the game ended come in: a loser who just
 // went to the back of the line never takes another loser's slot.
+// The winners by slot, a bit per slot.
+uint8_t winner_mask(const Room& r, uint8_t winner_team) {
+  uint8_t mask = 0;
+  for (int s = 0; s < ring_size(r); ++s)
+    if (r.ring[s] != kNone && team_of_slot(r, s) == (int)winner_team) mask |= (uint8_t)(1u << s);
+  return mask;
+}
+// The losers (not in `winners`) go out for the front of the line, as rotate_losers does by team.
+void rotate_losers_mask(Room& r, uint8_t winners) {
+  const int n = ring_size(r);
+  size_t waiting = r.line.size();
+  for (int s = 0; s < n && waiting > 0; ++s) {
+    if (r.ring[s] == kNone || ((winners >> s) & 1)) continue;
+    const uint8_t in = pop_front(r);
+    --waiting;
+    r.line.push_back(r.ring[s]);
+    r.ring[s] = in;
+    r.tenure[s] = 0;
+  }
+}
+// Teams, take turns: as many as are waiting (half the ring at most) step out, the longest in first, losers
+// before winners in a tie.
+void rotate_longest_mask(Room& r, uint8_t winners) {
+  const int n = ring_size(r);
+  const int out_max = std::min<int>((int)r.line.size(), std::max(1, fighters(r) / 2));
+  std::vector<int> order;
+  for (int s = 0; s < n; ++s) if (r.ring[s] != kNone) order.push_back(s);
+  std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+    if (r.tenure[a] != r.tenure[b]) return r.tenure[a] > r.tenure[b];
+    return !((winners >> a) & 1) && ((winners >> b) & 1);
+  });
+  for (int k = 0; k < out_max && k < (int)order.size(); ++k) {
+    const int s = order[(size_t)k];
+    const uint8_t in = pop_front(r);
+    if (in == kNone) break;
+    r.line.push_back(r.ring[s]);
+    r.ring[s] = in;
+    r.tenure[s] = 0;
+  }
+}
 void rotate_losers(Room& r, uint8_t winner_team) {
   const int n = ring_size(r);
   size_t waiting = r.line.size();
@@ -295,6 +441,7 @@ const char* ring_name(Ring kind) {
   switch (kind) {
     case Ring::Doubles: return "Doubles";
     case Ring::Ffa: return "Free-for-all";
+    case Ring::Teams: return "Teams";
     default: return "Singles";
   }
 }
@@ -317,7 +464,39 @@ const Member* find(const Room& r, uint8_t id) {
   for (const Member& m : r.members) if (m.id == id) return &m;
   return nullptr;
 }
-int ring_size(const Room& r) { return r.kind == Ring::Singles ? 2 : kRingMax; }
+int ring_size(const Room& r) {
+  switch (r.kind) {
+    case Ring::Singles: return 2;
+    case Ring::Doubles: return 4;
+    case Ring::Ffa: return r.wide ? kRingMax : kRingMaxLegacy;
+    default: return kRingMax;
+  }
+}
+uint8_t machine_of(const Room& r, uint8_t id) {
+  const Member* m = find(r, id);
+  return m && is_bot(*m) ? m->bot_of : id;
+}
+int machines_in_ring(const Room& r) {
+  uint32_t seen = 0;
+  int n = 0;
+  for (int s = 0; s < ring_size(r); ++s) {
+    if (r.ring[s] == kNone) continue;
+    const uint8_t mach = machine_of(r, r.ring[s]);
+    if (mach >= kMaxMembers || (seen & (1u << mach))) continue;
+    seen |= 1u << mach;
+    ++n;
+  }
+  return n;
+}
+int players(const Room& r) {
+  int n = 0;
+  for (const Member& m : r.members) n += is_player(m) ? 1 : 0;
+  return n;
+}
+uint8_t couch_of(const Room& r, uint8_t owner_id) {
+  for (const Member& m : r.members) if (is_couch(m) && m.bot_of == owner_id) return m.id;
+  return kNone;
+}
 int fighters(const Room& r) {
   int n = 0;
   for (int s = 0; s < ring_size(r); ++s) if (r.ring[s] != kNone) ++n;
@@ -325,12 +504,18 @@ int fighters(const Room& r) {
 }
 bool ring_ready(const Room& r) {
   const int n = fighters(r);
-  if (people_in_ring(r) < kMinPeople) return false;   // one machine is no match
+  if (machines_in_ring(r) < kMinPeople) return false;   // one machine is no match
+  if (teams(r)) {
+    // Six, or an even four to six with nobody waiting who may come in (the colours make the teams).
+    bool waiting = false;
+    for (uint8_t id : r.line) waiting = waiting || may_fight(r, id);
+    return n == kRingMax || (n >= kTeamsMin && n % 2 == 0 && !waiting);
+  }
   if (ffa(r)) {
     // Full, or nobody waiting who may come in (a Pro AI whose owner sits out waits for its owner).
     bool waiting = false;
     for (uint8_t id : r.line) waiting = waiting || may_fight(r, id);
-    return n >= kFfaMin && (n == kRingMax || !waiting);
+    return n >= kFfaMin && (n == ring_size(r) || !waiting);
   }
   return n == ring_size(r);
 }
@@ -339,7 +524,10 @@ int ring_slot(const Room& r, uint8_t id) {
   for (int s = 0; s < ring_size(r); ++s) if (r.ring[s] == id) return s;
   return -1;
 }
-int team_of_slot(const Room& r, int slot) { return doubles(r) ? slot / 2 : slot; }
+int team_of_slot(const Room& r, int slot) {
+  if (teams(r)) return slot < (fighters(r) + 1) / 2 ? 0 : 1;
+  return doubles(r) ? slot / 2 : slot;
+}
 int line_place(const Room& r, uint8_t id) {
   for (size_t i = 0; i < r.line.size(); ++i) if (r.line[i] == id) return (int)i;
   return -1;
@@ -356,6 +544,11 @@ uint8_t owner(const Room& r) {
   return best;
 }
 uint8_t bot_of(const Room& r, uint8_t owner_id) {
+  for (const Member& m : r.members) if (is_ai(m) && m.bot_of == owner_id) return m.id;
+  return kNone;
+}
+// The owner's one partner member (a Pro AI or a couch player), kNone.
+uint8_t partner_of(const Room& r, uint8_t owner_id) {
   for (const Member& m : r.members) if (is_bot(m) && m.bot_of == owner_id) return m.id;
   return kNone;
 }
@@ -379,7 +572,12 @@ bool switch_offered(const Room& r, Ring kind, std::string* why) {
     if (r.members.size() < (size_t)kFfaMin) return no("Free-for-all needs 3 players");
     if (!r.ffa_allowed) return no("Everyone needs the latest Melee Unlocked");
   }
-  if (switch_voters(r, kind).empty()) return no(kind == Ring::Doubles ? "Doubles needs 4 players" : "Free-for-all needs 3 players");
+  if (kind == Ring::Teams) {
+    if (!r.wide) return no("Teams needs everyone on the latest Melee Unlocked");
+    if (r.members.size() < (size_t)kTeamsMin) return no("Teams needs 4 players");
+  }
+  if (switch_voters(r, kind).empty())
+    return no(kind == Ring::Doubles ? "Doubles needs 4 players" : kind == Ring::Teams ? "Teams needs 4 players" : "Free-for-all needs 3 players");
   if (why) why->clear();
   return true;
 }
@@ -391,29 +589,36 @@ std::vector<uint8_t> lineup(const Room& r, Ring kind) {
   std::vector<uint8_t> v;
   if ((uint8_t)kind >= kRingKinds || kind == r.kind) return v;
   if (kind == Ring::Ffa && !r.ffa_allowed) return v;
-  const size_t want = kind == Ring::Singles ? 2 : kind == Ring::Doubles ? 4 : (size_t)kRingMax;
-  const size_t least = kind == Ring::Singles ? 2 : kind == Ring::Doubles ? 4 : (size_t)kFfaMin;
-  const auto person = [&](uint8_t id) { const Member* m = find(r, id); return m && !is_bot(*m); };
+  if (kind == Ring::Teams && !r.wide) return v;
+  const size_t want = kind == Ring::Singles ? 2 : kind == Ring::Doubles ? 4 : kind == Ring::Ffa && !r.wide ? (size_t)kRingMaxLegacy : (size_t)kRingMax;
+  const size_t least = kind == Ring::Singles ? 2 : kind == Ring::Doubles || kind == Ring::Teams ? 4 : (size_t)kFfaMin;
+  // People and couch players (a machine fields two at most); Pro AIs come in after their owners.
+  const auto person = [&](uint8_t id) { const Member* m = find(r, id); return m && is_player(*m); };
+  const auto fits = [&](const std::vector<uint8_t>& in, uint8_t id) {
+    int same = 0;
+    for (uint8_t x : in) same += machine_of(r, x) == machine_of(r, id) ? 1 : 0;
+    return same < (kind == Ring::Singles ? 1 : 2);
+  };
   // People: the fighters, then the line, up to the ring's size; someone just watching only while the
   // ring would be short (counting the Pro AIs that will come in with their owners).
   if (kind == Ring::Singles) {
     // Back to singles: everyone fighting now has a say (the ring shrinks to its first two).
-    for (int s = 0; s < ring_size(r); ++s) if (person(r.ring[s])) v.push_back(r.ring[s]);
+    for (int s = 0; s < ring_size(r); ++s) if (person(r.ring[s]) && fits(v, r.ring[s])) v.push_back(r.ring[s]);
     return (int)v.size() >= kMinPeople ? v : std::vector<uint8_t>{};
   }
-  for (int s = 0; s < ring_size(r); ++s) if (person(r.ring[s]) && v.size() < want) v.push_back(r.ring[s]);
+  for (int s = 0; s < ring_size(r); ++s) if (person(r.ring[s]) && v.size() < want && fits(v, r.ring[s])) v.push_back(r.ring[s]);
   {
-    for (uint8_t id : r.line) if (person(id) && v.size() < want) v.push_back(id);
+    for (uint8_t id : r.line) if (person(id) && v.size() < want && fits(v, id)) v.push_back(id);
   }
   const auto bots_with_owners = [&](const std::vector<uint8_t>& people_in) {
     size_t n = 0;
     if (kind == Ring::Singles) return n;
     for (const Member& m : r.members)
-      if (is_bot(m) && std::find(people_in.begin(), people_in.end(), m.bot_of) != people_in.end()) ++n;
+      if (is_ai(m) && std::find(people_in.begin(), people_in.end(), m.bot_of) != people_in.end()) ++n;
     return n;
   };
   for (const Member& m : r.members) {
-    if (is_bot(m) || std::find(v.begin(), v.end(), m.id) != v.end()) continue;
+    if (!is_player(m) || std::find(v.begin(), v.end(), m.id) != v.end() || !fits(v, m.id)) continue;
     if (v.size() + bots_with_owners(v) >= least || v.size() >= want) break;
     v.push_back(m.id);
   }
@@ -425,18 +630,25 @@ std::vector<uint8_t> lineup(const Room& r, Ring kind) {
     for (const Member& m : r.members) order.push_back(m.id);
     for (uint8_t id : order) {
       const Member* m = find(r, id);
-      if (!m || !is_bot(*m) || v.size() >= want || std::find(v.begin(), v.end(), id) != v.end()) continue;
+      if (!m || !is_ai(*m) || v.size() >= want || std::find(v.begin(), v.end(), id) != v.end()) continue;
       if (std::find(v.begin(), v.end(), m->bot_of) != v.end()) v.push_back(id);
     }
   }
-  int people_in = 0;
-  for (uint8_t id : v) people_in += person(id) ? 1 : 0;
-  if (v.size() < least || people_in < kMinPeople) return {};
+  uint32_t machines = 0;
+  for (uint8_t id : v) if (machine_of(r, id) < kMaxMembers) machines |= 1u << machine_of(r, id);
+  int machine_count = 0;
+  for (uint32_t b = machines; b; b &= b - 1) ++machine_count;
+  if (v.size() < least || machine_count < kMinPeople) return {};
   return v;
 }
 std::vector<uint8_t> switch_voters(const Room& r, Ring kind) {
   std::vector<uint8_t> v = lineup(r, kind);
+  // Votes come from machines: a couch player's owner answers for them, a Pro AI never votes.
   v.erase(std::remove_if(v.begin(), v.end(), [&](uint8_t id) { const Member* m = find(r, id); return !m || is_bot(*m); }), v.end());
+  for (uint8_t id : lineup(r, kind)) {
+    const uint8_t mach = machine_of(r, id);
+    if (mach != id && std::find(v.begin(), v.end(), mach) == v.end() && find(r, mach)) v.push_back(mach);
+  }
   return v;
 }
 std::vector<uint8_t> switch_voters(const Room& r) {
@@ -446,6 +658,7 @@ std::vector<uint8_t> switch_voters(const Room& r) {
 bool valid(const Room& r) {
   if (r.members.size() > (size_t)kMaxMembers || (uint8_t)r.mode > 2 || (uint8_t)r.kind >= kRingKinds || (uint8_t)r.switch_to >= kRingKinds)
     return false;
+  if (!r.wide && (teams(r) || (r.switch_pending && r.switch_to == Ring::Teams))) return false;
   uint32_t seen = 0;
   for (size_t i = 0; i < r.members.size(); ++i) {
     const Member& m = r.members[i];
@@ -457,7 +670,8 @@ bool valid(const Room& r) {
   for (const Member& m : r.members) {
     if (!is_bot(m)) continue;
     const Member* o = find(r, m.bot_of);
-    if (!o || is_bot(*o) || bot_of(r, m.bot_of) != m.id || !r.ffa_allowed) return false;
+    if (!o || is_bot(*o) || partner_of(r, m.bot_of) != m.id) return false;
+    if (is_couch(m) ? !r.wide : !r.ffa_allowed) return false;
   }
   uint32_t placed = 0;
   auto place = [&](uint8_t id) {
@@ -478,6 +692,7 @@ bool valid(const Room& r) {
   if (ffa(r)) {
     if (!r.ffa_allowed || r.members.size() < (size_t)kFfaMin || fighters(r) < kFfaMin) return false;
   }
+  if (teams(r) && (r.members.size() < (size_t)kTeamsMin || fighters(r) < kTeamsMin)) return false;
   auto member_or_none = [&](uint8_t id) { return id == kNone || (id < kMaxMembers && (seen & (1u << id))); };
   if (!member_or_none(r.asker) || !member_or_none(r.incoming) || !member_or_none(r.streak_id) || !member_or_none(r.declined))
     return false;
@@ -511,7 +726,12 @@ uint8_t join(Room& r, const std::string& code_in, const std::string& name_in) {
 
 bool leave(Room& r, uint8_t id) {
   if (!find(r, id)) return false;
-  if (const uint8_t bot = bot_of(r, id); bot != kNone) leave(r, bot);   // a person's Pro AI goes with them
+  // A person's Pro AI, couch player and 20XX CPUs go with them.
+  for (bool more = true; more;) {
+    more = false;
+    for (const Member& m : r.members)
+      if (is_bot(m) && m.bot_of == id) { const uint8_t bot = m.id; leave(r, bot); more = true; break; }
+  }
   r.members.erase(std::remove_if(r.members.begin(), r.members.end(), [&](const Member& m) { return m.id == id; }), r.members.end());
   const int s = ring_slot(r, id);
   if (s >= 0) { r.ring[s] = kNone; r.tenure[s] = 0; }
@@ -534,14 +754,15 @@ bool has_cpu_bot(const Room& r) {
 }
 uint8_t add_bot(Room& r, uint8_t owner_id, uint8_t character, uint8_t pro, uint8_t level) {
   const Member* o = find(r, owner_id);
-  if (!o || is_bot(*o) || !r.ffa_allowed || bot_of(r, owner_id) != kNone || pro > 0x7F) return kNone;
+  if (!o || is_bot(*o) || !r.ffa_allowed || partner_of(r, owner_id) != kNone || pro > 0x7F || pro == kCouch) return kNone;
   if (r.members.size() >= (size_t)kMaxMembers) return kNone;
   uint8_t id = 0;
   while (find(r, id)) ++id;
   Member m;
   m.id = id;
   m.code = "PROAI#" + std::to_string(owner_id);   // never a Slippi code (digits only after the #)
-  m.name = clean(o->name, kMaxName - 6, false) + " (AI)";
+  // Clear on every list that it is a bot (owner 11-28): "Pro AI", "20XX CPU" (its portrait shows the fighter).
+  m.name = pro == kPro20xx ? std::string("20XX CPU") : std::string("Pro AI");
   m.bot_of = owner_id;
   m.pro = pro;
   m.level = level < kBotLevelMin || level > kBotLevelMax ? kBotLevelMax : level;
@@ -555,6 +776,47 @@ uint8_t add_bot(Room& r, uint8_t owner_id, uint8_t character, uint8_t pro, uint8
 bool remove_bot(Room& r, uint8_t owner_id) {
   const uint8_t bot = bot_of(r, owner_id);
   return bot != kNone && leave(r, bot);
+}
+uint8_t add_couch(Room& r, uint8_t owner_id, std::string* why) {
+  const auto no = [&](const char* reason) { if (why) *why = reason; return kNone; };
+  const Member* o = find(r, owner_id);
+  if (!o || is_bot(*o)) return no("");
+  if (!r.wide) return no("Couch players need everyone on the latest Melee Unlocked");
+  if (couch_of(r, owner_id) != kNone) return no("One extra player per PC for now");
+  if (partner_of(r, owner_id) != kNone) return no("Take your Pro AI out first: one extra player per PC");
+  if (r.members.size() >= (size_t)kMaxMembers) return no("The lobby is full");
+  uint8_t id = 0;
+  while (find(r, id)) ++id;
+  Member m;
+  m.id = id;
+  m.code = "COUCH#" + std::to_string(owner_id);   // never a Slippi code nor a YouGame id
+  m.name = clean(o->name, kMaxName - 3, false) + " P2";
+  m.bot_of = owner_id;
+  m.pro = kCouch;
+  m.character = kNone;
+  r.members.push_back(m);
+  r.line.push_back(id);
+  normalize(r);
+  bump(r);
+  if (why) why->clear();
+  return id;
+}
+bool remove_couch(Room& r, uint8_t owner_id) {
+  const uint8_t c = couch_of(r, owner_id);
+  return c != kNone && leave(r, c);
+}
+bool set_wide(Room& r, bool wide) {
+  if (r.wide == wide) return false;
+  r.wide = wide;
+  if (!wide) {
+    std::vector<uint8_t> couch;
+    for (const Member& m : r.members) if (is_couch(m)) couch.push_back(m.id);
+    for (uint8_t id : couch) leave(r, id);
+    if (r.switch_pending && r.switch_to == Ring::Teams) clear_switch(r);
+    normalize(r);
+  }
+  bump(r);
+  return true;
 }
 
 bool set_mode(Room& r, Mode mode) {
@@ -686,37 +948,34 @@ bool game_start(Room& r) {
   return true;
 }
 
-bool game_end(Room& r, uint8_t winner_team) {
-  if (!r.in_game) return false;
-  if (winner_team != kNone) {
-    if (doubles(r)) { if (winner_team > 1) return false; }
-    else if (winner_team >= (uint8_t)ring_size(r) || r.ring[winner_team] == kNone) return false;
-  }
+namespace {
+// A finished game: `winners` by slot (0 no winner), `team` the winning team for the rotations by team (kNone in
+// Teams, whose teams came from the colours on the select).
+bool end_game(Room& r, uint8_t winners, uint8_t team) {
   r.in_game = false;
   r.declined = kNone;
-  if (switch_complete(r)) {   // everyone agreed during the game
-    if (winner_team != kNone) {
-      ++r.games;
-      for (int s = 0; s < ring_size(r); ++s) {
-        Member* m = const_cast<Member*>(find(r, r.ring[s]));
-        if (m) (team_of_slot(r, s) == winner_team ? m->wins : m->losses)++;
-      }
+  const int n = ring_size(r);
+  const auto count = [&](bool tenure) {
+    for (int s = 0; s < n; ++s) {
+      if (r.ring[s] == kNone) continue;
+      Member* m = const_cast<Member*>(find(r, r.ring[s]));
+      if (m) (((winners >> s) & 1) ? m->wins : m->losses)++;
+      if (tenure) ++r.tenure[s];
     }
+  };
+  if (switch_complete(r)) {   // everyone agreed during the game
+    if (winners) { ++r.games; count(false); }
     apply_switch(r);
     normalize(r);
     bump(r);
     return true;
   }
-  if (winner_team == kNone) { normalize(r); bump(r); return true; }   // no contest: the lineup stays as it was
+  if (!winners) { normalize(r); bump(r); return true; }   // no contest: the lineup stays as it was
   ++r.games;
-  const int n = ring_size(r);
-  for (int s = 0; s < n; ++s) {
-    if (r.ring[s] == kNone) continue;
-    Member* m = const_cast<Member*>(find(r, r.ring[s]));
-    if (m) (team_of_slot(r, s) == winner_team ? m->wins : m->losses)++;
-    ++r.tenure[s];
-  }
-  const uint8_t leader = r.ring[doubles(r) ? winner_team * 2 : winner_team];
+  count(true);
+  int first = 0;
+  while (first < n && !((winners >> first) & 1)) ++first;
+  const uint8_t leader = r.ring[first];
   if (r.streak_id == leader) ++r.streak; else { r.streak_id = leader; r.streak = 1; }
 
   if (r.leaving_slot != kNone) {
@@ -724,11 +983,12 @@ bool game_end(Room& r, uint8_t winner_team) {
     apply_leaving(r);
   } else if (r.play_winner_next) {
     r.play_winner_next = false;
-    rotate_losers(r, winner_team);
+    rotate_losers_mask(r, winners);
   } else if (r.mode == Mode::WinnerStays) {
-    rotate_losers(r, winner_team);
+    rotate_losers_mask(r, winners);
   } else if (r.mode == Mode::TakeTurns) {
-    rotate_longest(r, winner_team);
+    if (team == kNone) rotate_longest_mask(r, winners);
+    else rotate_longest(r, team);
   }
   // A streak belongs to whoever is still in the ring.
   if (r.streak_id != kNone && ring_slot(r, r.streak_id) < 0) { r.streak_id = kNone; r.streak = 0; }
@@ -736,20 +996,43 @@ bool game_end(Room& r, uint8_t winner_team) {
   bump(r);
   return true;
 }
+}  // namespace
+
+bool game_end_slots(Room& r, uint8_t winners) {
+  if (!r.in_game) return false;
+  for (int s = 0; s < kRingMax; ++s)
+    if (((winners >> s) & 1) && (s >= ring_size(r) || r.ring[s] == kNone)) return false;
+  if (winners >> kRingMax) return false;
+  return end_game(r, winners, kNone);
+}
+
+bool game_end(Room& r, uint8_t winner_team) {
+  if (!r.in_game) return false;
+  if (winner_team != kNone) {
+    if (doubles(r)) { if (winner_team > 1) return false; }
+    else if (teams(r)) { if (winner_team > 1) return false; }
+    else if (winner_team >= (uint8_t)ring_size(r) || r.ring[winner_team] == kNone) return false;
+  }
+  if (winner_team == kNone) return end_game(r, 0, kNone);
+  return end_game(r, winner_mask(r, winner_team), teams(r) ? kNone : winner_team);
+}
+
 
 // ---------------------------------------------------------------- wire form
 std::vector<uint8_t> encode(const Room& r, uint8_t version) {
   const bool legacy = version <= kWireLegacy;
-  const bool levels = version >= kWireVersion;   // wire 4: each member's bot level
+  const bool levels = version >= kWireLevels;   // wire 4: each member's bot level
+  const bool wide = version >= kWireWide;       // wire 5: six slots, the wide flag, Teams, couch players
   std::vector<uint8_t> o;
-  o.push_back(legacy ? kWireLegacy : levels ? kWireVersion : kWireFfa);
+  o.push_back(legacy ? kWireLegacy : wide ? kWireWide : levels ? kWireLevels : kWireFfa);
   put32(o, r.rev);
   o.push_back((uint8_t)r.mode);
   o.push_back((uint8_t)((doubles(r) ? 1 : 0) | (r.in_game ? 2 : 0) | (r.leaver_plays_winner ? 4 : 0) |
-                        (r.switch_pending ? 8 : 0) | (r.play_winner_next ? 16 : 0) | (!legacy && r.ffa_allowed ? 32 : 0)));
+                        (r.switch_pending ? 8 : 0) | (r.play_winner_next ? 16 : 0) | (!legacy && r.ffa_allowed ? 32 : 0) |
+                        (wide && r.wide ? 64 : 0)));
   if (!legacy) { o.push_back((uint8_t)r.kind); o.push_back((uint8_t)r.switch_to); }
   put32(o, r.games);
-  for (int s = 0; s < kRingMax; ++s) { o.push_back(r.ring[s]); put16(o, r.tenure[s]); }
+  for (int s = 0; s < (wide ? kRingMax : kRingMaxLegacy); ++s) { o.push_back(r.ring[s]); put16(o, r.tenure[s]); }
   o.push_back(r.streak_id); put16(o, r.streak);
   o.push_back(r.asker); o.push_back(r.refused); o.push_back(r.declined);
   o.push_back(r.leaving_slot); o.push_back(r.incoming);
@@ -770,13 +1053,14 @@ bool decode(const uint8_t* data, size_t size, Room& out) {
   if (!data) return false;
   Reader in{data, size};
   const uint8_t version = in.u8();
-  if (version != kWireLegacy && version != kWireFfa && version != kWireVersion) return false;
-  const bool legacy = version == kWireLegacy, levels = version == kWireVersion;
+  if (version != kWireLegacy && version != kWireFfa && version != kWireLevels && version != kWireWide) return false;
+  const bool legacy = version == kWireLegacy, levels = version >= kWireLevels, wide = version >= kWireWide;
   Room r;
   r.rev = in.u32();
   r.mode = (Mode)in.u8();
   const uint8_t flags = in.u8();
-  if (flags >> (legacy ? 5 : 6)) return false;
+  if (flags >> (legacy ? 5 : wide ? 7 : 6)) return false;
+  r.wide = wide && (flags & 64);
   r.in_game = flags & 2; r.leaver_plays_winner = flags & 4;
   r.switch_pending = flags & 8; r.play_winner_next = flags & 16;
   if (legacy) {
@@ -790,7 +1074,7 @@ bool decode(const uint8_t* data, size_t size, Room& out) {
     if (((flags & 1) != 0) != (r.kind == Ring::Doubles)) return false;
   }
   r.games = in.u32();
-  for (int s = 0; s < kRingMax; ++s) { r.ring[s] = in.u8(); r.tenure[s] = in.u16(); }
+  for (int s = 0; s < (wide ? kRingMax : kRingMaxLegacy); ++s) { r.ring[s] = in.u8(); r.tenure[s] = in.u16(); }
   r.streak_id = in.u8(); r.streak = in.u16();
   r.asker = in.u8(); r.refused = in.u8(); r.declined = in.u8();
   r.leaving_slot = in.u8(); r.incoming = in.u8();
@@ -805,6 +1089,7 @@ bool decode(const uint8_t* data, size_t size, Room& out) {
     if (levels) m.level = in.u8();
     if (m.level < kBotLevelMin || m.level > kBotLevelMax) return false;
     if (!levels && m.pro == kPro20xx) return false;   // an older wire never carries a 20XX CPU
+    if (!wide && m.bot_of != kNone && m.pro == kCouch) return false;   // nor a couch player
     if (!in.ok) return false;
     r.members.push_back(std::move(m));
   }
@@ -823,15 +1108,26 @@ std::vector<std::pair<uint8_t, uint8_t>> feed_tree(const Room& r, int fanout) {
   // Senders by level: the fighters first, then the watchers who already have the feed.
   std::vector<std::vector<uint8_t>> levels(1);
   std::vector<int> load(kMaxMembers, 0);
+  // By machine: a fighter's machine sends (a couch player's is their owner's), and a machine with a fighter in
+  // the ring plays the game itself, so it watches nothing. Pro AIs and couch players have no machine of their own.
   const auto person = [&](uint8_t id) { const Member* m = find(r, id); return m && !is_bot(*m); };
-  for (int s = 0; s < ring_size(r); ++s) if (person(r.ring[s])) levels[0].push_back(r.ring[s]);
+  uint32_t playing = 0;
+  for (int s = 0; s < ring_size(r); ++s) {
+    if (r.ring[s] == kNone) continue;
+    const uint8_t mach = machine_of(r, r.ring[s]);
+    if (mach >= kMaxMembers || (playing & (1u << mach))) continue;
+    playing |= 1u << mach;
+    if (person(mach)) levels[0].push_back(mach);
+  }
   if (levels[0].empty()) return edges;
   // Receivers: the line first (the next to play gets the shortest path), then the watchers by join order.
-  // Pro AIs have no machine: they watch nothing.
   std::vector<uint8_t> receivers;
-  for (uint8_t id : r.line) if (person(id)) receivers.push_back(id);
+  const auto receives = [&](uint8_t id) {
+    return person(id) && !(playing & (1u << id)) && std::find(receivers.begin(), receivers.end(), id) == receivers.end();
+  };
+  for (uint8_t id : r.line) if (receives(machine_of(r, id))) receivers.push_back(machine_of(r, id));
   for (const Member& m : r.members)
-    if (!is_bot(m) && role(r, m.id) == Role::Watching) receivers.push_back(m.id);
+    if (!is_bot(m) && role(r, m.id) != Role::Fighter && receives(m.id)) receivers.push_back(m.id);
   for (uint8_t who : receivers) {
     for (size_t level = 0; level < levels.size(); ++level) {
       uint8_t best = kNone;
@@ -850,15 +1146,17 @@ std::vector<std::pair<uint8_t, uint8_t>> feed_tree(const Room& r, int fanout) {
 
 int feed_hops(const Room& r, uint8_t id, int fanout) {
   if (!find(r, id)) return -1;
+  id = machine_of(r, id);
   if (ring_slot(r, id) >= 0) return 0;
+  for (int s = 0; s < ring_size(r); ++s) if (r.ring[s] != kNone && machine_of(r, r.ring[s]) == id) return 0;
   const auto edges = feed_tree(r, fanout);
   int hops = 0;
   for (uint8_t at = id; hops <= kMaxMembers;) {
     auto it = std::find_if(edges.begin(), edges.end(), [&](const std::pair<uint8_t, uint8_t>& e) { return e.first == at; });
-    if (it == edges.end()) return ring_slot(r, at) >= 0 ? hops : -1;
+    if (it == edges.end()) return -1;
     ++hops;
     at = it->second;
-    if (ring_slot(r, at) >= 0) return hops;
+    for (int s = 0; s < ring_size(r); ++s) if (r.ring[s] != kNone && machine_of(r, r.ring[s]) == at) return hops;
   }
   return -1;
 }
@@ -871,8 +1169,11 @@ std::vector<std::pair<uint8_t, uint8_t>> wanted_links(const Room& r, int fanout)
   };
   const auto person = [&](uint8_t id) { const Member* m = find(r, id); return m && !is_bot(*m); };
   for (int a = 0; a < ring_size(r); ++a)
-    for (int b = a + 1; b < ring_size(r); ++b)
-      if (person(r.ring[a]) && person(r.ring[b])) add(r.ring[a], r.ring[b]);
+    for (int b = a + 1; b < ring_size(r); ++b) {
+      if (r.ring[a] == kNone || r.ring[b] == kNone) continue;
+      const uint8_t ma = machine_of(r, r.ring[a]), mb = machine_of(r, r.ring[b]);
+      if (person(ma) && person(mb)) add(ma, mb);
+    }
   for (const auto& e : feed_tree(r, fanout)) add(e.first, e.second);
   std::sort(links.begin(), links.end());
   links.erase(std::unique(links.begin(), links.end()), links.end());

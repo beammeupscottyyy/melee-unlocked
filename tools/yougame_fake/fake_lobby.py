@@ -260,7 +260,9 @@ class DoublesHome(Lobby):
         return [s for s in self.seats if s['kind'] != 'open']
 
     def party(self):
-        q = {'id': self.generation, 'n': 1} if self.searching and self.generation else None
+        # n: the humans who search (a friend on another PC is a second human; a CPU or second controller is not).
+        humans = len([x for x in self.seats if x['kind'] == 'human'])
+        q = {'id': self.generation, 'n': max(1, min(2, humans))} if self.searching and self.generation else None
         return {'queueing': q, 'playing': self.playing}
 
     def state(self, **extra):

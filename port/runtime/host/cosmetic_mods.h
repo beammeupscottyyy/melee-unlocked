@@ -422,6 +422,15 @@ bool costume_skeleton_matches(const std::vector<uint8_t>& clean, const std::vect
 // Whether the game can draw the costume at all: false when a blended (envelope) mesh names a joint
 // that has no inverse bind matrix, which stops the game on any machine. *detail names the bone.
 bool costume_draw_safe(const std::vector<uint8_t>& candidate, std::string* detail);
+// How a costume's bones fill the fighter's parts table, counted the way the game's part walk counts
+// them (ftParts_SetupParts: child first unless the bone is an instance, then the next one). The game
+// stops when the count is not the disc costume's ("fighter parts num not match!", ftparts.c:458).
+// Same: as many bones. AddsBones: the disc costume's bones in the same tree shape, then more after
+// them (drawn over the disc costume's bones, the extra ones resting on theirs). Differ: anything
+// else (fewer bones, or bones that do not line up). Unknown: a file without a readable skeleton.
+enum class CostumeParts { Same, AddsBones, Differ, Unknown };
+CostumeParts costume_parts_fit(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& candidate,
+                               uint32_t* standard_bones, uint32_t* costume_bones);
 // The first texture the disc's costume animates and the candidate does not, or -1 (cosmetic_mods.cpp).
 int costume_missing_texture_anim(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& candidate);
 // True while a mod's own code runs the game's costume texture setup (the Static Recomp sets it): then a

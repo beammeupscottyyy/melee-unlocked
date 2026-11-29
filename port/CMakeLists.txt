@@ -56,6 +56,20 @@ function(melee_yougame_web target)
   target_link_libraries(${target} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/third_party/webview2/x64/WebView2LoaderStatic.lib"
     ole32 shlwapi version advapi32 user32)
 endfunction()
+# Chat's hidden-word list (runtime/hle/chat_hidden_words.txt, a plain word a line) as a header the runtime
+# compiles in; rewritten only when the list changes.
+set(MELEE_CHAT_WORDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/hle/chat_hidden_words.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MELEE_CHAT_WORDS}")
+file(READ "${MELEE_CHAT_WORDS}" MELEE_CHAT_WORDS_TEXT)
+set(MELEE_CHAT_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/chat_generated")
+file(WRITE "${MELEE_CHAT_GENERATED}/chat_hidden_words.h.new"
+  "// Generated from runtime/hle/chat_hidden_words.txt by port/CMakeLists.txt.
+#pragma once
+namespace chat {
+inline constexpr const char* kHiddenWords = R\"WORDS(${MELEE_CHAT_WORDS_TEXT})WORDS\";
+}
+")
+configure_file("${MELEE_CHAT_GENERATED}/chat_hidden_words.h.new" "${MELEE_CHAT_GENERATED}/chat_hidden_words.h" COPYONLY)
 option(MELEE_NO_SLIPPI "Build only melee_source, without the Slippi layer" OFF)
 if(MELEE_NO_SLIPPI)
   message(STATUS "melee: CPU baseline ${MELEE_CPU_BASELINE}, Source Port without the Slippi layer")
@@ -118,6 +132,7 @@ if(MELEE_NO_SLIPPI)
     third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)   # mu_net: keys, signatures, packet sealing
   mu_squad_target(runtime_ns)
   target_include_directories(runtime_ns PUBLIC third_party/monocypher)
+  target_include_directories(runtime_ns PRIVATE "${MELEE_CHAT_GENERATED}")
   target_compile_definitions(runtime_ns PRIVATE MELEE_NO_SLIPPI YOUGAME_COMPAT_TAG="${YOUGAME_COMPAT_TAG}" MELEE_PORT_VERSION="${MELEE_PORT_VERSION}"
     MELEE_YOUGAME_BUILD="${MELEE_YOUGAME_BUILD}"
     MELEE_PLAYBACK_GCT_BASE=0u MELEE_PLAYBACK_GCT_SIZE=0u)
@@ -722,6 +737,11 @@ target_include_directories(port_pack_skin_rule_test PRIVATE runtime/host)
 target_compile_features(port_pack_skin_rule_test PRIVATE cxx_std_17)
 target_compile_options(port_pack_skin_rule_test PRIVATE /EHsc)
 add_test(NAME port_pack_skin_rule COMMAND port_pack_skin_rule_test)
+add_executable(port_restart_args_test tests/restart_args_test.cpp runtime/host/restart_args.cpp)
+target_include_directories(port_restart_args_test PRIVATE runtime/host)
+target_compile_features(port_restart_args_test PRIVATE cxx_std_17)
+target_compile_options(port_restart_args_test PRIVATE /EHsc)
+add_test(NAME port_restart_args COMMAND port_restart_args_test)
 add_executable(port_looks_disc_test tests/looks_disc_test.cpp)
 target_include_directories(port_looks_disc_test PRIVATE runtime/host)
 target_compile_features(port_looks_disc_test PRIVATE cxx_std_17)
@@ -1011,7 +1031,7 @@ target_compile_definitions(runtime PRIVATE
   MELEE_PLAYBACK_GCT_BASE=${MELEE_PLAYBACK_GCT_BASE}u MELEE_PLAYBACK_GCT_SIZE=${MELEE_PLAYBACK_GCT_SIZE}u)
 target_include_directories(runtime PUBLIC runtime/ppc runtime/host runtime/hle runtime/gx "${PORT_GEN}" "${PROJECT_SOURCE_DIR}/native" third_party)
 # onnxruntime (MIT) C API for Phillip's policies (Fight a pro); the DLL is loaded at run time from beside the game.
-target_include_directories(runtime PRIVATE third_party/onnxruntime/include)
+target_include_directories(runtime PRIVATE third_party/onnxruntime/include "${MELEE_CHAT_GENERATED}")
 target_compile_features(runtime PUBLIC cxx_std_17)
 target_compile_options(runtime PRIVATE /EHsc ${MELEE_ARCH_FLAG} /fp:precise /W3)
 target_compile_definitions(runtime PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING)
@@ -1286,6 +1306,11 @@ target_compile_options(port_arena_feed_test PRIVATE /EHsc)
 target_compile_definitions(port_arena_feed_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING)
 add_test(NAME port_arena_feed COMMAND port_arena_feed_test)
 # Arena room rules: rotation modes, asking to play, the doubles vote, feed routing, the wire form.
+add_executable(port_chat_wire_test tests/chat_wire_test.cpp)
+target_include_directories(port_chat_wire_test PRIVATE runtime/hle)
+target_compile_features(port_chat_wire_test PRIVATE cxx_std_17)
+target_compile_options(port_chat_wire_test PRIVATE /EHsc /utf-8)
+add_test(NAME port_chat_wire COMMAND port_chat_wire_test)
 add_executable(port_arena_rules_test tests/arena_rules_test.cpp runtime/hle/arena_rules.cpp)
 target_include_directories(port_arena_rules_test PRIVATE runtime/hle)
 target_compile_features(port_arena_rules_test PRIVATE cxx_std_17)

@@ -358,6 +358,8 @@ int mu_content_vanilla(void);
 void mu_content_begin_major(int mode);
 /* Before each state of a major preloads: a view the host changed inside an online major. */
 void mu_content_begin_state(int mode);
+/* The sound scripts and banks in audio memory follow the view served now (lb/lbaudio_ax.c). */
+void mu_audio_follow_view(void);
 
 /* m-ex content (shim/mu_mex.c): MxDt.dat read natively when the disc has it, active in the mod view. */
 void mu_mex_boot(void);

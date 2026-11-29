@@ -816,7 +816,21 @@ void draw_replay(DRAWITEMSTRUCT* item) {
   // buttons below the list: everything here is clipped to the list first.
   HDC dc=item->hDC; const int saved=SaveDC(dc);
   RECT client; GetClientRect(item->hwndItem,&client); IntersectClipRect(dc,client.left,client.top,client.right,client.bottom);
-  draw_replay_card(item,dc);
+  // The list box also draws a row on its own, outside WM_PAINT, whenever the selection moves (every click that
+  // queues replays): drawn straight on screen the card showed its background fill first, so the boxes flashed
+  // (player report 11-28, a queue of several). The card is drawn off screen and copied in one step.
+  RECT r=item->rcItem; IntersectRect(&r,&r,&client);
+  const int w=r.right-r.left, h=r.bottom-r.top;
+  HDC md=w>0&&h>0?CreateCompatibleDC(dc):nullptr;
+  // A bitmap as big as the list, drawn at the list's own coordinates: the card's rounded clip regions are in
+  // device units, so no viewport shift.
+  HBITMAP bm=md?CreateCompatibleBitmap(dc,client.right,client.bottom):nullptr;
+  if(!bm) { if(md) DeleteDC(md); if(w>0&&h>0) draw_replay_card(item,dc); RestoreDC(dc,saved); return; }
+  HGDIOBJ old=SelectObject(md,bm);
+  DRAWITEMSTRUCT copy=*item; copy.hDC=md;
+  draw_replay_card(&copy,md);
+  BitBlt(dc,r.left,r.top,w,h,md,r.left,r.top,SRCCOPY);
+  SelectObject(md,old); DeleteObject(bm); DeleteDC(md);
   RestoreDC(dc,saved);
 }
 void draw_replay_card(DRAWITEMSTRUCT* item,HDC dc) {

@@ -360,7 +360,7 @@ void mu_slippi_css_hand(int port, float x, float y)
     static int last = 0x7FFFFFFF;
     static int last_mode = -1;
     static unsigned char reply[4096];
-    unsigned char payload[5];
+    unsigned char payload[6];
     int mode;
     unsigned int got = 0;
     int ix, iy, packed, moved, lobby_select;
@@ -407,6 +407,8 @@ void mu_slippi_css_hand(int port, float x, float y)
     payload[2] = (unsigned char) (iy >> 8);
     payload[3] = (unsigned char) iy;
     payload[4] = (unsigned char) mode;
+    /* The select's own controller: an Arena Lobby's couch player joins from any other one (owner 11-28). */
+    payload[5] = (unsigned char) (ctrl_port != NULL ? (*ctrl_port & 3) : 0);
     mu_online_abi_command(CMD_ARENA_HAND, payload, sizeof payload, reply, sizeof reply, &got);
 }
 

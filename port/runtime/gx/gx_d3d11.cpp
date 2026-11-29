@@ -20,6 +20,7 @@
 #include "yougame_link.h"
 #include <windows.h>
 #include "gx_cache_prune.h"
+#include "pipeline_cache_store.h"
 #include <d3d11_1.h>
 #include <dxgi1_6.h>
 #include "dxgi_paced_mode.h"
@@ -69,6 +70,7 @@
 #include "video_background.h"
 #include "video_background_learning.h"
 #include "host.h"
+#include "test_env.h"
 #include "sim_work.h"
 #include "window.h"
 #include "gecko_data.h"
@@ -106,7 +108,57 @@ struct Stopwatch {
   double t = now(); double lap() { double n = now(), d = n - t; t = n; return d; }
 };
 
-void check(HRESULT hr, const char* what) { if (FAILED(hr)) host::die("D3D11: %s failed (%08X)", what, (unsigned)hr); }
+// A lost device (removed, hung, reset, driver error) restarts the game by itself, as the Direct3D 12
+// backend does, instead of stopping with a crash report (B-1582, 1.0.34: a 4 GB card at internal x8 with
+// SSAA 2 and MSAA 8 ran out of graphics memory, the device was removed, and the next resize stopped the
+// game). When textures already failed to fit (out of graphics memory), or the loss comes back soon after a
+// restart, the saved settings drop the internal resolution to Auto and turn MSAA and SSAA off first.
+ID3D11Device* g_check_device = nullptr;
+std::string g_check_settings_path;
+std::atomic<int> g_texture_failures{0};
+const char* device_lost_reason(HRESULT reason) {
+  switch ((unsigned)reason) {
+    case 0x887A0006u: return "the GPU stopped answering";
+    case 0x887A0007u: return "the graphics driver was reset";
+    case 0x887A0020u: return "the graphics driver reported an internal error";
+    case 0x887A0005u: return "the GPU or its driver was removed or updated";
+    case 0x8007000Eu: return "the GPU ran out of memory";
+    default: return "no reason given";
+  }
+}
+bool lower_settings_after_loss() {
+  if (g_check_settings_path.empty()) return false;
+  std::error_code ec;
+  const std::filesystem::path path = std::filesystem::u8path(g_check_settings_path);
+  if (!std::filesystem::is_regular_file(path, ec) && path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+  std::ofstream out(path, std::ios::binary | std::ios::app);   // a later key wins when the file is read
+  if (!out) return false;
+  out << "\nscale 0\nmsaa 1\nssaa 1\n";
+  host::log("d3d11: the graphics device was lost: internal resolution Auto, MSAA and SSAA off for the next start");
+  return (bool)out.flush();
+}
+bool is_device_lost(HRESULT hr) {
+  const unsigned code = (unsigned)hr;
+  return code == 0x887A0005u || code == 0x887A0006u || code == 0x887A0007u || code == 0x887A0020u;
+}
+void check(HRESULT hr, const char* what) {
+  if (!FAILED(hr)) return;
+  if (is_device_lost(hr) && g_check_device) {
+    ::gx::cache_store::freeze();   // nothing from a lost device replaces the saved caches
+    const HRESULT reason = g_check_device->GetDeviceRemovedReason();
+    static std::atomic<bool> once{false};
+    if (!once.exchange(true)) {
+      char why[160];
+      std::snprintf(why, sizeof why, "D3D11 %s %08X, %s", what, (unsigned)hr, device_lost_reason(reason));
+      if (g_texture_failures.load() > 0) lower_settings_after_loss();   // out of graphics memory: lighter at once
+      host::restart_after_device_loss(why, lower_settings_after_loss);
+    }
+    host::die("D3D11: %s failed (%08X): the graphics device was lost, %s (%08X). Lower Settings > Video > "
+              "Internal resolution, MSAA or SSAA if this happens again.", what, (unsigned)hr,
+              device_lost_reason(reason), (unsigned)reason);
+  }
+  host::die("D3D11: %s failed (%08X)", what, (unsigned)hr);
+}
 // Startup steps that may legitimately fail on an old machine: the caller falls back to D3D12.
 void require(HRESULT hr, const char* what) {
   if (FAILED(hr)) { char buf[160]; snprintf(buf, sizeof buf, "%s failed (%08X)", what, (unsigned)hr); throw std::runtime_error(buf); }
@@ -651,6 +703,8 @@ void D3D11Backend::init() {
                            levels, _countof(levels), D3D11_SDK_VERSION, &device_, &level, &context_);
   }
   require(hr, "device creation");
+  g_check_device = device_.Get();                 // a lost device restarts the game (check)
+  g_check_settings_path = opts_.settings_path;
   if (chosen) {
     DXGI_ADAPTER_DESC1 desc; chosen->GetDesc1(&desc);
     char name[128]; WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name, sizeof name, nullptr, nullptr);
@@ -1575,7 +1629,7 @@ TextureEntry* D3D11Backend::get_texture(const TextureRef& t) {
   td.Width = widths[0]; td.Height = heights[0]; td.MipLevels = actual; td.ArraySize = 1;
   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
   td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  if (FAILED(device_->CreateTexture2D(&td, initial.data(), &e.resource))) { host::log("d3d11: texture creation failed (%ux%u fmt %u)", t.width, t.height, t.format); return nullptr; }
+  if (FAILED(device_->CreateTexture2D(&td, initial.data(), &e.resource))) { host::log("d3d11: texture creation failed (%ux%u fmt %u)", t.width, t.height, t.format); ++g_texture_failures; return nullptr; }
   if (FAILED(device_->CreateShaderResourceView(e.resource.Get(), nullptr, &e.srv))) return nullptr;
   auto inserted = textures_.emplace(key, std::move(e));
   return &inserted.first->second;
@@ -2567,6 +2621,12 @@ void D3D11Backend::submit_frame(const Frame& frame, const DrawMatrices* override
     const HRESULT present_result = [&] { host::perf::Scope wait_cost(host::perf::Stage::Wait);
         if (test_only) return swapchain_->Present(0, DXGI_PRESENT_TEST);
         return swapchain_->Present(present.interval, present.flags); }();
+    // Tests only (hidden runs): MELEE_TEST_DEVICE_LOST=<frames> takes the device away after that many presents,
+    // as a removed GPU answers Present.
+    static const int test_lost_at = std::getenv("MELEE_NO_GC_ADAPTER") && host::test_env::getenv("MELEE_TEST_DEVICE_LOST")
+                                        ? std::max(1, std::atoi(host::test_env::getenv("MELEE_TEST_DEVICE_LOST"))) : 0;
+    if (is_device_lost(present_result) || (test_lost_at && (int)frames_presented_ >= test_lost_at))
+      check(is_device_lost(present_result) ? present_result : (HRESULT)0x887A0005u, "present");
     if ((present_result == DXGI_STATUS_OCCLUDED) != occluded_) {
       occluded_ = present_result == DXGI_STATUS_OCCLUDED;
       host::log(occluded_ ? "d3d11: window hidden, presents paused" : "d3d11: window visible, presents resumed");

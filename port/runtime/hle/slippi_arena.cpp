@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include "chat.h"   // chat lines over the room (kChat)
 
 namespace slippi::arena {
 namespace feed = slippi::arena_feed;
@@ -68,8 +69,15 @@ enum Msg : uint8_t { kHello = 1, kWelcome = 2, kRoomState = 3, kAction = 4, kRep
                      kInvite = 16,    // a messenger -> everyone in the invited player's code room: come to this lobby
                      kReady = 17,     // member -> host: this player is locked in on the select (1) or not (0)
                      kHostHere = 18,  // host -> everyone in the room, every few seconds: this connection holds it
-                     kMedia = 19 };   // Together (the SHFFL plugin): member -> host the message; host -> everyone
+                     kMedia = 19,     // Together (the SHFFL plugin): member -> host the message; host -> everyone
                                       // origin id + message. Taken only while the plugin is loaded (else ignored, as before).
+                     kNote = 20,      // host -> a member: one line for that player (a couch player refused); older builds ignore it
+                     // Public Lobbies (owner 11-28), on the board (a room everyone looking can see):
+                     kListing = 21,   // a public Lobby's host -> the board, every 3 s: what it plays and how many it needs
+                     kMove = 22,    // host -> its members: this team goes to that Lobby (two teams of one size meet)
+                     // Chat (chat.h), well clear of the room's own kinds: member -> host a chat_wire message; host ->
+                     // every other member the same with the sender's member id first. Older builds drop both.
+                     kChat = 0x40 };
 enum Report : uint8_t { kStarted = 1, kEnded = 2 };
 constexpr uint64_t kRetryMs = 1500;
 
@@ -181,6 +189,7 @@ void lobby_member_links(const std::vector<yougame::arena_room::Seat>& seats, con
 void lobby_member_message(const std::string& from, const std::vector<uint8_t>& m, const std::vector<yougame::arena_room::Seat>& seats);
 bool lobby_host_message(const std::string& from, const std::vector<uint8_t>& m, const std::vector<yougame::arena_room::Seat>& seats);
 void lobby_note_join(const std::string& name);
+void toast(const std::string& line, uint64_t ms);
 std::string upper(std::string s);
 // Warm-up room: this member is in Training; the viewer window waits for the way back (unless the
 // setting keeps it open). The game's score from the first fighter (kScore), for the room's strip.
@@ -268,12 +277,34 @@ void viewer_score_event(const uint8_t* data, uint32_t size) {
 // members who were watching that game, not to whoever is watching now.
 uint32_t g_relay_tag = 0;
 uint8_t g_relay_from = kNone;
-std::array<uint8_t, kRingMax> g_relay_ring{kNone, kNone, kNone, kNone};
-std::array<uint8_t, kRingMax> g_send_ring{kNone, kNone, kNone, kNone};   // this member's own game, as it began
+std::array<uint8_t, kRingMax> g_relay_ring{kNone, kNone, kNone, kNone, kNone, kNone};
+std::array<uint8_t, kRingMax> g_send_ring{kNone, kNone, kNone, kNone, kNone, kNone};   // this member's own game, as it began
+// By machine: `id`'s PC plays in that ring (they fight, or their couch player or Pro AI does), so it watches nothing.
 bool in_ring_of(const std::array<uint8_t, kRingMax>& ring, uint8_t id) {
-  for (uint8_t r : ring) if (r == id) return true;
+  for (uint8_t r : ring) if (r != kNone && (r == id || machine_of(g_room, r) == id)) return true;
   return false;
-}            // test rooms: when this member began waiting for its viewer
+}
+// This PC's first slot in the ring (this player, or their couch player or Pro AI playing from here), -1 none.
+int my_slot() {
+  if (g_self == kNone) return -1;
+  for (int s = 0; s < ring_size(g_room); ++s)
+    if (g_room.ring[s] != kNone && machine_of(g_room, g_room.ring[s]) == g_self) {
+      const Member* m = find(g_room, g_room.ring[s]);
+      if (m && !is_ai(*m)) return s;
+    }
+  return -1;
+}
+bool machine_in_ring(uint8_t id) {
+  for (int s = 0; s < ring_size(g_room); ++s)
+    if (g_room.ring[s] != kNone && machine_of(g_room, g_room.ring[s]) == id) return true;
+  return false;
+}
+// The couch player on this PC (owner 11-28): which controller they hold (the game's port, 0-3), -1 none; their
+// ready word (A on that controller), which locks this PC in when they are its only fighter.
+int g_couch_pad = -1;
+bool g_couch_ready = false;
+uint8_t g_couch_seen = kNone;   // the couch member this PC last saw in the room
+std::atomic<int> g_css_port{-1};   // the online select's own controller (the shim's CMD_ARENA_HAND)            // test rooms: when this member began waiting for its viewer
 std::string g_pair_code;                  // the opponent this game last searched for
 uint32_t g_pair_games = 0;                // the room's finished games when that pairing was counted
 std::array<int, kMaxMembers> g_ping{};
@@ -380,6 +411,23 @@ void broadcast_room() {
   broadcast_warming();
   if (!g_hosting || g_room.rev == g_sent_rev) return;
   g_sent_rev = g_room.rev;
+  {
+    // A person took a bot's seat (owner 11-28): everyone gets one line, "NAME takes Pro AI's seat".
+    static std::array<uint8_t, kRingMax> was{kNone, kNone, kNone, kNone, kNone, kNone};
+    for (int s = 0; s < kRingMax; ++s) {
+      const Member* before = find(g_room, was[(size_t)s]);
+      const Member* now = find(g_room, g_room.ring[s]);
+      if (before && now && is_bot(*before) && is_player(*now) && before->id != now->id && ring_slot(g_room, before->id) < 0) {
+        const std::string line = now->name + " takes " + before->name + "'s seat";
+        event("%s", line.c_str());
+        toast(line, 6000);
+        std::vector<uint8_t> note = {kNote};
+        put_str(note, line);
+        for (Link& l : g_links) if (l.id != kNone) send(l, note);
+      }
+      was[(size_t)s] = g_room.ring[s];
+    }
+  }
   std::vector<uint8_t> m = {kRoomState};
   // A member on a build before free-for-all reads the old wire (the room is never a free-for-all then).
   const std::vector<uint8_t> bytes = encode(g_room, room_wire());
@@ -405,7 +453,7 @@ bool apply_action(uint8_t who, Act a, uint8_t arg, uint8_t extra = 0, uint8_t le
     case Act::AddBot: {
       const uint8_t bot = bot_of(g_room, who);
       // A 20XX CPU runs on every machine: only when every member's build has it (wire 4).
-      if ((extra & 0x7F) == kPro20xx && room_wire() < kWireVersion) { event("20XX CPU refused: a member's build is older"); return false; }
+      if ((extra & 0x7F) == kPro20xx && room_wire() < kWireLevels) { event("20XX CPU refused: a member's build is older"); return false; }
       if (bot == kNone) {
         const uint8_t id = add_bot(g_room, who, arg, extra, level);
         if (id != kNone) event("%s added a %s (character %u, pro %u, level %u)", find(g_room, who) ? find(g_room, who)->code.c_str() : "?",
@@ -423,6 +471,36 @@ bool apply_action(uint8_t who, Act a, uint8_t arg, uint8_t extra = 0, uint8_t le
       return false;
     }
     case Act::RemoveBot: return remove_bot(g_room, who);
+    case Act::AddCouch: {
+      // A second controller on `who`'s PC: their couch player (wire 5 rooms only, one per PC).
+      std::string why;
+      const uint8_t id = add_couch(g_room, who, &why);
+      if (id != kNone) {
+        set_character(g_room, id, arg < 26 ? arg : 2, 0);
+        const Member* o = find(g_room, who);
+        event("%s's couch player joined as %u", o ? o->name.c_str() : "?", id);
+        return true;
+      }
+      if (!why.empty()) {
+        if (who == g_self) { g_notice = why; g_notice_until = now_ms() + 6000; }
+        else if (Link* l = link_of(who)) {
+          std::vector<uint8_t> note = {kNote};
+          put_str(note, why);
+          send(*l, note);
+        }
+        event("couch player refused: %s", why.c_str());
+      }
+      return false;
+    }
+    case Act::RemoveCouch: {
+      const bool ok = remove_couch(g_room, who);
+      if (ok) event("member %u's couch player left", who);
+      return ok;
+    }
+    case Act::CouchPick: {
+      const uint8_t c = couch_of(g_room, who);
+      return c != kNone && set_character(g_room, c, arg, extra);
+    }
     case Act::ToggleLine: return toggle_line(g_room, who);
     case Act::Ask: return ask(g_room, who);
     case Act::Answer: return answer(g_room, who, (Answer)arg);
@@ -457,7 +535,8 @@ void finish_game(uint32_t tag, uint8_t team, const char* how) {
 // A fighter's report of its game: the first report of each game counts. `result` is the reporter's
 // own (1 won, 0 lost, 2 no result); -1 from builds before free-for-all, which name the winner's
 // code instead (a loser names the other side).
-void apply_report(uint8_t what, uint32_t tag, const std::string& winner_code, int result, uint8_t from) {
+void apply_report(uint8_t what, uint32_t tag, const std::string& winner_code, int result, uint8_t from,
+                  const std::vector<std::string>* winners = nullptr) {
   if (what == kStarted) {
     if (tag == g_ended_tag || tag == g_started_tag) return;
     g_started_tag = tag;
@@ -465,6 +544,26 @@ void apply_report(uint8_t what, uint32_t tag, const std::string& winner_code, in
     return;
   }
   if (what != kEnded || tag == g_ended_tag) return;
+  if (result == 4) {
+    // A wide room's plan match: everyone who placed first, by member code (a couch player's and a Pro AI's too).
+    uint8_t mask = 0;
+    for (const std::string& code : winners ? *winners : std::vector<std::string>{})
+      for (const Member& m : g_room.members)
+        if (m.code == code) { const int s = ring_slot(g_room, m.id); if (s >= 0) mask |= (uint8_t)(1u << s); }
+    g_ended_tag = tag;
+    g_pending_end_tag = 0;
+    if (!g_room.in_game) game_start(g_room);
+    const Member* w = nullptr;
+    for (int s = 0; s < kRingMax && !w; ++s) if ((mask >> s) & 1) w = find(g_room, g_room.ring[s]);
+    if (teams(g_room) || !mask) game_end_slots(g_room, mask);
+    else {
+      int s = 0;
+      while (!((mask >> s) & 1)) ++s;
+      game_end(g_room, (uint8_t)team_of_slot(g_room, s));
+    }
+    event("game %08X ended, winner %s%s", tag, w ? w->code.c_str() : "none", mask && teams(g_room) ? " (and their team)" : "");
+    return;
+  }
   if (result == 3) {
     // A match with Pro AI seats: every machine knows whose each port is, so the reporter names the winner
     // (a Pro AI too, which has no machine to report for itself).
@@ -544,6 +643,42 @@ void take_score(const std::vector<uint8_t>& m) {
   g_score_tag = tag;
 }
 
+// ---- chat (chat.h) ----
+// The host passes a member's line to every other member with the sender's id, and shows it itself; a
+// member shows the host's. Names and keys come from the room, never from the line.
+std::mutex g_chat_mutex;
+std::deque<std::vector<uint8_t>> g_chat_out;   // this game's own lines to send (game thread in, tick out)
+void chat_deliver(uint8_t id, const uint8_t* data, size_t size) {
+  const Member* who = find(g_room, id);
+  if (!who || is_bot(*who)) return;
+  chat::receive_room(who->name, "code:" + who->code, data, size);
+}
+void chat_fan_out(uint8_t from_id, const std::vector<uint8_t>& payload) {
+  std::vector<uint8_t> out = {kChat, from_id};
+  out.insert(out.end(), payload.begin(), payload.end());
+  for (Link& l : g_links)
+    if (l.id != kNone && l.id != from_id) send(l, out);
+}
+void chat_from_member(uint8_t id, const std::vector<uint8_t>& payload) {
+  if (!g_hosting || payload.size() > 1000) return;
+  chat_fan_out(id, payload);
+  chat_deliver(id, payload.data(), payload.size());
+}
+void chat_tick() {
+  chat::set_room(g_active && g_self != kNone, g_name);
+  std::deque<std::vector<uint8_t>> out;
+  { std::lock_guard<std::mutex> lk(g_chat_mutex); out.swap(g_chat_out); }
+  if (!g_active || g_self == kNone) return;
+  for (const auto& payload : out) {
+    if (g_hosting) chat_fan_out(g_self, payload);
+    else if (!g_links.empty()) {
+      std::vector<uint8_t> m = {kChat};
+      m.insert(m.end(), payload.begin(), payload.end());
+      send(g_links[0], m);
+    }
+  }
+}
+
 void host_message(Link& from, const std::vector<uint8_t>& m) {
   if (m.empty()) return;
   switch (m[0]) {
@@ -565,7 +700,12 @@ void host_message(Link& from, const std::vector<uint8_t>& m) {
       const bool ffa_busy = (wire < kWireFfa && (ffa(g_room) || (g_room.switch_pending && g_room.switch_to == Ring::Ffa))) ||
                             // A game with a 20XX CPU is on, which their build cannot play (owner 11-24): they come in
                             // between games, and the 20XX CPUs go then.
-                            (wire < kWireVersion && g_room.in_game && has_cpu_bot(g_room));
+                            (wire < kWireLevels && g_room.in_game && has_cpu_bot(g_room));
+      // Couch players, Teams or a ring of five or six are on, which a build before wire 5 cannot read (owner 11-28):
+      // that build waits outside, with a line that says why.
+      bool wide_in_use = teams(g_room) || fighters(g_room) > kRingMaxLegacy || (g_room.switch_pending && g_room.switch_to == Ring::Teams);
+      for (const Member& mm : g_room.members) wide_in_use = wide_in_use || is_couch(mm);
+      const bool wide_busy = wire < kWireWide && wide_in_use && !ffa_busy;
       if (they_host && !g_test.on) {
         // Two rooms met: the bigger one keeps its host; between equals, the lower connect code hosts.
         // Not when both together would pass the limit: then neither moves (a host that joined a full
@@ -578,16 +718,16 @@ void host_message(Link& from, const std::vector<uint8_t>& m) {
         }
       }
       const bool kicked = g_kicked.count(code) && g_kicked[code] > now_ms();
-      uint8_t id = full || ffa_busy || kicked ? kNone : join(g_room, code, name);
+      uint8_t id = full || ffa_busy || wide_busy || kicked ? kNone : join(g_room, code, name);
       bool again = false;
-      if (id == kNone && !full && !ffa_busy && !kicked && g_lobby)
+      if (id == kNone && !full && !ffa_busy && !wide_busy && !kicked && g_lobby)
         for (const Member& mm : g_room.members)
           if (!is_bot(mm) && mm.code == code) { id = mm.id; again = true; }
       if (again) for (Link& other : g_links) if (&other != &from && other.id == id) other.id = kNone;
       if (id != kNone && !again && g_lobby) lobby_note_join(name);
       from.id = id;
       from.wire = wire;
-      if (id != kNone && wire < kWireVersion && has_cpu_bot(g_room)) {
+      if (id != kNone && wire < kWireLevels && has_cpu_bot(g_room)) {
         // Their build has no 20XX CPU: the room goes back to what every build plays.
         std::vector<uint8_t> owners;
         for (const Member& b : g_room.members) if (is_cpu_bot(b)) owners.push_back(b.bot_of);
@@ -598,9 +738,13 @@ void host_message(Link& from, const std::vector<uint8_t>& m) {
       if (full) w.push_back(1);   // why: the room is full (older members ignore the extra byte)
       else if (ffa_busy) w.push_back(2);   // why: a free-for-all their build cannot play
       else if (kicked) w.push_back(3);     // why: the host removed them (the Lobby)
+      else if (wide_busy) w.push_back(4);  // why: couch players or five and six their build cannot read
       send(from, w);
       g_sent_rev = 0xFFFFFFFFu;   // everyone gets the room with the new member
-      if (ffa_busy) {
+      if (wide_busy) {
+        event("refused %s for now (couch players or 5-6 fighters their build cannot read)", code.c_str());
+        from.refused_at = now_ms();
+      } else if (ffa_busy) {
         event("refused %s for now (a free-for-all their build cannot play)", code.c_str());
         from.refused_at = now_ms();
       } else if (full) {
@@ -636,12 +780,22 @@ void host_message(Link& from, const std::vector<uint8_t>& m) {
       }
       return;
     case kReport: {
-      // Only the players of the game report it.
-      if (m.size() < 6 || from.id == kNone || ring_slot(g_room, from.id) < 0) return;
+      // Only the players of the game report it (by machine: a couch player's game is their owner's).
+      if (m.size() < 6 || from.id == kNone || !machine_in_ring(from.id)) return;
       size_t at = 6;
       std::string winner;
       get_str(m, at, winner);
-      apply_report(m[1], get32(&m[2]), winner, at < m.size() ? (int)m[at] : -1, from.id);
+      const int result = at < m.size() ? (int)m[at] : -1;
+      std::vector<std::string> winners;
+      if (result == 4 && at + 1 < m.size()) {
+        size_t k = at + 2;
+        for (int i = 0, n = m[at + 1]; i < n && i < kRingMax; ++i) {
+          std::string w;
+          if (!get_str(m, k, w)) break;
+          winners.push_back(w);
+        }
+      }
+      apply_report(m[1], get32(&m[2]), winner, result, from.id, &winners);
       return;
     }
     case kFeed: {
@@ -688,6 +842,9 @@ void host_message(Link& from, const std::vector<uint8_t>& m) {
       if (!in_ring_of(g_relay_ring, g_self)) take_score(m);
       return;
     }
+    case kChat:
+      if (from.id != kNone && m.size() > 1) chat_from_member(from.id, std::vector<uint8_t>(m.begin() + 1, m.end()));
+      return;
     default:
       return;
   }
@@ -735,6 +892,7 @@ std::atomic<int> g_pip_adjust_req{0};   // 1 pick the small window with the cont
 std::atomic<int> g_watch_layout{-1};
 std::atomic<bool> g_watch_open{false};  // the room's match window is up while this player watches
 std::atomic<int> g_watch_toggle{0};     // the side bar's button pressed (any thread): 1 toggle
+std::atomic<bool> g_pip_warm{false};    // the side bar's Picture in picture + warm up pressed (any thread)
 // The right side bar's top card on the select (arena_panel): its bottom as a share of the window's
 // height, and when it was said (ms); the small window sits under it there.
 std::atomic<float> g_card_bottom{0.0f};
@@ -809,10 +967,19 @@ void pip_restore(const char* why) {
 
 void pip_tick() {
   // The match window's buttons, and the side bar's: warm up (from the big window), small, full size.
-  const int action = host::window_spectate_action();
+  int action = host::window_spectate_action();
   if (action == 1) {
     event("WARM UP pressed on the match window");
     native_practice::submit_warmup();
+  }
+  // Picture in picture + warm up (owner 11-28), from the match window's button (4) or the side bar's: the match goes
+  // small and this game goes to Training against Fight a pro's Fox AI, playing, with Fight a pro open over it.
+  if (action == 4 || g_pip_warm.exchange(false)) {
+    event("picture in picture + warm up: the match small, Training against a pro");
+    gx::RenderOptions::live_warmup_watch() = 1;
+    g_watch_layout.store(1);
+    native_practice::submit_warmup_pro();
+    action = 0;
   }
   // On the select: the setting, or this wait's own choice. "Full size" there is what the setting calls
   // it: the match's own window (0, the default), or big with this game small (2).
@@ -1080,6 +1247,10 @@ void member_message(const std::vector<uint8_t>& m) {
           g_notice = "That room is playing a free-for-all this build cannot join";
           g_notice_until = now_ms() + 10000;
           g_close_room = true;
+        } else if (g_self == kNone && m.size() >= 3 && m[2] == 4 && !g_test.on) {
+          g_notice = "That lobby has couch players or 5-6 players: update Melee Unlocked to join";
+          g_notice_until = now_ms() + 10000;
+          g_close_room = true;
         } else if (g_self == kNone && m.size() >= 3 && m[2] == 3 && !g_test.on) {
           g_notice = "The host removed you from that lobby";
           g_notice_until = now_ms() + 10000;
@@ -1130,6 +1301,15 @@ void member_message(const std::vector<uint8_t>& m) {
       return;
     case kClosed:
       g_member_closed = true;   // handled after the links are read (this closes them)
+      return;
+    case kNote: {
+      size_t at = 1;
+      std::string line;
+      if (get_str(m, at, line) && !line.empty()) { g_notice = line; g_notice_until = now_ms() + 6000; }
+      return;
+    }
+    case kChat:
+      if (m.size() > 2 && m[1] != g_self) chat_deliver(m[1], m.data() + 2, m.size() - 2);
       return;
     default:
       return;
@@ -1312,7 +1492,7 @@ std::vector<uint8_t> hello_bytes() {
   return h;
 }
 void lobby_note_join(const std::string& name) {
-  const bool fighting = g_room.in_game && ring_slot(g_room, g_self) >= 0;
+  const bool fighting = g_room.in_game && my_slot() >= 0;
   toast(name + (fighting ? " is watching your match" : " joined the lobby"));
   event("%s %s", name.c_str(), fighting ? "is watching (came in during the match)" : "joined the lobby");
 }
@@ -1606,6 +1786,17 @@ void lobby_member_message(const std::string& from, const std::vector<uint8_t>& m
       if (g_host_conn.empty() && m.size() >= 2 && m[1] != kNone) lobby_adopt_host(from, seats, false);
       member_message(m);
       return;
+    case kMove: {
+      // Two teams met: this player goes with their team to the other Lobby (their couch player comes back with them).
+      if (from != g_host_conn) return;
+      size_t at = 1;
+      std::string to;
+      if (!get_str(m, at, to) || to.empty()) return;
+      event("the host takes the team to %s's lobby", to.c_str());
+      toast("Your team found a team: going to their lobby");
+      lobby_go(to);
+      return;
+    }
     case kKicked:
       if (from != g_host_conn) return;
       g_kicked_room = g_room_code;
@@ -1724,6 +1915,135 @@ void lobby_afk_tick() {
 
 // Each frame under YouGame by code, before the room's own work: this player's lobby on the select, the door, an
 // invite on its way, the ready word, the away rule, a move to a friend tried again.
+// ---- public Lobbies (owner 11-28) ----
+// A host marks the Lobby "Looking for" a format (Rules > Looking for: 2v2, 3v3 or Free-for-all). It then says so on
+// the board, a room of the same transport every Lobby can open (no YouGame matchmaking): its host, how many are in
+// and how many it needs. Anyone alone (or with their couch player) on the Lobby select sees the first one that has room
+// for them on the Join page and joins it with one press (Y). A team that is complete (2 of 2v2, 3 of 3v3) goes on
+// listing itself as a team looking for another team of its size; two such meet, the team with the lower host code
+// goes to the other Lobby (kMove), and the bigger Lobby plays the format.
+const char* const kBoardCode = "MU#PUBLIC";   // the board's room is arena_by_code_room of it
+// Public Lobbies are off until proven end to end (1.0.41: not yet): no board, no listing, no Rules row.
+constexpr bool kPublicLobbies = false;
+uint8_t g_want = 0;                           // the host's "Looking for": 0 off, 1 2v2, 2 3v3, 3 free-for-all
+uint64_t g_seek_until = 0;                    // this player looks for public Lobbies until then (Act::SeekPublic)
+struct Listing { std::string code, name, room; uint8_t want = 0, players = 0; uint64_t seen = 0; };
+std::vector<Listing> g_listings;
+uint64_t g_board_sent = 0, g_move_at = 0;
+std::string g_move_to;
+int team_size(uint8_t want) { return want == 1 ? 2 : want == 2 ? 3 : want == 3 ? 6 : 0; }
+const char* want_name(uint8_t want) { return want == 1 ? "2v2" : want == 2 ? "3v3" : want == 3 ? "Free-for-all" : "Off"; }
+// A listing's line for the Join page: "HERO's lobby: 3v3, needs 1" or "HERO's team of 3: looking for a team".
+std::string listing_line(const Listing& l) {
+  const int need = team_size(l.want) - (int)l.players;
+  if (need > 0) return l.name + "'s lobby: " + want_name(l.want) + ", needs " + std::to_string(need);
+  return l.name + "'s team of " + std::to_string(l.players) + ": " + want_name(l.want) + ", looking for a team";
+}
+// What this Lobby lists now: nothing while it plays the format it wanted (full) or nobody asked.
+bool listing_now(int* need) {
+  if (!g_hosting || !g_lobby || !g_want) return false;
+  const int size = team_size(g_want), have = players(g_room);
+  if (need) *need = size - have;
+  return have <= size;
+}
+void public_tick() {
+  namespace ar = yougame::arena_room;
+  const uint64_t now = now_ms();
+  if (!kPublicLobbies) { g_want = 0; g_listings.clear(); return; }
+  if (!g_move_to.empty() && now >= g_move_at) {   // this host's team follows its members to the other Lobby
+    const std::string to = g_move_to;
+    g_move_to.clear();
+    event("the team goes to %s's lobby", to.c_str());
+    lobby_go(to);
+    return;
+  }
+  const bool on_select = online::in_online_menus() && !online::arena_match_status().in_match;
+  const bool alone = g_active && g_hosting && g_lobby && people(g_room) <= 1;
+  // Seekers look at the board only while they asked to (the Join page open, two minutes): nobody else opens it.
+  const bool seeking = now < g_seek_until;
+  const bool want_board = g_active && g_lobby && on_select && (listing_now(nullptr) || (alone && !g_want && seeking));
+  const std::string board = arena_by_code_room(kBoardCode);
+  if (!want_board) {
+    if (ar::side_state(2) != 0) ar::side_close(2);
+    g_listings.clear();
+    return;
+  }
+  const int st = ar::side_state(2);
+  if (ar::side_code(2) != board || st == 0 || st == -1) {
+    static uint64_t retry = 0;
+    if (now >= retry) { retry = now + 5000; ar::side_open(2, board); event("the board of public lobbies opens"); }
+    return;
+  }
+  if (st != 2) return;
+  int need = 0;
+  if (listing_now(&need) && now - g_board_sent > 3000) {
+    g_board_sent = now;
+    std::vector<uint8_t> m = {kListing, g_want, (uint8_t)std::min(players(g_room), 255)};
+    put_str(m, my_yg_code());
+    put_str(m, g_name);
+    put_str(m, g_room_code);
+    ar::side_send(2, "", m);
+  }
+  std::string from;
+  std::vector<uint8_t> m;
+  for (int n = 0; n < 64 && ar::side_pop(2, &from, &m); ++n) {
+    if (m.size() < 3 || m[0] != kListing) continue;
+    Listing l;
+    l.want = m[1]; l.players = m[2];
+    size_t at = 3;
+    if (!get_str(m, at, l.code) || !get_str(m, at, l.name) || !get_str(m, at, l.room)) continue;
+    l.code = upper(l.code);
+    if (l.code == my_yg_code() || !team_size(l.want)) continue;
+    l.seen = now;
+    bool known = false;
+    for (Listing& k : g_listings) if (k.code == l.code) { k = l; known = true; }
+    if (!known) { g_listings.push_back(l); event("public lobby seen: %s", listing_line(l).c_str()); }
+  }
+  g_listings.erase(std::remove_if(g_listings.begin(), g_listings.end(), [now](const Listing& l) { return now - l.seen > 10000; }),
+                   g_listings.end());
+  // Two complete teams of one size looking for each other: the one with the lower host code goes over.
+  if (listing_now(&need) && need == 0 && g_want != 3 && g_move_to.empty() && !g_room.in_game) {
+    for (const Listing& l : g_listings) {
+      if (l.want != g_want || (int)l.players != team_size(g_want) || !(my_yg_code() < l.code)) continue;
+      event("a team of %d meets %s's team: this team goes there", team_size(g_want), l.name.c_str());
+      toast("Found a team: going to " + l.name + "'s lobby");
+      std::vector<uint8_t> mv = {kMove};
+      put_str(mv, l.code);
+      for (Link& k : g_links) if (k.id != kNone) send(k, mv);
+      g_move_to = l.code;
+      g_move_at = now + 1500;
+      g_want = 0;
+      break;
+    }
+  }
+}
+// The first public Lobby with room for this player (and their couch player), else null.
+const Listing* public_for_me() {
+  const int mine = g_active ? std::max(1, players(g_room)) : 1;
+  for (const Listing& l : g_listings)
+    if (team_size(l.want) - (int)l.players >= mine) return &l;
+  return nullptr;
+}
+// Tests (hidden runs): MELEE_TEST_ARENA_PUBLIC=<1 2v2|2 3v3|3 free-for-all> marks this host's Lobby "Looking for" that
+// once it is open, as the Rules row does; MELEE_TEST_ARENA_SEEK=1 joins the first public Lobby with room, as Y does.
+void test_public_hooks() {
+  static const int want = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_PUBLIC"); return v ? std::atoi(v) : 0; }();
+  static const bool seek = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_SEEK"); return v && *v == '1'; }();
+  static bool marked = false, sought = false;
+  if (want && !marked && g_active && g_hosting && g_lobby) {
+    marked = true;
+    event("test: Looking for %s, as the Rules row does", want_name((uint8_t)want));
+    act(Act::SetPublic, (uint8_t)want);
+  }
+  if (seek && !sought) g_seek_until = now_ms() + 120000;   // as the Join page open does
+  if (seek && !sought && g_active && g_hosting && people(g_room) <= 1)
+    if (const Listing* l = public_for_me()) {
+      sought = true;
+      event("test: joining %s, as Y on the Join page does", listing_line(*l).c_str());
+      act(Act::GoCode, 0, l->code);
+    }
+}
+
 void lobby_tick() {
   if (!lobby_mode()) return;
   const uint64_t now = now_ms();
@@ -1741,6 +2061,16 @@ void lobby_tick() {
   }
   lobby_door_tick();
   lobby_messenger_tick();
+  public_tick();
+  test_public_hooks();
+  // A Lobby that wanted a format and now has it: the host sets it (two teams met, or the last player came in).
+  if (g_hosting && g_lobby && g_want && !g_room.in_game && players(g_room) >= team_size(g_want)) {
+    const Ring kind = g_want == 1 ? Ring::Doubles : g_want == 2 ? Ring::Teams : Ring::Ffa;
+    if (g_room.kind != kind && switch_offered(g_room, kind)) {
+      event("the lobby has its %s: playing it", want_name(g_want));
+      lobby_set_kind(kind);
+    }
+  }
   if (g_active && g_lobby && !g_hosting && g_self != kNone && !g_links.empty()) {
     const bool ready = online::arena_match_status().local_ready;
     if (ready != g_ready_sent || now - g_ready_at > 3000) {
@@ -1760,6 +2090,18 @@ bool yg_act(const Pending& p) {
       case Act::InviteCode: if (yg_identity()) lobby_send_invite(p.text); return true;
       case Act::JoinInvite: if (yg_identity()) lobby_accept_invite(); return true;
       case Act::Kick: lobby_kick(p.arg); return true;
+      case Act::SeekPublic:
+        g_seek_until = now_ms() + 120000;
+        return true;
+      case Act::SetPublic:
+        if (g_hosting && p.arg <= 3) {
+          g_want = p.arg;
+          g_board_sent = 0;
+          event("Looking for: %s", want_name(g_want));
+          g_notice = g_want ? std::string("Your lobby is public: looking for ") + want_name(g_want) : std::string("Your lobby is private again");
+          g_notice_until = now_ms() + 5000;
+        }
+        return true;
       case Act::SetKind:
         if (g_hosting) lobby_set_kind((Ring)p.arg);
         return true;
@@ -1897,7 +2239,7 @@ void do_act(const Pending& p) {
     return;
   }
   std::vector<uint8_t> m = {kAction, (uint8_t)p.a, p.arg};
-  if (p.a == Act::SetCharacter || p.a == Act::AddBot) m.push_back(p.text.empty() ? 0 : (uint8_t)p.text[0]);
+  if (p.a == Act::SetCharacter || p.a == Act::AddBot || p.a == Act::CouchPick) m.push_back(p.text.empty() ? 0 : (uint8_t)p.text[0]);
   if (p.a == Act::AddBot && p.text.size() >= 2) m.push_back((uint8_t)p.text[1]);   // the level (older hosts read 4 bytes)
   send_to_host(m);
 }
@@ -2147,17 +2489,31 @@ void send_pings() {
 
 // ---- the match: start the right Direct search between games ----
 const Member* opponent() {
-  const int slot = ring_slot(g_room, g_self);
+  const int slot = my_slot();
   if (slot < 0 || g_room.kind != Ring::Singles) return nullptr;
-  return find(g_room, g_room.ring[slot ^ 1]);
+  const Member* o = find(g_room, g_room.ring[slot ^ 1]);
+  return o ? find(g_room, machine_of(g_room, o->id)) : nullptr;   // a couch player is found by their owner's PC
 }
 
 // What this member's game should be searching for between games: the opponent's code (singles), or
 // the room's Teams code with everyone in the ring (doubles). False when it should not play.
 struct Target { int mode = 0; std::string code, label; uint8_t team = 0; bool ffa = false; std::vector<uint8_t> others; };
 bool target(Target& t) {
-  const int slot = ring_slot(g_room, g_self);
+  const int slot = my_slot();
   if (slot < 0) return false;
+  if (teams(g_room)) {
+    // Teams (owner 11-28): everyone in the ring searches Teams with the host's code, and each player's team colour
+    // on the select makes the teams (the room's setup, make_plan; the match refuses uneven ones).
+    const Member* host = find(g_room, owner(g_room));
+    if (!host || !ring_ready(g_room)) return false;
+    t.mode = Matchmaking::TEAMS;
+    t.code = host->code;
+    t.label = "teams";
+    t.team = (uint8_t)team_of_slot(g_room, slot);
+    for (int s = 0; s < kRingMax; ++s)
+      if (g_room.ring[s] != kNone && machine_of(g_room, g_room.ring[s]) != g_self) t.others.push_back(g_room.ring[s]);
+    return true;
+  }
   if (ffa(g_room)) {
     // Free-for-all: everyone in the ring searches Teams with the host's code (the match is made with
     // teams off, see slippi_online arena_ffa); three or four fighters.
@@ -2168,8 +2524,9 @@ bool target(Target& t) {
     t.label = "free-for-all";
     t.team = 0;
     t.ffa = true;
-    for (int s = 0; s < kRingMax; ++s) if (s != slot && g_room.ring[s] != kNone) t.others.push_back(g_room.ring[s]);
-    return (int)t.others.size() >= kFfaMin - 1;
+    for (int s = 0; s < kRingMax; ++s)
+      if (g_room.ring[s] != kNone && machine_of(g_room, g_room.ring[s]) != g_self) t.others.push_back(g_room.ring[s]);
+    return fighters(g_room) >= kFfaMin && !t.others.empty();
   }
   if (!doubles(g_room)) {
     const Member* opp = opponent();
@@ -2187,8 +2544,9 @@ bool target(Target& t) {
   t.code = host->code;
   t.label = "doubles";
   t.team = (uint8_t)(slot / 2);
-  for (int s = 0; s < 4; ++s) if (s != slot && g_room.ring[s] != kNone) t.others.push_back(g_room.ring[s]);
-  return t.others.size() == 3;
+  for (int s = 0; s < 4; ++s)
+    if (g_room.ring[s] != kNone && machine_of(g_room, g_room.ring[s]) != g_self) t.others.push_back(g_room.ring[s]);
+  return fighters(g_room) == 4 && !t.others.empty();
 }
 
 // A Slippi free-for-all of three. Slippi's server makes a Teams match only of four, so three fighters
@@ -2203,8 +2561,8 @@ bool target(Target& t) {
 // each person in ring order with their Pro AI on the next port (its model runs on its owner's machine and
 // goes out as that machine's partner pad, shim/mu_online.c), teams from the ring, the stage and seed from the
 // room. Every machine builds the same one; a machine that builds another refuses the match (setup hash).
-std::array<uint8_t, kRingMax> g_plan_member{{kNone, kNone, kNone, kNone}};      // this search's port -> member
-std::array<uint8_t, kRingMax> g_my_plan_member{{kNone, kNone, kNone, kNone}};   // the game being played's
+std::array<uint8_t, kRingMax> g_plan_member{{kNone, kNone, kNone, kNone, kNone, kNone}};      // this search's port -> member
+std::array<uint8_t, kRingMax> g_my_plan_member{{kNone, kNone, kNone, kNone, kNone, kNone}};   // the game being played's
 bool g_plan_on = false, g_my_plan = false;
 std::string g_plan_key;                  // the room state the setup was built from (games, kind, ring, Pro AI characters)
 std::vector<int> g_plan_machine_ports;   // the machines' ports, ascending (people)
@@ -2215,19 +2573,31 @@ bool ring_has_bots() {
     if (const Member* m = find(g_room, g_room.ring[s])) if (is_bot(*m)) return true;
   return false;
 }
-// The first person in the ring (sends the game to the room; slot 0 may hold a Pro AI).
+// The ring plays the room's own setup (make_plan): with Pro AIs or couch players in it (a machine's second port),
+// in Teams (the colours make the teams) and with five or six fighters (every port's member must be known).
+bool ring_needs_plan() { return ring_has_bots() || teams(g_room) || fighters(g_room) > kRingMaxLegacy; }
+// The first machine in the ring (sends the game to the room; slot 0 may hold a Pro AI or a couch player).
 uint8_t first_person() {
-  for (int s = 0; s < ring_size(g_room); ++s) if (is_person(g_room.ring[s])) return g_room.ring[s];
+  for (int s = 0; s < ring_size(g_room); ++s) {
+    if (g_room.ring[s] == kNone) continue;
+    const uint8_t mach = machine_of(g_room, g_room.ring[s]);
+    if (is_person(mach)) return mach;
+  }
   return kNone;
 }
 std::shared_ptr<yougame::lobby::Plan> make_plan(std::string* why) {
   namespace lb = yougame::lobby;
+  // Each machine in ring order: its own port (the person, or their couch player while they sit out), then its
+  // partner on the next port (their couch player or Pro AI, when in the ring too).
   std::vector<uint8_t> order;
   for (int s = 0; s < ring_size(g_room); ++s) {
-    if (!is_person(g_room.ring[s])) continue;
-    order.push_back(g_room.ring[s]);
-    const uint8_t bot = bot_of(g_room, g_room.ring[s]);
-    if (bot != kNone && ring_slot(g_room, bot) >= 0 && !is_cpu_bot(*find(g_room, bot))) order.push_back(bot);
+    const Member* f = find(g_room, g_room.ring[s]);
+    if (!f || is_ai(*f)) continue;
+    if (is_couch(*f) && ring_slot(g_room, f->bot_of) >= 0) continue;   // after their owner
+    order.push_back(f->id);
+    if (is_couch(*f)) continue;
+    const uint8_t partner = partner_of(g_room, f->id);
+    if (partner != kNone && ring_slot(g_room, partner) >= 0 && !is_cpu_bot(*find(g_room, partner))) order.push_back(partner);
   }
   for (int s = 0; s < ring_size(g_room); ++s) {
     const Member* c = find(g_room, g_room.ring[s]);
@@ -2235,7 +2605,7 @@ std::shared_ptr<yougame::lobby::Plan> make_plan(std::string* why) {
   }
   bool cpu_20xx = false;
   const Member* host = find(g_room, owner(g_room));
-  if (!host || order.size() < 3 || order.size() > (size_t)kRingMax) { if (why) *why = "not enough fighters"; return nullptr; }
+  if (!host || order.size() < 2 || order.size() > (size_t)kRingMax) { if (why) *why = "not enough fighters"; return nullptr; }
   lb::Setup st;
   const std::string base = host->code + ":" + std::to_string(g_room.games);
   uint32_t seed = 2166136261u;
@@ -2243,8 +2613,8 @@ std::shared_ptr<yougame::lobby::Plan> make_plan(std::string* why) {
   st.seed = seed;
   st.match_id = "arena:" + base;
   st.rules = lb::doubles_rules();
-  st.rules.teams = doubles(g_room);
-  st.rules.friendly_fire = doubles(g_room);
+  st.rules.teams = doubles(g_room) || teams(g_room);
+  st.rules.friendly_fire = doubles(g_room) || teams(g_room);
   st.stage = stage_pool::agreed_stage(seed, true);
   nlohmann::json ports = nlohmann::json::array();
   g_plan_member.fill(kNone);
@@ -2255,7 +2625,7 @@ std::shared_ptr<yougame::lobby::Plan> make_plan(std::string* why) {
     x.seat = x.port = (int)i;
     x.kind = lb::Kind::Human;
     x.pick.color = 0;
-    x.pick.team = doubles(g_room) ? team_of_slot(g_room, ring_slot(g_room, m->id)) : 0;
+    x.pick.team = st.rules.teams ? team_of_slot(g_room, ring_slot(g_room, m->id)) : 0;
     x.name = m->name;
     if (is_cpu_bot(*m)) {
       // A 20XX CPU: a CPU port at its level on every machine (the 20XX AI on for the match).
@@ -2265,6 +2635,19 @@ std::shared_ptr<yougame::lobby::Plan> make_plan(std::string* why) {
       x.pick.ch = m->character < 26 ? m->character : 2;
       cpu_20xx = true;
       ports.push_back({{"id", x.id}, {"cpu", "20xx"}, {"level", x.level}, {"ch", x.pick.ch}, {"team", x.pick.team}});
+    } else if (is_couch(*m)) {
+      // A couch player: a person on their owner's PC, by the controller they hold there (CMD_PROAI_SEAT), on the
+      // owner's next port, or on the PC's only port while the owner sits out. Their pick is the room's (they have
+      // no door of their own on the online select).
+      const Member* o = find(g_room, m->bot_of);
+      const bool partner = ring_slot(g_room, o->id) >= 0;
+      x.id = "couch:" + o->code;
+      x.connection_id = o->code;
+      x.local_index = partner ? 1 : 0;
+      x.pick.ch = m->character < 26 ? m->character : 2;
+      x.pick.color = m->costume;
+      ports.push_back({{"id", x.id}, {"couch", partner ? 1 : 0}, {"ch", x.pick.ch}, {"color", x.pick.color}, {"team", x.pick.team}});
+      if (!partner) g_plan_machine_ports.push_back((int)i);
     } else if (is_bot(*m)) {
       const Member* o = find(g_room, m->bot_of);
       x.id = "proai:" + o->code;
@@ -2297,6 +2680,7 @@ std::shared_ptr<yougame::lobby::Plan> make_plan(std::string* why) {
   }
   plan->code_match = true;
   plan->cpu_20xx = cpu_20xx;
+  plan->colour_teams = teams(g_room);
   return plan;
 }
 void clear_plan() {
@@ -2553,6 +2937,39 @@ bool test_autolock() {
   static const bool on = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_AUTOLOCK"); return v && *v == '1'; }();
   return on;
 }
+// Tests: MELEE_TEST_ARENA_TEAM=<games>:<colour>[,<games>:<colour>...] locks this player in with that team colour (0 red,
+// 1 blue, 2 green) once the room has finished that many games, as the Teams select's team button does; -1 keeps
+// the select's own.
+int test_team_colour() {
+  static const std::string spec = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_TEAM"); return std::string(v ? v : ""); }();
+  int colour = -1;
+  for (size_t at = 0; at < spec.size();) {
+    const size_t end = std::min(spec.find(',', at), spec.size());
+    unsigned after = 0;
+    int c = -1;
+    if (std::sscanf(spec.substr(at, end - at).c_str(), "%u:%d", &after, &c) == 2 && g_room.games >= after) colour = c;
+    at = end + 1;
+  }
+  return colour >= 0 && colour <= 2 ? colour : -1;
+}
+
+// One line for each state (owner 11-28: every state says what is happening and what to press).
+std::string waiting_line() {
+  if (teams(g_room) && !ring_ready(g_room) && fighters(g_room) % 2)
+    return "Teams needs 4 or 6 players (" + std::to_string(fighters(g_room)) + " in). The host can pick Free-for-all";
+  if (machines_in_ring(g_room) < kMinPeople) return "Waiting for a player on another PC";
+  return "Waiting for another player";
+}
+std::string watching_line() {
+  int at = line_place(g_room, g_self);
+  const uint8_t couch = couch_of(g_room, g_self);
+  const int couch_at = couch != kNone ? line_place(g_room, couch) : -1;
+  if (couch_at >= 0 && (at < 0 || couch_at < at)) at = couch_at;
+  if (g_room.in_game && fighters(g_room) > kRingMaxLegacy) return "A match of 5 or 6 is on (it can't be watched live yet)";
+  if (at == 0) return "You're next: watch this match";
+  if (at > 0) return "Watching: " + std::to_string(at) + " ahead of you in line";
+  return "Watching";
+}
 
 void steer_match() {
   if (g_self == kNone || g_room.in_game || g_wait_room || now_ms() < g_next_match_ms) return;
@@ -2561,7 +2978,7 @@ void steer_match() {
     // play, and the select sat waiting on "not enough fighters" after the friend dropped, player report
     // 11-26): nothing to steer, and the player's own Direct searches are their own.
     if (g_plan_on) { clear_plan(); event("no other person in the room: waiting for friends (bots stay in)"); }
-    g_status = "Waiting for friends to join";
+    g_status = g_lobby && !my_yg_code().empty() ? "Waiting for friends: they type your code " + my_yg_code() : std::string("Waiting for friends to join");
     return;
   }
   const online::ArenaMatchStatus st = online::arena_match_status();
@@ -2572,16 +2989,18 @@ void steer_match() {
   if (g_mesh_peer && !st.active && !searching) mesh_clear_peer();   // the mesh's match is over
   Target t;
   const bool have_target = target(t);
-  if (have_target && ring_has_bots()) {   // Slippi (Direct pairings) and YouGame (the arena's room) alike
-    // A ring with Pro AIs plays the room's frozen setup over Direct pairings (the setup decides teams
-    // and stage). Rebuilt for every game (a rematch on the same connection too: a new seed and stage),
-    // and whenever the ring or a Pro AI's character changes.
-    t.mode = Matchmaking::DIRECT;
+  if (have_target && ring_needs_plan()) {   // Slippi (Direct pairings) and YouGame (the arena's room) alike
+    // A ring with Pro AIs or couch players, Teams or five and six plays the room's frozen setup (the setup decides
+    // the ports, and teams and stage outside Teams). Rebuilt for every game (a rematch on the same connection too:
+    // a new seed and stage), and whenever the ring or a Pro AI's or couch player's character changes. Teams keeps
+    // its Teams select: there the team colours make the teams.
+    if (!teams(g_room)) t.mode = Matchmaking::DIRECT;
     t.ffa = false;
     std::string key = std::to_string(g_room.games) + "/" + std::to_string((int)g_room.kind);
     for (int s = 0; s < kRingMax; ++s) {
       key += "/" + std::to_string(g_room.ring[s]);
-      if (const Member* m = find(g_room, g_room.ring[s])) if (is_bot(*m)) key += ":" + std::to_string(m->character);
+      if (const Member* m = find(g_room, g_room.ring[s]))
+        if (is_bot(*m)) key += ":" + std::to_string(m->character) + "." + std::to_string(m->costume);
     }
     if (!g_plan_on || key != g_plan_key) {
       std::string why;
@@ -2611,7 +3030,7 @@ void steer_match() {
     // rematch on their side only, and kept the winner and loser of a game long gone (or none at all,
     // after a Start pressed while watching): their Start then did nothing on the select.
     g_pair_code.clear();
-    g_status = ring_slot(g_room, g_self) >= 0 ? "Waiting for another player" : "Watching";
+    g_status = my_slot() >= 0 ? waiting_line() : watching_line();
     if (searching && ours && online::in_online_menus()) {
       event("out of the ring: leaving the match with %s", st.code.c_str());
       online::native_cleanup_match();
@@ -2637,7 +3056,10 @@ void steer_match() {
   // fighters still on the select built another stage from it (a desync from frame 1).
   const std::string lock_key = t.code + "/" + std::to_string(g_room.games);
   if (searching) {
-    g_status = st.state == (int)Matchmaking::CONNECTION_SUCCESS ? "Ready to fight " + t.label : "Connecting to " + t.label;
+    g_status = st.state != (int)Matchmaking::CONNECTION_SUCCESS ? "Connecting to " + t.label + "..."
+               : st.local_ready ? "Locked in: waiting for the others to press START"
+               : teams(g_room) ? "Pick a fighter and a team colour, then press START. Even teams play"
+               : "Pick a fighter, then press START";
     bool may_lock = st.state == (int)Matchmaking::CONNECTION_SUCCESS && !st.local_ready && g_test_lock_key != lock_key;
     {
       // Tests: MELEE_TEST_ARENA_LOCK_DELAY_MS holds the test lock-in back that long after the connection,
@@ -2656,7 +3078,12 @@ void steer_match() {
     uint8_t picked = 2, colour = 0;
     if (!g_test.on && test_autolock() && may_lock) {
       online::local_css_selection(&picked, &colour);
-      if (online::arena_lock_in(picked, colour)) { g_test_lock_key = lock_key; event("locked in for %s (test)", t.code.c_str()); }
+      const int team = test_team_colour();
+      if (online::arena_lock_in(picked, colour, true, team)) {
+        g_test_lock_key = lock_key;
+        if (team >= 0) event("locked in for %s (test, team colour %d)", t.code.c_str(), team);
+        else event("locked in for %s (test)", t.code.c_str());
+      }
     }
     return;
   }
@@ -2730,9 +3157,13 @@ void steer_match() {
   if (g_yg) {
     // The arena's room carries the game: its fighters are found by their YouGame ids, in ring order.
     // A Pro AI is no seat in the room: it plays on its owner's machine (the setup, make_plan), so only people.
+    // A couch player's seat is their owner's PC: one id per machine, in ring order.
     std::vector<std::string> ring_ids;
-    for (int s = 0; s < ring_size(g_room); ++s)
-      if (const Member* m = find(g_room, g_room.ring[s])) if (!is_bot(*m)) ring_ids.push_back(m->code);
+    for (int s = 0; s < ring_size(g_room); ++s) {
+      if (g_room.ring[s] == kNone) continue;
+      const Member* m = find(g_room, machine_of(g_room, g_room.ring[s]));
+      if (m && !is_bot(*m) && std::find(ring_ids.begin(), ring_ids.end(), m->code) == ring_ids.end()) ring_ids.push_back(m->code);
+    }
     started = online::arena_start_yg_search(t.mode, ring_ids, t.code, locked, g_test.character, 0, t.team, t.ffa, &error);
     if (started && locked) g_test_lock_key = lock_key;
   } else {
@@ -2834,7 +3265,7 @@ void run_test_plan() {
       const size_t dash = p.arg.find('-'), dash2 = dash == std::string::npos ? dash : p.arg.find('-', dash + 1);
       const uint8_t ch = dash == std::string::npos ? 2 : (uint8_t)std::atoi(p.arg.c_str() + dash + 1);
       const uint8_t level = dash2 == std::string::npos ? kBotLevelMax : (uint8_t)std::atoi(p.arg.c_str() + dash2 + 1);
-      ok = room_wire() >= kWireVersion && add_bot(g_room, bot_owner, ch, kPro20xx, level) != kNone;
+      ok = room_wire() >= kWireLevels && add_bot(g_room, bot_owner, ch, kPro20xx, level) != kNone;
     }
     else if (p.what == "answer") {
       const Answer a = p.arg == "no" ? Answer::No : p.arg == "winner" ? Answer::YesAndPlayWinner : Answer::Yes;
@@ -2881,6 +3312,124 @@ void guest_test_switch() {
   do_act({Act::VoteSwitch, 1, {}});
 }
 
+// A plan match's winners from its Game End record (method, LRA-Start port, then each port's placement): the port
+// that placed first and, in a team game, everyone on its team, as member codes (result 4). 2: no result.
+int plan_winners(const uint8_t* p, uint32_t n, int ports, std::vector<std::string>& out) {
+  out.clear();
+  if (!p || n < 2 + (uint32_t)ports || p[0] < 1 || p[0] > 3) return 2;
+  int first = -1;
+  for (int port = 0; port < ports && first < 0; ++port) if (p[2 + port] == 0) first = port;
+  if (first < 0) return 2;
+  int teams_by_port[6] = {-1, -1, -1, -1, -1, -1};
+  const bool have = online::match_port_teams(teams_by_port);
+  for (int port = 0; port < ports && port < kRingMax; ++port) {
+    const bool won = port == first || (have && teams_by_port[first] >= 0 && teams_by_port[port] == teams_by_port[first]);
+    if (!won) continue;
+    if (const Member* m = find(g_room, g_my_plan_member[(size_t)port])) out.push_back(m->code);
+  }
+  return out.empty() ? 2 : 4;
+}
+
+// The couch player (owner 11-28): any other controller plugged into this PC joins the lobby as this player's
+// couch player with its first A or START on the select; then that controller's stick (or D-pad) left and right
+// picks their fighter, X and Y their colour, A or START says ready, and B takes the ready back, or leaves before it.
+// The room shows them as "<name> P2"; they fight from this PC as its second port, or its only one while this
+// player sits out (make_plan).
+std::string g_couch_line;   // the panel's line for them
+void couch_tick() {
+  constexpr uint16_t kPadA = 0x0100, kPadB = 0x0200, kPadX = 0x0400, kPadY = 0x0800, kPadStart = 0x1000,
+                     kPadLeft = 0x0001, kPadRight = 0x0002;
+  static uint16_t held[4] = {};
+  static int8_t stick_was[4] = {};
+  static uint64_t asked_at = 0, gone_since = 0;
+  static int keep_pad = -1;   // the couch player's controller, kept across a move to another Lobby (they come along)
+  const uint64_t now = now_ms();
+  const uint8_t couch = g_active && g_self != kNone ? couch_of(g_room, g_self) : kNone;
+  if (couch != g_couch_seen) {
+    if (couch == kNone && g_couch_seen != kNone) { event("this PC's couch player is out of the lobby"); g_couch_pad = -1; }
+    if (couch != kNone) { event("this PC's couch player is in the lobby (controller %d)", g_couch_pad + 1); keep_pad = g_couch_pad; }
+    g_couch_seen = couch;
+    g_couch_ready = false;
+  }
+  host::PadState pads[4];
+  host::input_last_pads(pads);
+  uint16_t pressed[4];
+  for (int i = 0; i < 4; ++i) {
+    const uint16_t now_held = pads[i].err == 0 ? pads[i].button : 0;
+    pressed[i] = (uint16_t)(now_held & ~held[i]);
+    held[i] = now_held;
+  }
+  const bool on_select = online::in_online_menus() && !online::arena_match_status().in_match;
+  g_couch_line.clear();
+  if (!g_active || g_self == kNone || !g_lobby || !on_select) return;
+  if (couch == kNone) {
+    if (g_couch_pad >= 0 && now - asked_at < 3000) { g_couch_line = "Player 2 is joining..."; return; }
+    g_couch_pad = -1;
+    if (keep_pad >= 0 && pads[keep_pad].err == 0 && g_room.wide && now - asked_at > 3000) {
+      // This player moved to another Lobby (an invite, a team that met a team): their couch player comes along.
+      g_couch_pad = keep_pad;
+      asked_at = now;
+      event("controller %d: Player 2 comes along to this lobby", keep_pad + 1);
+      do_act({Act::AddCouch, 2, {}});
+      return;
+    }
+    const int css = g_css_port.load() >= 0 ? g_css_port.load() : 0;
+    bool other = false;
+    for (int i = 0; i < 4; ++i) {
+      if (i == css || pads[i].err != 0) continue;
+      other = true;
+      if (!(pressed[i] & (kPadA | kPadStart))) continue;
+      if (!g_room.wide) {
+        g_notice = "Couch players need everyone on the latest Melee Unlocked";
+        g_notice_until = now + 6000;
+        return;
+      }
+      g_couch_pad = i;
+      asked_at = now;
+      event("controller %d pressed %s: Player 2 joins the lobby", i + 1, (pressed[i] & kPadStart) ? "START" : "A");
+      do_act({Act::AddCouch, 2, {}});
+      return;
+    }
+    if (other && g_room.wide) g_couch_line = "Another controller can join as Player 2: press A on it";
+    return;
+  }
+  const Member* cm = find(g_room, couch);
+  if (g_couch_pad < 0 || g_couch_pad > 3) { do_act({Act::RemoveCouch, 0, {}}); return; }   // nobody holds it here
+  const int i = g_couch_pad;
+  if (pads[i].err != 0) {
+    if (!gone_since) gone_since = now;
+    if (now - gone_since > 3000) { event("controller %d unplugged: Player 2 leaves", i + 1); keep_pad = -1; do_act({Act::RemoveCouch, 0, {}}); gone_since = 0; }
+    return;
+  }
+  gone_since = 0;
+  const uint16_t p = pressed[i];
+  if (p & kPadB) {
+    if (g_couch_ready) { g_couch_ready = false; event("Player 2 is not ready"); }
+    else { event("controller %d pressed B: Player 2 leaves the lobby", i + 1); keep_pad = -1; do_act({Act::RemoveCouch, 0, {}}); return; }
+  }
+  if (p & (kPadA | kPadStart)) { if (!g_couch_ready) event("Player 2 is ready"); g_couch_ready = true; }
+  const int8_t sx = pads[i].stick_x;
+  const int dir = (p & kPadLeft) || (sx < -64 && stick_was[i] >= -64) ? -1 : (p & kPadRight) || (sx > 64 && stick_was[i] <= 64) ? 1 : 0;
+  stick_was[i] = sx;
+  if (!g_couch_ready && cm) {
+    uint8_t ch = cm->character < 26 ? cm->character : 2, costume = cm->costume;
+    if (dir) { ch = (uint8_t)((ch + 26 + dir) % 26); costume = 0; }
+    if (p & kPadY) costume = (uint8_t)((costume + 1) % 6);
+    if (p & kPadX) costume = (uint8_t)((costume + 5) % 6);
+    if (ch != cm->character || costume != cm->costume) do_act({Act::CouchPick, ch, std::string(1, (char)costume)});
+  }
+  // This PC's only fighter is the couch player (this player sits out): their ready locks the PC in.
+  const int slot = my_slot();
+  if (g_couch_ready && slot >= 0 && g_room.ring[slot] == couch && ring_slot(g_room, g_self) < 0) {
+    const online::ArenaMatchStatus st = online::arena_match_status();
+    if (st.state == (int)Matchmaking::CONNECTION_SUCCESS && !st.local_ready && cm)
+      if (online::arena_lock_in(cm->character < 26 ? cm->character : 2, cm->costume)) event("Player 2's ready locks this PC in");
+  }
+  const std::string who = cm ? cm->name : std::string("Player 2");
+  g_couch_line = g_couch_ready ? who + " is ready (B: not ready)"
+                               : who + ": left/right picks a fighter, A ready, B leaves";
+}
+
 void publish_view() {
   // The select locks in at once (no stage pick, no team toggle) in a free-for-all. A singles or doubles ring
   // with bots goes to the stage select as a Direct match does: the people's pick is the stage (slippi_online
@@ -2903,11 +3452,14 @@ void publish_view() {
   v.lobby = g_active && g_lobby;
   if (lobby_mode()) v.my_code = my_yg_code();
   if (!g_invite.room.empty() && now_ms() < g_invite.until) v.invite_from = g_invite.from;
+  v.looking_for = g_hosting && g_lobby ? g_want : 0;
+  if (const Listing* l = public_for_me()) { v.public_line = listing_line(*l); v.public_code = l->code; }
   if (!g_toast.empty() && now_ms() < g_toast_until) v.toast = g_toast;
   if (!g_notice.empty() && now_ms() < g_notice_until) {
     v.notice = g_notice;
     if (g_active) v.status = g_notice;   // in a room the looks show it where the status line is
   }
+  v.couch = g_couch_line;
   std::lock_guard<std::mutex> lk(g_mutex);
   g_view = std::move(v);
 }
@@ -3023,15 +3575,18 @@ void test_lobby_hooks() {
   static const bool accept = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_ACCEPT"); return v && *v == '1'; }();
   static const int kick_after = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_KICK"); return v && *v ? std::atoi(v) : -1; }();
   static const std::string kind = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_KIND"); return std::string(v ? v : ""); }();
-  static bool invited = false, kicked = false, kind_set = false;
-  if (!kind.empty() && !kind_set && g_hosting && g_lobby && !g_room.in_game && online::in_online_menus() &&
+  static bool invited = false, kicked = false;
+  static size_t kind_at = 0;   // MELEE_TEST_ARENA_KIND=<kind>@<games>[,<kind>@<games>...]: each step once, in order
+  if (kind_at < kind.size() && g_hosting && g_lobby && !g_room.in_game && online::in_online_menus() &&
       !online::arena_match_status().in_match) {
-    const size_t at = kind.find('@');
-    const int after = at == std::string::npos ? 1 : std::atoi(kind.c_str() + at + 1);
+    const size_t end = std::min(kind.find(',', kind_at), kind.size());
+    const std::string step = kind.substr(kind_at, end - kind_at);
+    const size_t at = step.find('@');
+    const int after = at == std::string::npos ? 1 : std::atoi(step.c_str() + at + 1);
     if ((int)g_room.games >= after) {
-      kind_set = true;
-      event("test: the host picks format %d as the Match row does", std::atoi(kind.c_str()));
-      act(Act::SetKind, (uint8_t)std::atoi(kind.c_str()));
+      kind_at = end + 1;
+      event("test: the host picks format %d as the Match row does", std::atoi(step.c_str()));
+      act(Act::SetKind, (uint8_t)std::atoi(step.c_str()));
     }
   }
   static uint64_t menus_since = 0;
@@ -3045,6 +3600,21 @@ void test_lobby_hooks() {
         event("test: inviting %s as the Join page's X does", invite.substr(0, at).c_str());
         act(Act::InviteCode, 0, invite.substr(0, at));
       }
+    }
+  }
+  // Tests (the Lobby): MELEE_TEST_ARENA_PIPWARM=<seconds> presses Picture in picture + warm up once this player has
+  // watched a match of the room that long, as the side bar's row does.
+  static const int pipwarm = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_PIPWARM"); return v && *v ? std::atoi(v) : -1; }();
+  static uint64_t watch_since = 0;
+  static bool pipwarm_done = false;
+  if (pipwarm >= 0 && !pipwarm_done) {
+    const bool watching = g_active && g_self != kNone && my_slot() < 0 && g_room.in_game && viewer_running();
+    if (!watching) watch_since = 0;
+    else if (!watch_since) watch_since = now_ms();
+    else if (now_ms() - watch_since >= (uint64_t)pipwarm * 1000) {
+      pipwarm_done = true;
+      event("test: Picture in picture + warm up pressed, as the side bar's row does");
+      pip_and_warm_up();
     }
   }
   if (accept && !g_invite.room.empty() && now_ms() < g_invite.until && online::in_online_menus()) {
@@ -3112,8 +3682,14 @@ void direct_pro_ai_tick() {
   }
 }
 
+void send_chat(const std::vector<uint8_t>& payload) {
+  std::lock_guard<std::mutex> lk(g_chat_mutex);
+  if (g_chat_out.size() < 16) g_chat_out.push_back(payload);
+}
+
 void tick() {
   if (!rooms_enabled()) return;   // tests only: rooms off
+  chat_tick();
   if (!launcher_room.empty() && !launcher_opened && yougame::identity().ok &&
       online::in_online_menus() && g_css_mode.load() == (int)Matchmaking::DIRECT && yg_identity()) {
     // yg_identity: this player's YouGame id stands for them in the room, as on every other YouGame route.
@@ -3148,6 +3724,7 @@ void tick() {
   if (yougame::session() && yg_by_code()) yg_by_code_tick();
   lobby_tick();
   test_leave();
+  couch_tick();
   stray_room_hello();
   {
     std::deque<Pending> todo;
@@ -3206,6 +3783,9 @@ void tick() {
   send_pings();
   report_character();
   if (g_hosting && set_ffa_allowed(g_room, !legacy_member())) event("free-for-all %s", g_room.ffa_allowed ? "available: every build plays it" : "off: a member's build is older");
+  // Couch players, Teams and rings of five and six: the Lobby under YouGame, every build on wire 5 (owner 11-28).
+  if (g_hosting && set_wide(g_room, g_yg && g_lobby && room_wire() >= kWireWide && g_room.ffa_allowed))
+    event("couch players, Teams and 5-6 players %s", g_room.wide ? "available: every build reads them" : "off: a member's build is older");
   pending_end_tick();
   run_test_plan();
   guest_test_switch();
@@ -3306,7 +3886,7 @@ void recording_event(const uint8_t* data, uint32_t size) {
     // Game Start: an online match (the Game Start's scene, or its online match id) in the ring.
     const uint8_t* start = data + 1;
     const uint32_t n = size - 1;
-    g_my_online = n >= 0x2F8 && (start[0x1A3] == 0x08 || start[0x2BD] != 0) && ring_slot(g_room, g_self) >= 0;
+    g_my_online = n >= 0x2F8 && (start[0x1A3] == 0x08 || start[0x2BD] != 0) && my_slot() >= 0;
     g_my_tag = feed::game_tag(start, n);
     g_my_plan = g_plan_on;
     g_my_plan_member = g_plan_member;
@@ -3317,12 +3897,13 @@ void recording_event(const uint8_t* data, uint32_t size) {
     else if (g_my_kind == Ring::Ffa) { g_my_opp.clear(); }   // a loser cannot name the winner: the report's result byte says
     else {
       // Doubles: a player of the other team stands for it in the report.
-      const int slot = ring_slot(g_room, g_self);
+      const int slot = my_slot();
       const Member* other = slot >= 0 ? find(g_room, g_room.ring[slot < 2 ? 2 : 0]) : nullptr;
       g_my_opp = other ? other->code : std::string();
     }
     // The first fighter sends the game out when anybody is watching.
-    const bool watchers = g_room.members.size() > (size_t)fighters(g_room);
+    bool watchers = false;   // a person whose PC plays no part in this game
+    for (const Member& mm : g_room.members) watchers = watchers || (!is_bot(mm) && !machine_in_ring(mm.id));
     g_sending = g_my_online && first_person() == g_self && watchers;
     if (g_sending) {
       g_sender = feed::Sender{};
@@ -3352,7 +3933,10 @@ void recording_event(const uint8_t* data, uint32_t size) {
     int result = 2;   // the report's own result: 1 won, 0 lost, 2 no result
     // Game End: the method (1 time, 2 game, 3 game in newer recordings; 7 is a no contest), the
     // LRA-Start port, then each port's placement. Whoever placed first wins (in doubles, their team).
-    if (command == 0x39 && g_my_plan) {
+    std::vector<std::string> winners;   // a wide room's plan match: every port that placed first (result 4)
+    if (command == 0x39 && g_my_plan && g_room.wide) {
+      result = plan_winners(data + 1, size - 1, 4, winners);
+    } else if (command == 0x39 && g_my_plan) {
       // Pro AI seats: whoever placed first, by the setup's ports (a Pro AI too).
       const int port = feed::winning_port(data + 1, size - 1);
       const Member* w = port >= 0 && port < kRingMax ? find(g_room, g_my_plan_member[(size_t)port]) : nullptr;
@@ -3364,7 +3948,11 @@ void recording_event(const uint8_t* data, uint32_t size) {
     }
     put_str(m, winner);
     m.push_back((uint8_t)result);   // builds before free-for-all stop at the code
-    if (g_hosting) apply_report(m[1], g_my_tag, winner, result, g_self);
+    if (result == 4) {
+      m.push_back((uint8_t)winners.size());
+      for (const std::string& w : winners) put_str(m, w);
+    }
+    if (g_hosting) apply_report(m[1], g_my_tag, winner, result, g_self, &winners);
     else send_to_host(m);
     if (command == 0x39) {
       event("my game %08X ended (winner %s)", g_my_tag, winner.empty() ? "none" : winner.c_str());
@@ -3379,6 +3967,48 @@ void recording_event(const uint8_t* data, uint32_t size) {
     g_sending = false;
   }
 }
+
+// Triples (5 or 6 online) is not recorded, so its start and end reach the room from the match itself
+// (slippi_online at the game's start, the Game End record alone at its end): the same reports a recorded game's
+// Game Start and Game End send.
+void triples_started(uint32_t tag) {
+  if (!g_active || g_self == kNone || my_slot() < 0 || g_my_online) return;
+  g_my_online = true;
+  g_my_tag = tag ? tag : 1;
+  g_my_plan = g_plan_on;
+  g_my_plan_member = g_plan_member;
+  g_my_kind = g_room.kind;
+  g_sending = false;   // no recording, no feed: a match of 5 or 6 can't be watched live yet
+  close_viewer();
+  event("my game %08X started (%d fighters, not recorded)", g_my_tag, fighters(g_room));
+  std::vector<uint8_t> m = {kReport, (uint8_t)kStarted};
+  put32(m, g_my_tag);
+  put_str(m, {});
+  m.push_back(2);
+  if (g_hosting) apply_report(kStarted, g_my_tag, {}, 2, g_self);
+  else send_to_host(m);
+}
+void triples_ended(const uint8_t* record, uint32_t size) {
+  if (!g_my_online || !record) return;
+  std::vector<std::string> winners;
+  int result = g_my_plan ? plan_winners(record, size, 6, winners) : 2;
+  if (result == 4 && !g_room.wide) result = 2;   // never in a room that can't read it (a 6-port ring is wide)
+  std::vector<uint8_t> m = {kReport, (uint8_t)kEnded};
+  put32(m, g_my_tag);
+  put_str(m, winners.empty() ? std::string() : winners[0]);
+  m.push_back((uint8_t)result);
+  if (result == 4) {
+    m.push_back((uint8_t)winners.size());
+    for (const std::string& w : winners) put_str(m, w);
+  }
+  event("my game %08X ended (%zu winners%s)", g_my_tag, winners.size(), winners.empty() ? "" : (": " + winners[0]).c_str());
+  if (g_hosting) apply_report(kEnded, g_my_tag, winners.empty() ? std::string() : winners[0], result, g_self, &winners);
+  else send_to_host(m);
+  if (!g_hosting && g_room.in_game) g_wait_room = true;
+  g_my_online = false;
+}
+int couch_controller() { return g_couch_pad; }
+void set_css_port(int port) { g_css_port.store(port >= 0 && port < 4 ? port : -1); }
 
 void shutdown() {
   clear_plan();
@@ -3410,7 +4040,7 @@ bool css_ffa() { return g_css_ffa.load(); }
 // ---- warm-up room ----
 bool turn_called() {
   if (!g_active || g_self == kNone || g_room.in_game) return false;
-  if (ring_slot(g_room, g_self) < 0) return false;
+  if (my_slot() < 0) return false;
   return ring_ready(g_room);
 }
 
@@ -3420,13 +4050,14 @@ bool warmup_ok(std::string* why) {
   if (g_warming) return no("Warming up");
   if (!g_hosting && (g_links.empty() || !g_links[0].was_ready)) return no("Joining the room");
   if (turn_called()) return no("Your match is next");
-  if (ring_slot(g_room, g_self) >= 0 && g_room.in_game) return no("");
+  if (my_slot() >= 0 && g_room.in_game) return no("");
   return true;
 }
 
 void pip_adjust(bool on) { g_pip_adjust_req.store(on ? 1 : 2); }
 bool pip_active() { return g_pip_up.load(); }
 void toggle_watch_layout() { g_watch_toggle.store(1); }
+void pip_and_warm_up() { g_pip_warm.store(true); }
 int watch_layout() { return g_pip_up.load() ? g_pip.applied : g_watch_open.load() ? 3 : 0; }
 void note_side_card_bottom(float share) {
   g_card_bottom.store(share);
@@ -3451,7 +4082,7 @@ void set_warming(bool on) {
 WarmupInfo warmup_info() {
   WarmupInfo w;
   if (!g_active || g_self == kNone) return w;
-  const int slot = ring_slot(g_room, g_self);
+  const int slot = my_slot();
   if (slot >= 0) {
     w.place = turn_called() ? "Your match is next" : g_room.in_game ? "Fighting" : "Waiting for an opponent";
   } else {
@@ -3514,6 +4145,7 @@ void set_css_mode(int mode) {
   // Logged on a change only: which select the panel follows (the Friends lobby's is kCssFriendsLobby).
   if (g_css_mode.exchange(mode) != mode) host::log("arena: the select's mode is %d%s", mode, mode == kCssFriendsLobby ? " (the Friends lobby)" : "");
 }
+int css_mode() { return g_css_mode.load(); }
 bool css_friends_lobby() { return g_css_mode.load() == kCssFriendsLobby; }
 bool css_ranked_or_unranked() {
   const int mode = g_css_mode.load();

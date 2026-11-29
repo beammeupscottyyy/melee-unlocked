@@ -98,6 +98,12 @@ void current_scene(uint32_t* major,uint32_t* minor,uint32_t* frame) { *major=1; 
 int g_ui_start_waited[4]{};
 std::atomic<uint16_t> g_ui_withheld{0};
 namespace walter_egg { void watch_pads(const PadState*) {} }
+uint32_t retrace_count() { return 0; }
+}
+// Chat (hle/chat.h): a controller that types reaches the game neutral; none types here.
+namespace chat { struct PadView { uint16_t button; int8_t stick_x, stick_y, sub_x, sub_y; uint8_t trig_l, trig_r, analog_a, analog_b; int8_t err; };
+ void filter_pads(PadView*, unsigned, uint32_t) {} void neutralize_pads(PadView*, unsigned) {} }
+namespace host {
 ''' + snapshot + '\nvoid input_read_console_devices(PadState out[4]) {\n' + body(window, 'input_read_console_devices') + r'''
 }
 bool window_input_captured() {
