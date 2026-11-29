@@ -130,6 +130,15 @@ static int ranked_supported;
 static int ranked_offered;
 static int friends_offered;   /* FA bit 1: YouGame Online > Friends is offered */
 static int slippi_submenu;
+/* The Lobbies page (mu_lobby_page.inc, included at the end of this file): its rows replace YouGame's while shown. */
+static int lobby_page;
+static int lobby_n;
+static int lobby_think(HSD_GObj* gp, u32 buttons);
+static int lobby_test_press(void);
+static const char* lobby_row_words(int option);
+static HSD_Text* lobby_desc_text;
+static void lobby_desc_free(void);
+static void lobby_desc_frame(MainMenuData* data, int row);
 static int agent_copy, local_peer, agent_lock_logged; /* FA bits 3/4; menu-entry log latch */
 /* The YouGame byte at the last app-state fetch (EF). Bit 1: the split layout of the GitHub build, two
  * pages of the same eight rows: Ranked, Unranked, Friends (YouGame), Slippi; then Slippi Unranked,
@@ -480,6 +489,7 @@ int mu_slippi_yougame_menu(void) { return ranked_supported; }
 int mu_slippi_title_active(void)
 {
     if (!mu_slippi_menus_enabled() || !pages()) return 0;
+    if (lobby_page) { extern const unsigned char* mu_lobby_heading(void); if (mu_lobby_heading() != NULL) return 3; }   /* Play with friends */
     return mu_online_pages_heading() ? 2 : 1;
 }
 void mu_slippi_log_online_rows(void)
@@ -506,8 +516,19 @@ void mu_slippi_log_online_rows(void)
     }
     mu_online_abi_log(line);
 }
-int mu_slippi_menu_count(void) { return mu_online_menu_count(pages(), slippi_submenu); }
-int mu_slippi_menu_option(int row) { return mu_online_menu_option(pages(), slippi_submenu, row); }
+int mu_slippi_menu_count(void)
+{
+    if (lobby_page) return lobby_n > 0 ? lobby_n : 1;   /* the lobbies; Create (X) only when there are none */
+    return mu_online_menu_count(pages(), slippi_submenu);
+}
+int mu_slippi_menu_option(int row)
+{
+    if (lobby_page) {
+        const int n = lobby_n > 0 ? lobby_n : 0;
+        return row >= 0 && row < n ? MU_SLP_OPT_LOBBY0 + row : n == 0 && row == 0 ? MU_SLP_OPT_FRIENDS : -1;
+    }
+    return mu_online_menu_option(pages(), slippi_submenu, row);
+}
 int mu_slippi_menu_label_kind(int row)
 {
     int option;
@@ -1173,6 +1194,8 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
         input[port][2] = gm_801A36C0((u8) port);
     }
     buttons = mn_80229624(4);
+    if (lobby_test_press()) buttons = MenuInput_Confirm;
+    if (lobby_think(gp, buttons)) return;
     if (yg_wait_slot >= 0) {
         /* A YouGame row was picked before YouGame was connected: look again about once a second and
          * confirm that row by itself once the rows open. Moving off it or leaving the menu cancels. */
@@ -2749,3 +2772,4 @@ void mu_slippi_menu_rows(struct HSD_JObj** rows, int count, void* cobj_ptr)
     soon_offsets_ok = 1;
 }
 #include "mu_online_pages.inc"
+#include "mu_lobby_page.inc"

@@ -23,6 +23,8 @@ def compiler_command():
 spec = importlib.util.spec_from_file_location('fixture', ROOT / 'tools/native_major_fixture.py')
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
+# The Lobbies page (shim/mu_lobby_page.inc) is off in these fixtures: its state for the row functions they lift.
+LOBBY_PAGE_STUB = '#ifndef MU_SLP_OPT_LOBBY0\n#define MU_SLP_OPT_LOBBY0 20\n#endif\nstatic int lobby_page, lobby_n;\n'
 
 STUBS = r'''
 #include <cstdio>
@@ -511,6 +513,8 @@ class Matchmaking {
   bool youGameSearch(yougame::Search*) { ++yg_search; return true; }
   void takeYouGameMatch(const yougame::Match&) {}
   void startYouGameMatchmaking(const char* status = nullptr);
+  // The YouGame page's Friends code search (slippi_net.cpp): none in these routes, which keep their old answers.
+  bool youGameDirect() const { return false; }
   void startMatchmaking();
 };
 json local_peer_ticket(UserInfo, Matchmaking::OnlinePlayMode) { return {}; }
@@ -821,7 +825,7 @@ class OnlineMenuTest(unittest.TestCase):
         source = (ROOT / 'sourceport/game/shim/mu_slippi_menu.c').read_text()
         production = '\n'.join(fixture.extract(source, name) for name in
                                ('mu_slippi_menu_count', 'mu_slippi_menu_option', 'mu_slippi_option_unlocked'))
-        self.compile_fixture('ranked-description', STUBS + 'static int pages() { return ranked_supported; }\n' + production + r'''
+        self.compile_fixture('ranked-description', STUBS + LOBBY_PAGE_STUB + 'static int pages() { return ranked_supported; }\n' + production + r'''
 static std::string description;
 static int mu_slippi_yougame_menu() { return ranked_supported; }
 static void mu_slippi_menu_description(void*, const char* message) { description = message; }
@@ -933,7 +937,7 @@ for (int row=0;row<4;++row) {
 }
 '''
         cases += 'std::printf("label hook guards: %d checks passed\\n",checks); }'
-        self.compile_fixture('label-guards', stubs + production + cases)
+        self.compile_fixture('label-guards', LOBBY_PAGE_STUB + stubs + production + cases)
 
     def test_production_matchmaking_boundaries_with_fake_services(self):
         from yougame_release_wiring_test import literal_function

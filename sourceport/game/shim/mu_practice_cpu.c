@@ -800,8 +800,13 @@ MU_EXCLUSIONS(practice_cpu,
 
 /* Pro AI name tag (ifnametag.c): the name of the pro a pro AI plays as on this CPU slot, in the game's
  * full-width text, else NULL. The game then shows it on the CPU's own grey tag in place of "CP". */
+int mu_player_badge(int slot);   /* shim/mu_entry.c: 1 the developer's account */
 const char* mu_pro_tag_text(int slot)
 {
+    /* The developer's tag (owner 11-29): its room on the plate, which shim/mu_pro_tag_robot.c fills with a
+     * rainbow DEV. Three full-width spaces, so the plate is as wide as three letters. */
+    static const char dev_room[] = {(char) 0x81, (char) 0x40, (char) 0x81, (char) 0x40, (char) 0x81, (char) 0x40, 0};
+    if (slot >= 0 && slot <= 3 && mu_player_badge(slot) == 1) return dev_room;
     /* Capitals, as Melee's own name tags are (name entry has no lower case). */
     static const char* const names[] = {"MANG0", "ZAIN", "", "CODY", "AMSA"};
     static char sjis[5][16];

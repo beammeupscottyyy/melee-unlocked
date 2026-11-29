@@ -489,6 +489,8 @@ void clear_search_metadata() {
   g_search_ticks = 0;
 }
 
+std::atomic<bool> g_open_friends_select{false};
+
 void start_search(MatchMode mode, const std::string& connect_code) {
   if (g_lifecycle.phase() != Phase::Idle) return;
   if (slippi::playback::enabled()) { fail("Matchmaking is unavailable during replay playback", false); return; }
@@ -1798,6 +1800,7 @@ void kept_select_pads(host::PadState* pads, bool new_frame) {
 }
 
 }  // namespace
+void open_friends_select() { g_open_friends_select = true; }
 
 
 Snapshot snapshot() {
@@ -2129,6 +2132,60 @@ void tick() {
     // Tests only (MELEE_TEST_YG_SELECT=1): the YouGame Friends select by connect code (the Direct select on a YouGame
     // row with no app), as the online menu's YouGame Friends row opens it under the launcher: the Lobby's home.
     // MELEE_TEST_YG_SELECT=doubles: the Doubles home instead, as the Doubles row's press (menu value 16) asks.
+    // --open-mode (Walter's Play buttons, meleeunlocked://play/<mode>): once, at the main menu with YouGame up, the
+    // mode's select opens as its online menu row opens it. Ranked and Unranked go to their select; Doubles and Ranked
+    // Doubles to the Doubles home (the row's press); Friends to the YouGame Friends select.
+    static bool open_mode_done = false;
+    if (!open_mode_done && !host::options.open_mode.empty() && major == 1 && g_bridge && g_friend_menu_ticks >= 120 &&
+        yougame::identity().ok) {
+      open_mode_done = true;
+      const std::string mode = host::options.open_mode;
+      host::log("open mode: %s, as its online menu row opens it", mode.c_str());
+      yougame::set_menu_service(1);
+      yougame::set_launcher_session(true);
+      if (mode == "doubles" || mode == "ranked-doubles") {
+        slippi::online::set_doubles_lobby_ranked(mode == "ranked-doubles");
+        doubles_pending = true;
+        doubles_pressed_at = std::chrono::steady_clock::now();
+        return;
+      }
+      yougame::friends::events.online_menu(false);
+      slippi::online::native_cleanup_match();
+      g_lifecycle = Lifecycle{};
+      clear_search_metadata();
+      set_online_mode(mode == "ranked" ? 0 : mode == "unranked" ? 1 : 2);
+      g_practice = {};
+      g_practice.valid = true;
+      g_practice.players[0].active = true;
+      g_practice.players[0].character = 0;
+      write_event_backup();
+      if (g_content_bridge) g_content_bridge(2, true);
+      request_major(kOnlineMajor);
+      return;
+    }
+    // The couch pair's Doubles fallback: the home closed (yougame::take_doubles_fallback); the YouGame Friends select
+    // by code opens, as its row does, and its Lobby takes the pair (or this player alone) to a public 2v2.
+    if (major == 1 && g_bridge && yougame::identity().ok)
+      if (const int fallback = g_open_friends_select.exchange(false) ? 3 : yougame::take_doubles_fallback()) {
+        if (fallback == 3) host::log("online menu: the Lobbies page's pick: the YouGame Friends select by code opens");
+        else host::log("doubles: to a public 2v2 Lobby (%s)", fallback == 1 ? "with Player 2" : "alone");
+        yougame::set_menu_service(1);
+        yougame::set_launcher_session(true);
+        yougame::friends::events.online_menu(false);
+        slippi::online::native_cleanup_match();
+        g_lifecycle = Lifecycle{};
+        clear_search_metadata();
+        set_online_mode(2);
+        g_practice = {};
+        g_practice.valid = true;
+        g_practice.players[0].active = true;
+        g_practice.players[0].character = 0;
+        write_event_backup();
+        if (g_content_bridge) g_content_bridge(2, true);
+        if (fallback != 3) slippi::arena::public_2v2_fallback(fallback == 1);
+        request_major(kOnlineMajor);
+        return;
+      }
     static bool test_yg_select_done = false;
     if (!test_yg_select_done && major == 1 && g_bridge && g_friend_menu_ticks >= 120 && yougame::identity().ok &&
         host::test_env::getenv("MELEE_TEST_YG_SELECT")) {

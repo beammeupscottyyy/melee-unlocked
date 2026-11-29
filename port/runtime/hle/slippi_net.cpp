@@ -3327,6 +3327,12 @@ std::string Matchmaking::GetPlayerName(uint8_t port) const {
   return {};
 }
 
+std::string Matchmaking::GetPlayerCode(uint8_t port) const {
+  std::lock_guard<std::mutex> lk(result_mutex_);
+  for (const auto& player : player_info_) if (player.port == port + 1) return player.connect_code;
+  return {};
+}
+
 // A finished YouGame search becomes a ticket, or fails/retries as the search says.
 void Matchmaking::takeYouGameMatch(const yougame::Match& match) {
   if (!match.ok) {

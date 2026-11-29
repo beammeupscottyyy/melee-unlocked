@@ -121,6 +121,7 @@ int local_player_slot();
 uint32_t remote_shield_color(int slot);
 // Simulation-thread snapshot for local display; names never enter the synchronized game state.
 std::array<std::string, 4> player_names_for_overlay();
+std::array<std::string, 4> player_codes_from_server();   // per port, from the server's ticket only
 // Most recent measured round trip to the opponent, in milliseconds; 0 when not connected.
 int ping_ms();
 // Every other player's ping in a Slippi match (Teams: up to three), empty when there is none.
@@ -210,6 +211,7 @@ void native_cleanup_match();
 // and starts its search. room empty: the Friends row, which holds a new room (this player hosts); else an
 // accepted invite's room (a guest). The select then drives it through MU_LOBBY_COMMAND until B leaves it.
 void arm_friends_lobby(const std::string& room);
+void set_doubles_lobby_ranked(bool ranked);   // --open-mode ranked-doubles: the Doubles home searches Ranked
 // The same lobby on a profile: Doubles (G2) is the 2-seat home (me and a partner); its Start searches for
 // opponents through Rooms, and the 4-player match runs in its own room while the home stays parked.
 void arm_friends_lobby(const std::string& room, yougame::lobby::Profile profile, bool ranked = false);

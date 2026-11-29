@@ -137,4 +137,7 @@ void set_native_bridge(NativeBridge bridge);
 using ContentBridge = void (*)(int mode, bool activate);
 void set_content_bridge(ContentBridge bridge);
 
+// The online menu's Lobbies page picked a lobby: at the main menu the YouGame Friends select by code opens (its Lobby
+// then goes to the pick, slippi::arena::join_when_open).
+void open_friends_select();
 }  // namespace slippi::native_practice

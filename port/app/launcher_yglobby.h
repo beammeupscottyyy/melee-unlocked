@@ -96,5 +96,6 @@ void draw_tier_badge(HDC dc, int tier, int x, int y, int px);
 void draw_stock(HDC dc, int main, int x, int y, int px);
 bool draw_avatar(HDC dc, const std::string& url, int x, int y, int px);   // a round profile picture, once it has loaded
 int tier_of_rating(int rating);   // -1 unranked, 0 bronze .. 5 challenger
+bool is_dev(const Player& p);   // Melee Unlocked's developer account (by YouGame's unique username): a DEV tag beside the name
 
 }  // namespace launcher::yglobby

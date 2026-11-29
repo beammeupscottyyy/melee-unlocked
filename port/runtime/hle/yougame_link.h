@@ -423,6 +423,15 @@ uint8_t local_rank();
 enum class Leave { Quit, Lost, Over, Next };
 // A Friends lobby room is parked (close_room Next or Lost) for the lobby's next search to adopt.
 bool lobby_parked();
+// The couch pair's Doubles fallback (owner 11-29: "make sure it works and turns off by itself when YouGame fixes it").
+// YouGame's Doubles queue counts tickets, so a couch pair (one ticket, two seats) is never placed. A home that searched
+// unranked Doubles this long with no placement (20 s with a couch partner, 30 s alone) stops the search and goes to a
+// public 2v2 Lobby instead (slippi_arena.cpp, the public board). Off for good, written beside the player's settings,
+// once YouGame's queue places a couch pair itself (a match room participant with localIndex 1).
+void set_doubles_fallback_file(const std::string& path);   // the player's user dir + "/doubles-fallback-off"
+bool doubles_fallback_off();
+int take_doubles_fallback();          // 0 none, 1 a couch pair, 2 a player alone: the main menu then opens the Lobby
+bool take_doubles_fallback_close();   // the Doubles home's select leaves (once)
 
 // The arena's room under YouGame (slippi_arena.cpp): one private room of friends::kArenaSeats for a whole arena,
 // made by its host and joined from an invite. It carries the arena's own messages; each game between two (or

@@ -309,6 +309,7 @@ std::string g_pair_code;                  // the opponent this game last searche
 uint32_t g_pair_games = 0;                // the room's finished games when that pairing was counted
 std::array<int, kMaxMembers> g_ping{};
 std::string g_status;
+std::atomic<uint64_t> g_browse_asked{0};   // the Lobbies page's last read of the board (browse_public)
 bool g_live = false;
 
 // UI thread hand-off.
@@ -1923,8 +1924,9 @@ void lobby_afk_tick() {
 // listing itself as a team looking for another team of its size; two such meet, the team with the lower host code
 // goes to the other Lobby (kMove), and the bigger Lobby plays the format.
 const char* const kBoardCode = "MU#PUBLIC";   // the board's room is arena_by_code_room of it
-// Public Lobbies are off until proven end to end (1.0.41: not yet): no board, no listing, no Rules row.
-constexpr bool kPublicLobbies = false;
+// Public Lobbies: on from 1.0.45 (owner 11-29, the couch pair's Doubles when YouGame's queue counts tickets): proven
+// end to end by tri_tools/yg_lobby.py scenarios team (3v3 teams meet) and pair (a couch pair and two solos: 2v2).
+constexpr bool kPublicLobbies = true;
 uint8_t g_want = 0;                           // the host's "Looking for": 0 off, 1 2v2, 2 3v3, 3 free-for-all
 uint64_t g_seek_until = 0;                    // this player looks for public Lobbies until then (Act::SeekPublic)
 struct Listing { std::string code, name, room; uint8_t want = 0, players = 0; uint64_t seen = 0; };
@@ -1963,6 +1965,8 @@ void public_tick() {
   const bool seeking = now < g_seek_until;
   const bool want_board = g_active && g_lobby && on_select && (listing_now(nullptr) || (alone && !g_want && seeking));
   const std::string board = arena_by_code_room(kBoardCode);
+  // Out of a Lobby, the online menu's Lobbies page reads the board (browse_public): left open while it reads.
+  if (!want_board && !g_active && now - g_browse_asked.load() < 5000) return;
   if (!want_board) {
     if (ar::side_state(2) != 0) ar::side_close(2);
     g_listings.clear();
@@ -2024,6 +2028,57 @@ const Listing* public_for_me() {
     if (team_size(l.want) - (int)l.players >= mine) return &l;
   return nullptr;
 }
+// The couch pair's Doubles fallback (public_2v2_fallback): 0 none, 1 a couch pair, 2 a player alone.
+std::atomic<int> g_fallback{0};
+uint64_t g_fallback_since = 0;
+int g_couch_request = -1;   // a controller the fallback asks couch_tick to seat as Player 2
+void fallback_tick() {
+  const int f = g_fallback.load();
+  if (!f) return;
+  const bool on_select = online::in_online_menus() && !online::arena_match_status().in_match;
+  if (!g_active || !g_hosting || !g_lobby || !on_select) return;
+  const uint64_t now = now_ms();
+  if (!g_fallback_since) {
+    g_fallback_since = now;
+    event("Doubles fallback: %s", f == 1 ? "the couch pair lists a public 2v2" : "a player alone looks for a public 2v2");
+    toast("Finding a 2v2...");
+  }
+  if (f == 1) {
+    const uint8_t couch = g_self != kNone ? couch_of(g_room, g_self) : kNone;
+    if (couch == kNone) {
+      if (g_couch_request < 0 && g_couch_pad < 0) {   // Player 2's controller: the first one beside the select's
+        host::PadState pads[4];
+        host::input_last_pads(pads);
+        const int css = g_css_port.load() >= 0 ? g_css_port.load() : 0;
+        for (int i = 0; i < 4; ++i)
+          if (i != css && pads[i].err == 0) { g_couch_request = i; break; }
+      }
+      if (now - g_fallback_since > 10000) {   // no second controller came: list as one, a partner joins
+        event("Doubles fallback: Player 2 did not come along; this Lobby lists a 2v2 for one");
+        if (g_want != 1) act(Act::SetPublic, 1, {});
+        g_fallback = 0;
+      }
+      return;
+    }
+    if (g_want != 1) act(Act::SetPublic, 1, {});
+    event("Doubles fallback: the couch pair is in; Looking for 2v2");
+    g_fallback = 0;
+    return;
+  }
+  g_seek_until = now + 120000;   // as the Join page open does
+  if (people(g_room) <= 1)
+    if (const Listing* l = public_for_me()) {
+      event("Doubles fallback: joining %s", listing_line(*l).c_str());
+      act(Act::GoCode, 0, l->code);
+      g_fallback = 0;
+      return;
+    }
+  if (now - g_fallback_since > 15000) {
+    event("Doubles fallback: no public 2v2 yet; this Lobby lists one");
+    if (g_want != 1) act(Act::SetPublic, 1, {});
+    g_fallback = 0;
+  }
+}
 // Tests (hidden runs): MELEE_TEST_ARENA_PUBLIC=<1 2v2|2 3v3|3 free-for-all> marks this host's Lobby "Looking for" that
 // once it is open, as the Rules row does; MELEE_TEST_ARENA_SEEK=1 joins the first public Lobby with room, as Y does.
 void test_public_hooks() {
@@ -2063,6 +2118,8 @@ void lobby_tick() {
   lobby_messenger_tick();
   public_tick();
   test_public_hooks();
+  fallback_tick();
+  join_on_open_tick();
   // A Lobby that wanted a format and now has it: the host sets it (two teams met, or the last player came in).
   if (g_hosting && g_lobby && g_want && !g_room.in_game && players(g_room) >= team_size(g_want)) {
     const Ring kind = g_want == 1 ? Ring::Doubles : g_want == 2 ? Ring::Teams : Ring::Ffa;
@@ -3373,6 +3430,14 @@ void couch_tick() {
       do_act({Act::AddCouch, 2, {}});
       return;
     }
+    if (g_couch_request >= 0 && g_couch_request < 4 && pads[g_couch_request].err == 0 && g_room.wide) {
+      g_couch_pad = g_couch_request;   // the Doubles fallback: Player 2 comes along from the Doubles home
+      g_couch_request = -1;
+      asked_at = now;
+      event("controller %d: Player 2 comes along from Doubles", g_couch_pad + 1);
+      do_act({Act::AddCouch, 2, {}});
+      return;
+    }
     const int css = g_css_port.load() >= 0 ? g_css_port.load() : 0;
     bool other = false;
     for (int i = 0; i < 4; ++i) {
@@ -4029,6 +4094,67 @@ void note_direct_code(const std::string& code) {
   }
   act(Act::GoCode, 0, code);
 }
+// ---- the online menu's Lobbies page
+std::mutex g_browse_mutex;
+std::vector<Listing> g_browse;
+std::string g_join_on_open;
+std::vector<BoardLobby> browse_public() {
+  namespace ar = yougame::arena_room;
+  const uint64_t now = now_ms();
+  std::lock_guard<std::mutex> lk(g_browse_mutex);
+  g_browse_asked = now;
+  std::vector<BoardLobby> out;
+  if (!kPublicLobbies || g_active || !yougame::session()) return out;   // in a Lobby, its own board work runs
+  const std::string board = arena_by_code_room(kBoardCode);
+  const int st = ar::side_state(2);
+  if (ar::side_code(2) != board || st == 0 || st == -1) {
+    static uint64_t retry = 0;
+    if (now >= retry) { retry = now + 5000; ar::side_open(2, board); event("the Lobbies page opens the board of public lobbies"); }
+    return out;
+  }
+  std::string from;
+  std::vector<uint8_t> m;
+  for (int n = 0; n < 64 && ar::side_pop(2, &from, &m); ++n) {
+    if (m.size() < 3 || m[0] != kListing) continue;
+    Listing l;
+    l.want = m[1]; l.players = m[2];
+    size_t at = 3;
+    if (!get_str(m, at, l.code) || !get_str(m, at, l.name) || !get_str(m, at, l.room)) continue;
+    l.code = upper(l.code);
+    if (l.code == my_yg_code() || !team_size(l.want)) continue;
+    l.seen = now;
+    bool known = false;
+    for (Listing& k : g_browse) if (k.code == l.code) { k = l; known = true; }
+    if (!known) g_browse.push_back(l);
+  }
+  g_browse.erase(std::remove_if(g_browse.begin(), g_browse.end(), [now](const Listing& l) { return now - l.seen > 10000; }), g_browse.end());
+  for (const Listing& l : g_browse) out.push_back({l.code, l.name, l.want, l.players, (uint8_t)team_size(l.want)});
+  return out;
+}
+void browse_stop() {
+  std::lock_guard<std::mutex> lk(g_browse_mutex);
+  g_browse_asked = 0;
+  if (!g_active && yougame::arena_room::side_state(2) != 0) yougame::arena_room::side_close(2);
+  g_browse.clear();
+}
+void join_when_open(const std::string& code) { std::lock_guard<std::mutex> lk(g_browse_mutex); g_join_on_open = upper(code); }
+void join_on_open_tick() {
+  std::string code;
+  { std::lock_guard<std::mutex> lk(g_browse_mutex); code = g_join_on_open; }
+  if (code.empty()) return;
+  const bool on_select = online::in_online_menus() && !online::arena_match_status().in_match;
+  if (!g_active || !g_hosting || !g_lobby || !on_select) return;
+  { std::lock_guard<std::mutex> lk(g_browse_mutex); g_join_on_open.clear(); }
+  event("the Lobbies page's pick: going to %s's lobby", code.c_str());
+  act(Act::GoCode, 0, code);
+}
+
+void public_2v2_fallback(bool pair) {
+  g_fallback_since = 0;
+  g_couch_request = -1;
+  g_fallback = pair ? 1 : 2;
+}
+
 void act(Act a, uint8_t arg, const std::string& text) {
   std::lock_guard<std::mutex> lk(g_mutex);
   g_pending.push_back({a, arg, text});

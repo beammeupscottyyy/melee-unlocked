@@ -5876,6 +5876,45 @@ static std::vector<uint8_t> look_fighter_tables(const std::vector<uint8_t>& clea
   return changed ? merged : std::vector<uint8_t>{};
 }
 
+// A pack's costume that only draws right with its pack's own fighter file (owner 11-29: Diet 64's Dr. Mario
+// picked with L+R had his head mirror and hair on his face). Diet 64 points Dr. Mario's, Mario's, Luigi's,
+// Peach's, Kirby's and Samus's parts tables at its own costumes' parts; those tables belong to the fighter, not
+// to one costume, so the costume is only offered and served while its look is on (the look serves the tables,
+// look_fighter_tables). Read once per pack and fighter file; any read failure keeps the costume as before.
+static std::map<std::string, bool> g_own_look_cache;
+static bool needs_own_look_locked(const AssetRecord& asset) {
+  if (asset.source_kind != kDiscSource || asset.info.kind != "character_costume") return false;
+  if (!g_look_pack.empty() && asset.source_name == g_look_pack) return false;
+  const std::string target = asset.info.target_path.substr(asset.info.target_path.find_last_of('/') + 1);
+  if (target.size() < 8 || target.compare(0, 2, "Pl") != 0) return false;
+  const std::string fighter_file = target.substr(0, 4) + ".dat";
+  const std::string key = asset.source_id + "\n" + fighter_file;
+  const auto known = g_own_look_cache.find(key);
+  if (known != g_own_look_cache.end()) return known->second;
+  bool needs = false;
+  std::vector<uint8_t> header, pack_fst;
+  std::vector<FstFile> pack_files;
+  std::string error;
+  uint32_t disc_offset = 0, disc_size = 0;
+  if (read_range(fs::u8path(asset.source_id), 0, 0x440, &header) && header.size() >= 0x430 &&
+      be32(header.data() + 0x428) >= 12 && be32(header.data() + 0x428) <= 2u * 1024u * 1024u &&
+      read_range(fs::u8path(asset.source_id), be32(header.data() + 0x424), be32(header.data() + 0x428), &pack_fst) &&
+      parse_fst(pack_fst.data(), (uint32_t)pack_fst.size(), &pack_files, &error) &&
+      host::disc_find_file(fighter_file, &disc_offset, &disc_size) && disc_size && disc_size <= kMaxAssetBytes) {
+    const auto theirs = std::find_if(pack_files.begin(), pack_files.end(), [&](const FstFile& f) {
+      return lower(f.path.substr(f.path.find_last_of('/') + 1)) == lower(fighter_file);
+    });
+    std::vector<uint8_t> clean(disc_size), pack;
+    if (theirs != pack_files.end() && host::disc_read(disc_offset, clean.data(), disc_size) &&
+        read_range(fs::u8path(asset.source_id), theirs->start, theirs->size, &pack))
+      needs = !look_fighter_tables(clean, pack).empty();
+  }
+  if (needs) host::log("cosmetics: %s costumes of %s need their own look (its parts tables differ)",
+                       asset.source_name.c_str(), fighter_file.c_str());
+  g_own_look_cache[key] = needs;
+  return needs;
+}
+
 // Fighter animation archives mix gameplay commands with audio commands. Copy only audio fields
 // when importing a modded file, so changed timing, hitboxes, damage, and other gameplay data stay
 // on the clean disc.
@@ -6245,6 +6284,11 @@ static void publish_locked(uint8_t* fst, uint32_t fst_size, const std::string* o
       return item.info.id == pick.second && selection_key(item) == pick.first;
     });
     if (asset == g_assets.end()) { host::log("cosmetics: missing catalog asset %s", pick.second.c_str()); continue; }
+    if (needs_own_look_locked(*asset)) {
+      host::log("cosmetics: %s needs the %s look (its fighter's parts tables); the standard costume shows", asset->info.name.c_str(),
+                asset->source_name.c_str());
+      continue;
+    }
     if (asset->info.kind == kPortraitKind) { portraits.push_back(&*asset); continue; }
     if (asset->info.kind == "effect_visual" && effect_done[asset->info.target_path]) continue;
     if (asset->info.kind == "effect_visual") effect_done[asset->info.target_path] = true;
@@ -6895,6 +6939,7 @@ LiveCycle cycle_slot_live(const std::string& slot, int direction) {
   for (const auto& asset : g_assets) {
     if (asset.info.kind != "character_costume" || !asset.info.available || selection_key(asset) != target) continue;
     if (asset.info.variant.empty() && session_pack_record(asset)) continue;
+    if (needs_own_look_locked(asset)) continue;   // only with its look on
     ids.push_back(asset.info.id);
     // A pack's skin is labelled by the pack and its set; an import by the name the player gave it.
     names.push_back(asset.source_kind == kDiscSource ?
@@ -6946,7 +6991,7 @@ CharacterCycle cycle_character_live(int character, int costume, int direction, u
     choices.push_back({color, slot, {}, std::string("Standard ") + known.color->label});
     for (const auto& asset : g_assets) {
       if (asset.info.kind != "character_costume" || !asset.info.available || selection_key(asset) != slot ||
-          (asset.info.variant.empty() && session_pack_record(asset))) continue;
+          (asset.info.variant.empty() && session_pack_record(asset)) || needs_own_look_locked(asset)) continue;
       if (color == costume && selected_id == asset.info.id) current = choices.size();
       choices.push_back({color, slot, asset.info.id, asset.source_kind == kDiscSource ?
           asset.source_name + (asset.info.variant.empty() ? "" : " (" + asset.info.variant + ")") : asset.info.name});

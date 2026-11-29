@@ -272,12 +272,14 @@ int mu_menu_camera_neutral_eye(float out[3])
     return out[0] != 0.0f || out[1] != 0.0f || out[2] != 0.0f;
 }
 
+HSD_CObj* mu_menu_cobj;   /* the menu's camera this frame (the Lobbies page places its rows facing it) */
 void mu_menu_camera(HSD_CObj* cobj, int tilted)
 {
     Vec3 v;
     if (cobj == NULL) {
         return;
     }
+    mu_menu_cobj = cobj;
     if (!tilted) {
         HSD_CObjGetEyePosition(cobj, &v);
         mu_menu_cam.cam[0] = v.x;
@@ -1187,6 +1189,21 @@ static void text_think(HSD_GObj* gobj)
      * home brings the game back to it (holding B leaves sooner). */
     int doubles_waiting = doubles_teams() && conn < MU_SLP_MM_CONNECTION_SUCCESS;
     int doubles_closed = doubles_waiting && dt.doubles_connected && conn == MU_SLP_MM_IDLE;
+    /* In a Lobby (owner's pick L1, 11-29): the status block names it, says who fights now and the room's own
+     * line for this player (host CMD_YOUGAME_MENU 0x68, asked twice a second; empty out of a room). */
+    static char room_head[32], room_fight[48], room_note[64];
+    static int room_on;
+    if (dt.frame_counter % 30 == 0) {
+        static u8 room_buf[144];
+        u8 ask = 0x68;
+        unsigned int got = 0;
+        room_on = mu_slippi_cmd(0xEF, &ask, 1, room_buf, sizeof room_buf, &got) == 0 && got == sizeof room_buf && room_buf[0] != 0;
+        if (room_on) {
+            memcpy(room_head, room_buf, 31); room_head[31] = 0;
+            memcpy(room_fight, room_buf + 32, 47); room_fight[47] = 0;
+            memcpy(room_note, room_buf + 80, 63); room_note[63] = 0;
+        }
+    }
 
     (void) gobj;
     pick_preview_frame();
@@ -1268,6 +1285,7 @@ static void text_think(HSD_GObj* gobj)
         case MU_SLP_MODE_PARTY: set_header(header_service(conn), "Party"); break;
         default: set_text(ST_HEADER, "Error"); break;
         }
+        if (room_on) set_text(ST_HEADER, room_head);
     }
 
 #if MU_SQUAD
@@ -1292,6 +1310,10 @@ static void text_think(HSD_GObj* gobj)
                              conn == MU_SLP_MM_OPPONENT_CONNECTING ? "Found:" : "");
     set_text(ST_PLAYING_OPP, conn == MU_SLP_MM_CONNECTION_SUCCESS ||
                            conn == MU_SLP_MM_OPPONENT_CONNECTING ? opp_name : "");
+    if (room_on && room_fight[0] && conn != MU_SLP_MM_CONNECTION_SUCCESS && conn != MU_SLP_MM_OPPONENT_CONNECTING) {
+        set_text(ST_PLAYING_LABEL, "Now:");
+        set_text(ST_PLAYING_OPP, room_fight);
+    }
     if (conn == MU_SLP_MM_CONNECTION_SUCCESS && !p2p && !mu_ranked_practice()) {
         /* A keyboard has no D-pad: name its four chat keys (up, left, right, down) instead. */
         char du[16], dl[16], dr[16], dd[16], chat[80];
@@ -1456,7 +1478,8 @@ static void text_think(HSD_GObj* gobj)
                 action = "search";
             }
             snprintf(prompt, sizeof prompt, "Press %s to %s", start_key, action);
-            set_text(idx, prompt);
+            /* In a Lobby the room pairs its players itself: its own line, not a code to enter (L1). */
+            set_text(idx, room_on && room_note[0] && conn != MU_SLP_MM_CONNECTION_SUCCESS ? room_note : prompt);
             dt.spinner[1] = 1;
             goto spinners;
         }
@@ -1474,7 +1497,8 @@ static void text_think(HSD_GObj* gobj)
                 set_text_fmt(idx, "Connecting to %s", opp_name[0] ? opp_name :
                              generic ? "opponent" : opp_code);
             } else {
-                if (link_line[0]) set_text(idx, link_line);
+                if (room_on && room_note[0]) set_text(idx, room_note);
+                else if (link_line[0]) set_text(idx, link_line);
                 else set_text_fmt(idx, "Searching for %s", generic ? "opponent" : opp_code);
             }
         }

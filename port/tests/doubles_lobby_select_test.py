@@ -79,7 +79,8 @@ class DoublesRowOpensTheHome(unittest.TestCase):
         take = 'if (slippi::online::take_doubles_lobby_request()) {'
         self.assertEqual(self.practice.count('take_doubles_lobby_request()'), 1)
         self.assertIn(take, tick)
-        self.assertIn('current_major() != 1 || std::chrono::steady_clock::now() - doubles_pressed_at > std::chrono::seconds(3)', tick)
+        self.assertIn('current_major() != 1 || std::chrono::steady_clock::now() - doubles_pressed_at > std::chrono::seconds(10)', tick)
+        self.assertIn('doubles: the press was not taken', tick)   # a press nothing could take says why (11-28 reports)
         self.assertLess(tick.index(take), tick.index('if (yougame::console::console_active()) { doubles_pending = false; return; }'))
         self.assertLess(tick.index(take), tick.index('if (friends_lobby.held()) { doubles_pending = false; return; }'))
         # Without identity, the Doubles row says what the Friends row says.

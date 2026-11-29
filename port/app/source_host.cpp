@@ -5212,6 +5212,23 @@ bool map() {
   return true;
 }
 }  // namespace skin_visual
+// Version 37: the developer's badge on a name tag (owner 11-29: "dev tag above my player instead of P1, shown to
+// everyone", "only for me, nobody can spoof my username"). Only the developer's own accounts, by the connect code
+// the matchmaking server's ticket names for that port (Slippi HERO#984, YouGame HERO#461): a display name, or
+// anything a peer says of itself, never counts. Tests: MELEE_TEST_DEV_TAG=<slot 0-3>.
+int32_t h_player_badge(int32_t slot) {
+  if (slot < 0 || slot > 3) return 0;
+  if (const char* t = host::test_env::getenv("MELEE_TEST_DEV_TAG"); t && *t) return std::atoi(t) == slot ? 1 : 0;
+  if (!slippi::online::is_online_match()) return 0;
+  static uint64_t asked = 0;
+  static std::array<std::string, 4> codes;
+  const uint64_t now = GetTickCount64();
+  if (now - asked > 1000) { asked = now; codes = slippi::online::player_codes_from_server(); }   // once a second
+  std::string c = codes[(size_t)slot];
+  for (auto& ch : c) ch = (char)std::toupper((unsigned char)ch);
+  return c == "HERO#984" || c == "HERO#461" ? 1 : 0;
+}
+
 uint32_t h_costume_visual(const char* dat_name, uint32_t* size) {
   if (size) *size = 0;
   if (!dat_name || !size) return 0;
@@ -5921,6 +5938,7 @@ MuHostApi make_host() {
   h.triples_flags = h_triples_flags;   // version 35: five and six players
   h.pad_read_extra = h_pad_read_extra;
   h.costume_visual = h_costume_visual; h.costume_visual_reset = h_costume_visual_reset;   // version 36: skins drawn online
+  h.player_badge = h_player_badge;   // version 37: the developer's DEV tag
   controls::set_engine_supported(true);   // the Source Port runs them (the Static Recomp never sets this)
   h.grid_color = h_grid_color;
   h.screen_shake_scale = h_screen_shake_scale;

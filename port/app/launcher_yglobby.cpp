@@ -199,11 +199,22 @@ std::string url_part(const std::string& s) {
 }
 // One visit: a ticket from the YouGame app, the world's state over its WebSocket, your key set when it differs.
 bool visit_mains_world(bool staging, const std::string& version) {
-  const auto got = launcher::yougame::app::social(staging, version, {json{{"type", "mpTicket"}, {"world", kMainsWorld}, {"players", 2}, {"mode", "world"}}}, 10000);
-  auto it = got.answers.find("mpTicket");
-  trace("mains: ticket answered %d ok %d", it != got.answers.end(), it != got.answers.end() && it->second.is_object() && it->second.value("ok", false));
-  if (it == got.answers.end() || !it->second.is_object() || !it->second.value("ok", false)) return false;
-  const json t = it->second.value("result", json());
+  const json ask = json{{"type", "mpTicket"}, {"world", kMainsWorld}, {"players", 2}, {"mode", "world"}};
+  json t;
+  if (launcher::yougame::app::running(staging)) {
+    const auto got = launcher::yougame::app::social(staging, version, {ask}, 10000);
+    auto it = got.answers.find("mpTicket");
+    trace("mains: ticket answered %d ok %d", it != got.answers.end(), it != got.answers.end() && it->second.is_object() && it->second.value("ok", false));
+    if (it == got.answers.end() || !it->second.is_object() || !it->second.value("ok", false)) return false;
+    t = it->second.value("result", json());
+  } else {
+    // No YouGame app: the launcher's own sign-in asks for the ticket (owner 11-29: nobody else's picture showed,
+    // because only players running the app ever read or wrote their mains).
+    try { t = json::parse(launcher::yougame::sdk_request(ask.dump(), version, 10000), nullptr, false); }
+    catch (const std::exception&) { trace("mains: the launcher's ticket was refused"); return false; }
+    trace("mains: ticket through the launcher's sign-in %d", t.is_object() ? 1 : 0);
+    if (!t.is_object()) return false;
+  }
   const std::string url = str(t, "url"), ticket = str(t, "ticket");
   if (url.rfind("https://", 0) != 0 || ticket.empty()) return false;
   std::string host = url.substr(8); if (const size_t sl = host.find('/'); sl != std::string::npos) host.resize(sl);
@@ -271,7 +282,7 @@ void publish_view();
 void maybe_visit_mains(bool staging, const std::string& version) {
   const ULONGLONG now = GetTickCount64();
   if (g_mains_busy || (!g_mains_dirty && now < g_mains_next)) return;
-  if (!launcher::yougame::app::running(staging)) return;
+  if (!launcher::yougame::app::running(staging) && !launcher::yougame::account().signed_in) return;
   g_mains_busy = true; g_mains_dirty = false;
   std::thread([staging, version] {
     const bool ok = visit_mains_world(staging, version);
@@ -962,7 +973,15 @@ void online_list(HDC dc, const Data& d, RECT p) {
     if (q.main >= 0 || !draw_avatar(dc, q.avatar, x0 + S(4), midY, S(24))) stock(dc, q.main, x0 + S(4), midY, 24);
     int nx = x0 + S(38), ny = y + (lines == 3 ? S(4) : S(4));
     if (q.friend_) { text(dc, kFriend, rc(nx, ny, S(16), S(18)), g_f.icon_small, C_FRIEND); nx += S(18); }
-    text(dc, q.you ? q.name + L" (you)" : q.name, RECT{nx, ny, nameR, ny + S(18)}, g_f.name, C_TEXT);
+    const std::wstring shown = q.you ? q.name + L" (you)" : q.name;
+    const bool dev = is_dev(q);
+    const int devW = dev ? S(30) : 0;
+    text(dc, shown, RECT{nx, ny, nameR - devW, ny + S(18)}, g_f.name, C_TEXT);
+    if (dev) {   // a small DEV pill right after the name
+      const int px = std::min(nx + width_of(dc, g_f.name, shown) + S(5), nameR - S(26));
+      fill(dc, rc(px, ny + S(2), S(26), S(14)), RGB(0x63, 0x75, 0xF0), 4);
+      text(dc, L"DEV", rc(px, ny + S(2), S(26), S(14)), g_f.tiny, RGB(0xFF, 0xFF, 0xFF), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
     const int t = tier_of(q.rating);
     runs(dc, {{q.in_match ? L"In match" : L"Online", g_f.sm, q.in_match ? C_AMBER : C_OK}, {L" \u00B7 ", g_f.sm, C_DIM},
               {t >= 0 ? kTierName[t] : L"No rank yet", g_f.sm, t >= 0 ? kTierColor[t] : RGB(0xAE, 0xB8, 0xC8)}}, x0 + S(38), ny + S(18), S(16), nameR);
@@ -1396,6 +1415,15 @@ void draw_stock(HDC dc, int main, int x, int y, int px) {
   if (HICON i = stock_icon(main, px)) DrawIconEx(dc, x, y, i, px, px, 0, nullptr, DI_NORMAL);
 }
 int tier_of_rating(int rating) { return tier_of(rating); }
+// Owner 11-29: "add dev tag to my name", "only for me, nobody can spoof my username": YouGame's own username for
+// the row (unique, from YouGame's server), never the display name a player chooses.
+bool is_dev(const Player& p) {
+  std::string u;
+  if (p.you) { std::lock_guard<std::mutex> lock(g_mains_mx); u = g_my_username; }
+  else u = narrow_ascii(p.code);
+  for (auto& c : u) c = (char)std::tolower((unsigned char)c);
+  return u == "hero88go";
+}
 int my_tier(const Data& d) { return my_tier_of(d); }
 void draw_tier_badge(HDC dc, int tier, int x, int y, int px) { g_exact_px = true; badge(dc, tier, x, y, px); g_exact_px = false; }
 int source_state() { return lobby_state(); }
@@ -1438,41 +1466,164 @@ bool preview() { return g_preview; }
 void set_elo(bool on) { g_elo = on; if (g_window) InvalidateRect(g_window, nullptr, FALSE); }
 void set_my_main(int character, bool picked) {
   if (picked) { launcher::lobby::save_mains(character >= 0 && character < 26 ? std::vector<int>{character} : std::vector<int>{}); g_mains_dirty = true; }
-  else g_my_main = character >= 0 && character < 26 ? character : -1;
+  else { const int was = g_my_main; g_my_main = character >= 0 && character < 26 ? character : -1; if (was != g_my_main) g_mains_dirty = true; }
   if (g_window) InvalidateRect(g_window, nullptr, FALSE);
 }
 bool main_picked() { return !launcher::lobby::saved_mains().empty(); }
 int my_main() { const auto v = my_mains(); return v.empty() ? -1 : v.front(); }
-bool pick_main(HWND owner, POINT at) {
-  static const wchar_t* names[26] = {L"Captain Falcon", L"Donkey Kong", L"Fox", L"Mr. Game & Watch", L"Kirby", L"Bowser", L"Link", L"Luigi",
-    L"Mario", L"Marth", L"Mewtwo", L"Ness", L"Peach", L"Pikachu", L"Ice Climbers", L"Jigglypuff", L"Samus", L"Yoshi", L"Zelda", L"Sheik",
-    L"Falco", L"Young Link", L"Dr. Mario", L"Roy", L"Pichu", L"Ganondorf"};
-  std::vector<int> mains = launcher::lobby::saved_mains();
-  int order[26]; for (int i = 0; i < 26; ++i) order[i] = i;
-  std::sort(order, order + 26, [](int a, int b) { return wcscmp(names[a], names[b]) < 0; });
-  HMENU m = CreatePopupMenu();
-  AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Your mains (up to 3; the one you click is your picture)");
+// Your mains: a grid of the 26 character icons (owner 11-29: "choosable icons, up to 3, with outlines instead" of
+// the text menu). A click on an icon adds it as your picture (outlined gold); a click on a picked one takes it off;
+// the other picks are outlined blue. Up to 3. Saved on every click; Esc, Done or a click elsewhere closes it.
+namespace mains_grid {
+constexpr int kCols = 7, kCell = 48, kIcon = 34, kHead = 34, kFoot = 44, kPad = 10;
+const wchar_t* const kNames[26] = {L"Captain Falcon", L"Donkey Kong", L"Fox", L"Mr. Game & Watch", L"Kirby", L"Bowser", L"Link", L"Luigi",
+  L"Mario", L"Marth", L"Mewtwo", L"Ness", L"Peach", L"Pikachu", L"Ice Climbers", L"Jigglypuff", L"Samus", L"Yoshi", L"Zelda", L"Sheik",
+  L"Falco", L"Young Link", L"Dr. Mario", L"Roy", L"Pichu", L"Ganondorf"};
+int order[26];
+std::vector<int> mains;
+int hot = -1;   // grid index under the mouse; 100 Clear, 101 Done
+bool changed = false, done = false;
+int rows() { return (26 + kCols - 1) / kCols; }
+int width() { return S(kPad * 2 + kCols * kCell); }
+int height() { return S(kHead + rows() * kCell + kFoot); }
+RECT cell(int k) { return rc(S(kPad + (k % kCols) * kCell), S(kHead + (k / kCols) * kCell), S(kCell), S(kCell)); }
+RECT clear_box() { return rc(S(kPad), height() - S(kFoot - 6), S(84), S(28)); }
+RECT done_box() { return rc(width() - S(kPad + 84), height() - S(kFoot - 6), S(84), S(28)); }
+int hit_at(POINT pt) {
+  for (int k = 0; k < 26; ++k) { const RECT r = cell(k); if (PtInRect(&r, pt)) return k; }
+  RECT c = clear_box(); if (PtInRect(&c, pt)) return 100;
+  RECT d = done_box(); if (PtInRect(&d, pt)) return 101;
+  return -1;
+}
+void outline(HDC dc, RECT r, COLORREF c, float px) {
+  Gdiplus::Graphics g(dc); g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias); g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+  Gdiplus::GraphicsPath path;
+  const float in = px / 2;
+  round_path(path, r.left + in, r.top + in, (float)(r.right - r.left) - px, (float)(r.bottom - r.top) - px, (float)S(9));
+  Gdiplus::Pen pen(gcolor(c), px); g.DrawPath(&pen, &path);
+}
+void paint(HWND w, HDC wdc) {
+  RECT all; GetClientRect(w, &all);
+  HDC dc = CreateCompatibleDC(wdc); HBITMAP bm = CreateCompatibleBitmap(wdc, all.right, all.bottom); HGDIOBJ old = SelectObject(dc, bm);
+  SetBkMode(dc, TRANSPARENT);
+  fill(dc, all, RGB(0x1B, 0x22, 0x36));
+  HFONT head = make_font(14, FW_SEMIBOLD), body_font = make_font(12, FW_NORMAL), btn = make_font(12, FW_SEMIBOLD);
+  std::wstring title = L"Your mains";
+  title += mains.empty() ? L"   pick up to 3" : L"   " + std::to_wstring(mains.size()) + L" of 3";
+  text(dc, title, rc(S(kPad + 2), 0, width() - S(kPad * 2), S(kHead)), head, RGB(0xE6, 0xEA, 0xF2));
+  const COLORREF gold = RGB(0xF5, 0xC2, 0x42), blue = RGB(0x6D, 0x7F, 0xF5);
   for (int k = 0; k < 26; ++k) {
-    const int i = order[k]; const auto at_ = std::find(mains.begin(), mains.end(), i);
-    std::wstring label = names[i];
-    if (at_ == mains.begin() && !mains.empty()) label += L"   (picture)";
-    AppendMenuW(m, MF_STRING | (k && k % 13 == 0 ? MF_MENUBARBREAK : 0) | (at_ != mains.end() ? MF_CHECKED : 0), 100 + i, label.c_str());
+    const int ch = order[k]; const RECT r = cell(k);
+    const auto at_ = std::find(mains.begin(), mains.end(), ch);
+    const bool picked = at_ != mains.end(), picture = picked && at_ == mains.begin();
+    const RECT inner = rc(r.left + S(3), r.top + S(3), S(kCell - 6), S(kCell - 6));
+    if (picked || hot == k) fill(dc, inner, hot == k ? RGB(0x2E, 0x39, 0x5A) : RGB(0x26, 0x30, 0x4C), 9);
+    if (picked) outline(dc, inner, picture ? gold : blue, (float)S(2) + 0.5f);
+    stock(dc, ch, r.left + (S(kCell) - S(kIcon)) / 2, r.top + (S(kCell) - S(kIcon)) / 2, kIcon);
   }
-  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING | (mains.empty() ? MF_GRAYED : 0), 99, L"Clear my mains");
-  const int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, owner, nullptr);
-  DestroyMenu(m);
-  if (!pick) return false;
-  if (pick == 99) mains.clear();
-  else {
-    const int ch = pick - 100; const auto it = std::find(mains.begin(), mains.end(), ch);
-    if (it != mains.end()) mains.erase(it);                       // one of yours: off
-    else { mains.insert(mains.begin(), ch); if (mains.size() > 3) mains.resize(3); }   // new: your picture
+  const int name_of = hot >= 0 && hot < 26 ? order[hot] : (mains.empty() ? -1 : mains.front());
+  const std::wstring foot = name_of < 0 ? std::wstring(L"Gold: your picture") :
+      std::wstring(kNames[name_of]) + (!mains.empty() && name_of == mains.front() ? L" (your picture)" : L"");
+  const RECT c = clear_box(), d = done_box();
+  text(dc, foot, rc(c.right + S(8), c.top, d.left - c.right - S(16), c.bottom - c.top), body_font, RGB(0xAE, 0xB8, 0xC8),
+       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+  frame(dc, c, hot == 100 ? RGB(0x34, 0x40, 0x62) : RGB(0x26, 0x30, 0x4C), RGB(0x4A, 0x56, 0x78), 6);
+  text(dc, L"Clear", c, btn, mains.empty() ? RGB(0x6A, 0x74, 0x8A) : RGB(0xE6, 0xEA, 0xF2), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  frame(dc, d, hot == 101 ? RGB(0x7D, 0x8E, 0xFF) : RGB(0x63, 0x75, 0xF0), RGB(0x63, 0x75, 0xF0), 6);
+  text(dc, L"Done", d, btn, RGB(0xFF, 0xFF, 0xFF), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  DeleteObject(head); DeleteObject(body_font); DeleteObject(btn);
+  BitBlt(wdc, 0, 0, all.right, all.bottom, dc, 0, 0, SRCCOPY);
+  SelectObject(dc, old); DeleteObject(bm); DeleteDC(dc);
+}
+LRESULT CALLBACK mains_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+  switch (m) {
+    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(w, &ps); paint(w, dc); EndPaint(w, &ps); return 0; }
+    case WM_PRINTCLIENT: paint(w, (HDC)wp); return 0;
+    case WM_TIMER:   // test runs: a picture of the grid, then it closes
+      KillTimer(w, 1);
+      {
+        RECT r; GetClientRect(w, &r);
+        BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = r.right; bi.bmiHeader.biHeight = -r.bottom;
+        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+        HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen); void* px = nullptr;
+        HBITMAP bm = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &px, nullptr, 0);
+        if (bm && px) {
+          HGDIOBJ old = SelectObject(dc, bm); paint(w, dc); GdiFlush();
+          BITMAPFILEHEADER fh{}; fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof(BITMAPINFOHEADER);
+          fh.bfSize = fh.bfOffBits + r.right * r.bottom * 4;
+          std::ofstream out("mains-grid.bmp", std::ios::binary);
+          out.write((const char*)&fh, sizeof fh); out.write((const char*)&bi.bmiHeader, sizeof bi.bmiHeader);
+          out.write((const char*)px, (std::streamsize)r.right * r.bottom * 4);
+          SelectObject(dc, old);
+        }
+        if (bm) DeleteObject(bm);
+        DeleteDC(dc); ReleaseDC(nullptr, screen);
+      }
+      done = true; return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_MOUSEMOVE: {
+      const int h = hit_at(POINT{(short)LOWORD(lp), (short)HIWORD(lp)});
+      if (h != hot) { hot = h; InvalidateRect(w, nullptr, FALSE); }
+      TRACKMOUSEEVENT te{sizeof te, TME_LEAVE, w, 0}; TrackMouseEvent(&te);
+      return 0;
+    }
+    case WM_MOUSELEAVE: hot = -1; InvalidateRect(w, nullptr, FALSE); return 0;
+    case WM_LBUTTONDOWN: {
+      const int h = hit_at(POINT{(short)LOWORD(lp), (short)HIWORD(lp)});
+      if (h == 101) { done = true; return 0; }
+      if (h == 100) { if (!mains.empty()) { mains.clear(); changed = true; } }
+      else if (h >= 0) {
+        const int ch = order[h]; const auto it = std::find(mains.begin(), mains.end(), ch);
+        if (it != mains.end()) mains.erase(it);                                              // one of yours: off
+        else { mains.insert(mains.begin(), ch); if (mains.size() > 3) mains.resize(3); }   // new: your picture
+        changed = true;
+      }
+      if (h >= 0) {
+        launcher::lobby::save_mains(mains); g_mains_dirty = true;
+        if (g_window) InvalidateRect(g_window, nullptr, FALSE);
+        InvalidateRect(w, nullptr, FALSE);
+      }
+      return 0;
+    }
+    case WM_KEYDOWN: if (wp == VK_ESCAPE || wp == VK_RETURN) done = true; return 0;
+    case WM_ACTIVATE: if (LOWORD(wp) == WA_INACTIVE) done = true; return 0;
   }
-  launcher::lobby::save_mains(mains); g_mains_dirty = true;
+  return DefWindowProcW(w, m, wp, lp);
+}
+}  // namespace mains_grid
+
+bool pick_main(HWND owner, POINT at) {
+  using namespace mains_grid;
+  for (int i = 0; i < 26; ++i) order[i] = i;
+  std::sort(order, order + 26, [](int a, int b) { return wcscmp(kNames[a], kNames[b]) < 0; });
+  mains = launcher::lobby::saved_mains();
+  hot = -1; changed = false; done = false;
+  static bool registered = false;
+  if (!registered) {
+    WNDCLASSW wc{}; wc.lpfnWndProc = mains_proc; wc.hInstance = GetModuleHandleW(nullptr); wc.hCursor = LoadCursor(nullptr, IDC_HAND);
+    wc.lpszClassName = L"MeleeUnlockedMains"; wc.style = CS_DROPSHADOW;
+    RegisterClassW(&wc); registered = true;
+  }
+  // Under the click, kept on its monitor.
+  MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi);
+  int x = at.x - width() / 2, y = at.y + S(8);
+  if (y + height() > mi.rcWork.bottom) y = at.y - height() - S(8);
+  x = std::max<int>(mi.rcWork.left, std::min<int>(x, mi.rcWork.right - width()));
+  y = std::max<int>(mi.rcWork.top, y);
+  HWND w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"MeleeUnlockedMains", L"Your mains", WS_POPUP | WS_BORDER,
+                           x, y, width(), height(), owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (!w) return false;
+  ShowWindow(w, SW_SHOW); SetForegroundWindow(w); SetFocus(w);
+  if (std::getenv("MELEE_LAUNCHER_TEST")) SetTimer(w, 1, 900, nullptr);   // test runs: capture_test_client after it draws
+  MSG msg;
+  while (!done && IsWindow(w) && GetMessageW(&msg, nullptr, 0, 0)) {
+    if (msg.message == WM_QUIT) { PostQuitMessage((int)msg.wParam); break; }
+    TranslateMessage(&msg); DispatchMessageW(&msg);
+  }
+  if (IsWindow(w)) DestroyWindow(w);
+  if (changed && g_cb.changed) g_cb.changed();
   if (g_window) InvalidateRect(g_window, nullptr, FALSE);
-  if (g_cb.changed) g_cb.changed();
-  return true;
+  return changed;
 }
 bool elo() { return g_elo; }
 void settings_changed() { if (g_cb.changed) g_cb.changed(); }

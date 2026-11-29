@@ -422,14 +422,15 @@ void play_page(HDC dc, const launcher::yglobby::Data& d, double bottom) {
 
 // ---------------------------------------------------------------- the status line (Play and Spectate)
 // Accounts, mods, version and language, as the Classic Play page lists them: one quiet line under the page's box.
+constexpr double kStatusFont = 16;   // the status line's one size (style A)
 void status_line_bar(HDC dc, double bottom) {
   if (!g_cb.status) return;
   const auto s = g_cb.status();
   const double y = bottom - 38, h = 24;
   const std::wstring extension = launcher::lang::txw(L"Launch with YouGame extension");
-  const double language_width = text_w(dc, g_f12, s.language) * 96.0 / dpi();
+  const double language_width = (g_status_style == 0 ? mw(dc, s.language, kStatusFont) : text_w(dc, g_f12, s.language)) * 96.0 / dpi();
   const double language_x = 960 - language_width;
-  const double extension_width = text_w(dc, g_f12, extension) * 96.0 / dpi() + 20;
+  const double extension_width = (g_status_style == 0 ? mw(dc, extension, kStatusFont) : text_w(dc, g_f12, extension)) * 96.0 / dpi() + 20;
   const double extension_x = language_x - 34 - extension_width;
   const double content_right = extension_x - 12;
   double x = 248;
@@ -449,13 +450,13 @@ void status_line_bar(HDC dc, double bottom) {
       const double available = std::max(1.0, right-x);
       mt(dc, value, x, y + 5.6, 17, vc, available);
       x += std::min(mw(dc, value, 17)*96.0/dpi(), available);
-    } else {   // A: the label in the page's font, the value in Melee's, on one baseline
-      if (!label.empty()) x += tx(dc, label, x, y + 4.5, g_f12, P.dim) * 96.0 / dpi() + 5;
-      // y + 4.6: the value's baseline on the label's (measured 11-24: at y + 6.6 every value sat 2 px under its
-      // label, "none" most visibly, owner's report).
+    } else {   // A: Melee's font for the label and the value alike, both centred on the row (owner 11-29: two fonts
+      // placed by their tops never lined up)
+      const double n = kStatusFont, top = y + (h - n * 0.78) / 2;
+      if (!label.empty()) { mt(dc, label, x, top, n, P.dim); x += mw(dc, label, n) * 96.0 / dpi() + 6; }
       const double available = std::max(1.0, right-x);
-      mt(dc, value, x, y + 4.6, 17, vc, available);
-      x += std::min(mw(dc, value, 17)*96.0/dpi(), available);
+      mt(dc, value, x, top, n, vc, available);
+      x += std::min(mw(dc, value, n)*96.0/dpi(), available);
     }
     if (hot) hline(dc, x0 + (dotted ? 12 : 0), y + 20, x - x0 - (dotted ? 12 : 0), P.dim);
     hit(R(x0 - 4, y, x - x0 + 8, h), A_STATUS, id);
@@ -466,25 +467,40 @@ void status_line_bar(HDC dc, double bottom) {
   std::wstring mods = s.mods;
   const size_t prefix = mods.find(L": ");
   if (prefix != std::wstring::npos) mods.erase(0,prefix+2);
-  const double version_width = (g_status_style == 1 ? text_w(dc,g_f13b,s.version) : mw(dc,s.version,17))*96.0/dpi()+12;
-  // Check for updates (or Update to X) always has its room: the mods' list shortens for it.
-  const double update_width = s.update.empty() ? 0.0 : (g_status_style == 1 ? text_w(dc,g_f13b,s.update) : mw(dc,s.update,17))*96.0/dpi()+12;
-  part(2, true, s.mods_on ? kOk : P.dim, L"Mods", mods, P.text2, std::max(45.0, content_right-x-version_width-update_width));
+  const double value_size = g_status_style == 2 ? 17 : kStatusFont;
+  const double version_width = (g_status_style == 1 ? text_w(dc,g_f13b,s.version) : mw(dc,s.version,value_size))*96.0/dpi()+12;
+  // Check for updates (or Update to X) always has its room: the mods' list shortens for it, never the other way.
+  const double update_width = s.update.empty() ? 0.0 : (g_status_style == 1 ? text_w(dc,g_f13b,s.update) : mw(dc,s.update,value_size))*96.0/dpi()+14;
+  // The list never shows cut off (owner 11-29: "this looks terrible"): when it does not fit, the number of mods on.
+  const double mods_limit = std::max(0.0, content_right-x-version_width-update_width);
+  const auto width_of = [&](const std::wstring& w) {
+    return (g_status_style == 1 ? text_w(dc, g_f13b, w) : mw(dc, w, value_size)) * 96.0 / dpi();
+  };
+  const double label_width = (g_status_style == 1 ? text_w(dc, g_f12, L"Mods") : mw(dc, L"Mods", g_status_style == 2 ? 15 : kStatusFont)) * 96.0 / dpi();
+  const double mods_room = mods_limit - 12 - label_width - 6;
+  if (width_of(mods) > mods_room) {
+    const size_t count = 1 + (size_t)std::count(mods.begin(), mods.end(), L',');
+    mods = s.mods_on ? std::to_wstring(count) + L" on" : std::wstring(L"0");
+    if (width_of(mods) > mods_room) mods.clear();
+  }
+  part(2, true, s.mods_on ? kOk : P.dim, L"Mods", mods, P.text2, mods_limit);
   part(3, false, 0, L"", s.version, P.text2);
   if (!s.update.empty()) part(4, false, 0, L"", s.update, P.accent);
   const bool extension_hot = is_hot(A_STATUS, 6);
-  line_box(dc, extension_x, y+6, 12, 12, 3, extension_hot ? P.accent : P.dim);
+  line_box(dc, extension_x, y + h / 2 - 6, 12, 12, 3, extension_hot ? P.accent : P.dim);
   if (s.extension) {
-    fill_box(dc, extension_x+2, y+8, 8, 8, 1, P.accent);
+    fill_box(dc, extension_x+2, y + h / 2 - 4, 8, 8, 1, P.accent);
   }
-  tx(dc, extension, extension_x+19, y+4, g_f12, extension_hot ? RGB(255,255,255) : P.text2);
+  if (g_status_style == 0) mt(dc, extension, extension_x+19, y + (h - kStatusFont * 0.78) / 2, kStatusFont, extension_hot ? RGB(255,255,255) : P.text2);
+  else tx(dc, extension, extension_x+19, y+4, g_f12, extension_hot ? RGB(255,255,255) : P.text2);
   hit(R(extension_x-4,y,extension_width+8,h),A_STATUS,6);
   // the language, at the right edge, with the globe
   const double lw = language_width, lx = language_x;
   {
     const bool hot = is_hot(A_STATUS, 5);
     icon(dc, I_GLOBE, lx - 20, y + 4, 15, hot ? RGB(255, 255, 255) : P.dim);
-    tx(dc, s.language, lx, y + 4, g_f12, hot ? RGB(255, 255, 255) : P.text2);
+    if (g_status_style == 0) mt(dc, s.language, lx, y + (h - kStatusFont * 0.78) / 2, kStatusFont, hot ? RGB(255, 255, 255) : P.text2);
+    else tx(dc, s.language, lx, y + 4, g_f12, hot ? RGB(255, 255, 255) : P.text2);
     hit(R(lx - 24, y, lw + 28, h), A_STATUS, 5);
   }
 }
@@ -587,7 +603,17 @@ void rail(HDC dc, const launcher::yglobby::Data& d, int W, int H) {
     const double ty = y + 6 + (content - block) / 2;
     double nx = x0 + 42;
     if (pl.friend_) { icon(dc, I_FRIEND, nx, ty + 0.6, 12, P.accent); nx += 18; }
-    mt(dc, pl.you ? pl.name + L" (you)" : pl.name, nx, ty, 17, RGB(240, 240, 240), x0 + 177 - nx);
+    {
+      const std::wstring shown = pl.you ? pl.name + L" (you)" : pl.name;
+      const bool dev = launcher::yglobby::is_dev(pl);
+      const double room = x0 + 177 - nx - (dev ? 32 : 0);
+      mt(dc, shown, nx, ty, 17, RGB(240, 240, 240), room);
+      if (dev) {   // the DEV pill after the name (owner 11-29)
+        const double px = nx + std::min(mw(dc, shown, 17) * 96.0 / dpi(), room) + 5;
+        fill_box(dc, px, ty + 1, 28, 14, 4, P.accent);
+        tx(dc, L"DEV", px + 4, ty + 0.5, g_f12, RGB(255, 255, 255));
+      }
+    }
     const int t = launcher::yglobby::tier_of_rating(pl.rating);
     double sx = x0 + 42; const double sy = ty + 16.26;
     sx += tx(dc, pl.in_match ? L"In match" : L"Online", sx, sy, g_f12, pl.in_match ? kAmber : P.dim) * 96.0 / dpi();

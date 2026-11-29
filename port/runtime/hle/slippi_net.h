@@ -739,6 +739,8 @@ class Matchmaking {
   std::vector<std::string> RemoteAddresses() const { std::lock_guard<std::mutex> lk(result_mutex_); return remote_ips_found_; }
   display::Provider DisplayProvider() const { return display_provider_.load(); }
   std::string GetPlayerName(uint8_t port) const;
+  // The port's connect code as the matchmaking server's ticket names it (never what a peer says of itself).
+  std::string GetPlayerCode(uint8_t port) const;
   std::vector<uint16_t> GetStages() const { std::lock_guard<std::mutex> lk(result_mutex_); return allowed_stages_; }
   // Never more than REMOTE_PLAYER_MAX: callers index fixed per-remote arrays with it.
   uint8_t RemotePlayerCount() const {

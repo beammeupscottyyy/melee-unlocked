@@ -104,6 +104,12 @@ void mu_costume_visual_reset(void)
     if (mu_host && mu_host->version >= 36 && mu_host->costume_visual_reset) mu_host->costume_visual_reset();
 }
 
+/* Version 37: the badge on a slot's name tag (MuHostApi.player_badge), 0 from an older host. Display only. */
+int mu_player_badge(int slot)
+{
+    return mu_host && mu_host->version >= 37 && mu_host->player_badge ? (int) mu_host->player_badge(slot) : 0;
+}
+
 unsigned int mu_game_options2(void)
 {
     return mu_host && mu_host->version >= 14 && mu_host->game_options2 ? mu_host->game_options2() : 0;

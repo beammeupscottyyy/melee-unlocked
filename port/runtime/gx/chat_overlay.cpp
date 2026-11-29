@@ -684,8 +684,20 @@ void frame(const Frame& f) {
   const float u = gh / 1080.0f;
   // The select's "User <name>" block is the game's own on YouGame selects too (1.0.40 on): never drawn here.
   if (f.css && !v.settings.css_show) return;   // the player hid chat on the select
-  if (!v.available && v.typers.empty()) return;
   if (v.settings.mode == chat::kOff) return;
+  if (!v.available && v.typers.empty()) {
+    // The online select with nobody connected yet (searching alone): the input line's place stays, saying when
+    // it opens (owner 11-29: "why don't I see chat?"). Nothing to type into until a match or a room.
+    if (!f.css || f.many_doors) return;
+    practice_menu::font_ensure();
+    const float u = gh / 1080.0f;
+    const auto X = [&](float x) { return f.game_x0 + (x - 63.0f) * gw / 1314.0f; };
+    const float x0 = X(508), x1 = X(835), y0 = f.game_y0 + 961.0f * u, y1 = f.game_y0 + 1008.0f * u;
+    const float px = 19.0f * u;
+    name_plate(x0, y0, x1, y1, u);
+    practice_menu::text(dl(), x0 + 12.0f * u, y0 + (y1 - y0 - px) * 0.5f, px, kGrey, "Chat opens when you're matched", 0.0f, true);
+    return;
+  }
   practice_menu::font_ensure();
   const float size_k = v.settings.feed_size == 0 ? 0.86f : v.settings.feed_size == 2 ? 1.22f : 1.0f;
   const float px = 19.0f * u * size_k;

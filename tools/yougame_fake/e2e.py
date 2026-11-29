@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-REL = ROOT / 'build-avx2' / 'port' / 'Release'
+REL = Path(os.environ.get('YG_E2E_BIN', str(ROOT / 'build-avx2' / 'port' / 'Release')))
 
 
 def find_iso():
@@ -36,6 +36,7 @@ def main():
     ap.add_argument('--script', default='port/scripts/online_bot.txt')
     ap.add_argument('--timeout', type=int, default=0)
     ap.add_argument('--older', default='', help='YouGame allows only this release: one game, expect the offer and the restart')
+    ap.add_argument('--capture', type=int, default=0, help='a picture every N presented frames in each game folder (shots/)')
     ap.add_argument('--friends', action='store_true', help='Friends: each game types the code of the other player')
     a = ap.parse_args()
     if a.friends:
@@ -94,6 +95,9 @@ def main():
                    '--user-dir', str(d / 'user'), '--card-dir', str(d / 'cards'), '--settings-path', str(settings),
                    '--load-settings', '--log-file', str(d / 'port.log'), '--replay-dir', str(d), '--time-base', '1',
                    '--allow-matchmaking']
+            if a.capture:
+                (d / 'shots').mkdir(exist_ok=True)
+                cmd += ['--window', '1440x1080', '--capture', str(d / 'shots' / 'f.ppm'), '--capture-every', str(a.capture)]
             log = open(d / 'log.txt', 'w')
             games.append((subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=no_window), log))
             time.sleep(1.0)

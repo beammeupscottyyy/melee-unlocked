@@ -18,6 +18,9 @@ namespace host {
 
 struct Options {
   std::string iso;
+  // --open-mode: start on that YouGame mode's select (ranked, unranked, doubles, ranked-doubles, friends), as its
+  // online menu row opens it. Walter's "someone is searching" posts reach it through meleeunlocked://play/<mode>.
+  std::string open_mode;
   std::string state_trace;        // optional per-retrace CPU/RAM/ARAM verification CSV
   std::string state_digest;       // per-retrace gameplay state shared with the source build
   std::string log_file;           // console log copy (default melee_port.log in the working directory)

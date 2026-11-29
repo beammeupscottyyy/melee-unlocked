@@ -750,6 +750,8 @@ enum { MU_SLP_OPT_LOGIN = 5, MU_SLP_OPT_LOGOUT = 6, MU_SLP_OPT_UPDATE = 7, MU_SL
 #define MU_SLP_OPT_SQUAD 11
 #endif
 #endif
+/* The Lobbies page's rows (shim/mu_lobby_page.inc): display options only, past every mode and option above. */
+#define MU_SLP_OPT_LOBBY0 20
 enum { MU_SLP_APP_LOGGED_OUT, MU_SLP_APP_LOGGED_IN, MU_SLP_APP_UPDATE };
 enum { MU_SLP_MM_IDLE, MU_SLP_MM_INITIALIZING, MU_SLP_MM_MATCHMAKING, MU_SLP_MM_OPPONENT_CONNECTING,
        MU_SLP_MM_CONNECTION_SUCCESS, MU_SLP_MM_ERROR };

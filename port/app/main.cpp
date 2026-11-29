@@ -2045,6 +2045,14 @@ static int melee_main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto next = [&]() -> const char* { if (i + 1 >= argc) { usage(); std::exit(2); } return argv[++i]; };
+    if (a == "--open-mode") {
+      host::options.open_mode = next();
+      static const char* const known[] = {"ranked", "unranked", "doubles", "ranked-doubles", "friends"};
+      bool ok = false;
+      for (const char* k : known) ok |= host::options.open_mode == k;
+      if (!ok) host::options.open_mode.clear();
+      continue;
+    }
     if (a == "--launcher-room") {
       launcher_room_invite = next();
       if (launcher_room_invite.size() < 6 || launcher_room_invite.size() > 12 ||

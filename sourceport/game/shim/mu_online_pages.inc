@@ -97,6 +97,10 @@ static int pick_slippi(void)
 
 static int pages_label_of(int option, int page)
 {
+    if (lobby_page) {   /* the Lobbies page: its rows' own labels (mu_lobby_page.inc) */
+        if (option >= MU_SLP_OPT_LOBBY0 && option < MU_SLP_OPT_LOBBY0 + 4) return MP_L_LOBBY0 + (option - MU_SLP_OPT_LOBBY0);
+        if (option == MU_SLP_OPT_FRIENDS) return MP_L_LOBBY_CREATE;
+    }
     switch (option) {
     case MU_SLP_MODE_RANKED:   /* YouGame's only: no Slippi Ranked in this build. Its slider: Ranked | Ranked Doubles */
         return pages_ranked_doubles(option) ? MP_L_YG_DOUBLES_RANKED : MP_L_YG_RANKED;
@@ -493,6 +497,7 @@ static void pages_arrows_show(MainMenuData* data, int show)
  * YouGame, Doubles' home is the app's, and Squad Strike has no Y friend invite. */
 static const char* pages_row_words(int option)
 {
+    if (lobby_page) return lobby_row_words(option);
     /* UI audit previews (mu_test_ui.h). A1: the Z hint is beside the heading, so each line is short
      * enough for the game's own letter width. A2: the hint stays, each line shortened to fit it. */
     if (mu_ui_fix("A2")) {
@@ -549,7 +554,7 @@ static const char* pages_line(int row)
 }
 static const char* pages_hint(void)
 {
-    if (agent_copy || mu_ui_fix("A1")) return NULL;
+    if (agent_copy || mu_ui_fix("A1") || lobby_page) return NULL;
     return pages_shown() ? "  Z: YouGame" : "  Z: Slippi";
 }
 /* Preview A1: "Z: Slippi" / "Z: YouGame" in the description's own lettering, small, in the free right
@@ -587,6 +592,11 @@ static void pages_describe(HSD_Text* text, int row)
 {
     const char* line = pages_line(row);
     const char* own = line ? NULL : pages_row_words(mu_slippi_menu_option(row));
+    if (lobby_page) {   /* the page draws its own line (mu_lobby_page.inc lobby_desc_frame) */
+        (void) own;
+        pages_desc = text; pages_desc_buffer = text->sis_buffer; pages_desc_line = line;
+        return;
+    }
     if (line) mu_slippi_menu_description(text, line);
     else {
         if (own) mu_slippi_menu_description(text, own);
@@ -620,6 +630,7 @@ static void pages_frame(HSD_GObj* menu, int canvas, int idle)
         pages_flip_pending = 0;
         if (mn_804A04F0.cur_menu != MENU_KIND_8) {
             pages_hint_frame(canvas, 0);
+            lobby_desc_free();
             pages_turn = 0;
             if (pages_turn_text != NULL) { HSD_SisLib_803A5CC4(pages_turn_text); pages_turn_text = NULL; }
         }
@@ -699,6 +710,7 @@ static void pages_frame(HSD_GObj* menu, int canvas, int idle)
     /* The Unranked row's arrows show whichever row is hovered (owner 11-18): they say the row has other
      * values, so they stay on its plate like its label does. */
     (void) row;
-    pages_arrows_show(data, !agent_copy && mn_804A04F0.cur_menu == MENU_KIND_8 &&
+    if (lobby_page || lobby_desc_text != NULL) lobby_desc_frame(data, row);
+    pages_arrows_show(data, !agent_copy && !lobby_page && mn_804A04F0.cur_menu == MENU_KIND_8 &&
                             data->state != MENU_STATE_EXIT_FROM && data->state != MENU_STATE_ENTER_FROM);
 }

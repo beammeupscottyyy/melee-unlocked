@@ -178,6 +178,33 @@ namespace mod_manager { std::string summary(); void test_get();
 void start_game();
 std::string static_recomp_exe();
 std::string g_lobby_launch_args;
+std::string g_open_mode_args;   // meleeunlocked://play/<mode>: " --open-mode <mode>" for the next start only
+// meleeunlocked:// opens this launcher (HKCU only, no admin; rewritten at each start so it follows a moved folder).
+void register_link_scheme(const std::wstring& exe) {
+  HKEY key{};
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\meleeunlocked", 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) return;
+  const std::wstring name = L"URL:Melee Unlocked";
+  RegSetValueExW(key, nullptr, 0, REG_SZ, (const BYTE*)name.c_str(), (DWORD)((name.size() + 1) * sizeof(wchar_t)));
+  RegSetValueExW(key, L"URL Protocol", 0, REG_SZ, (const BYTE*)L"", sizeof(wchar_t));
+  HKEY cmd{};
+  if (RegCreateKeyExW(key, L"shell\\open\\command", 0, nullptr, 0, KEY_WRITE, nullptr, &cmd, nullptr) == ERROR_SUCCESS) {
+    const std::wstring line = L"\"" + exe + L"\" \"%1\"";
+    RegSetValueExW(cmd, nullptr, 0, REG_SZ, (const BYTE*)line.c_str(), (DWORD)((line.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(cmd);
+  }
+  RegCloseKey(key);
+}
+// "meleeunlocked://play/ranked" (quoted or not) -> "ranked"; empty for anything else.
+std::string link_play_mode(const std::wstring& cmdline) {
+  std::string s;
+  for (wchar_t w : cmdline) s += w < 0x80 ? (char)std::tolower((int)w) : '?';   // the link is ASCII; anything else never matches
+  const size_t at = s.find("meleeunlocked://play/");
+  if (at == std::string::npos) return {};
+  std::string mode = s.substr(at + 21);
+  mode = mode.substr(0, mode.find_first_of("\" /?&"));
+  for (const char* k : {"ranked", "unranked", "doubles", "ranked-doubles", "friends"}) if (mode == k) return mode;
+  return {};
+}
 bool g_lobby_game_active = false;
 bool g_lobby_game_p2p = false;   // that lobby game is a P2P Direct match (the launcher that also starts Slippi Direct)
 launcher::lobby::Prefs g_lobby_prefs;   // launcher.ini lobbyopen / lobbyiso / lobbyisoname
@@ -633,20 +660,20 @@ void guess_main_from_replays() {
     }
     std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     if (files.size() > 300) files.resize(300);
-    std::map<std::string, std::map<int, int>> used; std::map<std::string, int> games;
+    std::map<std::string, std::map<int, int>> used; std::map<std::string, int> games, latest;   // latest: newest game's character
     for (const auto& f : files) {
       const auto info = launcher::replay::inspect(f.second); if (!info.valid) continue;
       for (const auto& pl : info.players) {
         const std::string id = pl.code;   // a connect code: a real player (local games name ports "Player 1")
         if (id.empty() || pl.character < 0 || pl.character > 25) continue;
-        ++games[id]; ++used[id][pl.character];
+        ++games[id]; ++used[id][pl.character]; latest.emplace(id, pl.character);   // files go newest first
       }
     }
     std::string you; int most = 0;
     for (const auto& g : games) if (g.second > most) { most = g.second; you = g.first; }
     if (most < 5) return;
-    int best = -1, times = 0;
-    for (const auto& c : used[you]) if (c.second > times) { times = c.second; best = c.first; }
+    // The character you played last (owner 11-29: "make it the last character they used").
+    const int best = latest.count(you) ? latest[you] : -1;
     if (best >= 0 && !launcher::yglobby::main_picked()) launcher::yglobby::set_my_main(best);
   }).detach();
 }
@@ -1641,6 +1668,12 @@ void yougame_connect() {
 void yougame_open_connect_from_game() {
   const launcher::yougame::Account a = launcher::yougame::account();
   if (vanilla_active() || (a.signed_in && !a.app)) { log_line("yougame: the game asked for Connect; already signed in"); return; }
+  // Signed in through the YouGame app and YouGame lists this build: the app's account plays (the game's next start
+  // takes it over the app's channel); no second sign-in window.
+  if (a.signed_in && a.app && launcher::yougame::listed_current()) {
+    log_line("yougame: the game asked for Connect; connected through the YouGame app, which plays this build: no second sign-in");
+    return;
+  }
   log_line("yougame: the game asked for Connect (a YouGame row, not signed in)");
   if (GetTickCount64() - g_yg_closed_at < 1500) return;
   if (g_yg_connecting.exchange(true)) { if (g_yg_start_check) g_yg_connect_queued = true; else launcher::yougame::web::raise_sign_in(); return; }
@@ -1670,7 +1703,11 @@ void pick_language() {
   for (size_t i = 0; i < list.size(); ++i)
     AppendMenuW(menu, MF_STRING | (list[i].code == launcher::lang::current() ? MF_CHECKED : 0), 1 + i, list[i].native);
   RECT r{}; GetWindowRect(g_lang_btn, &r);
-  const int pick = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, r.left, r.bottom, 0, g_main, nullptr);
+  UINT align = 0; POINT at{r.left, r.bottom};
+  // The skin's status bar asks from its own "English" at the bottom right (owner 11-29: the list opened far away,
+  // at the classic layout's hidden button): open it just above where it was clicked, its right edge there.
+  if (launcher::skin::shown()) { GetCursorPos(&at); at.y -= S(10); align = TPM_BOTTOMALIGN | TPM_RIGHTALIGN; }
+  const int pick = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | align, at.x, at.y, 0, g_main, nullptr);
   DestroyMenu(menu);
   if (pick <= 0 || (size_t)pick > list.size() || list[pick - 1].code == launcher::lang::current()) return;
   g_language = list[pick - 1].code;
@@ -2165,7 +2202,7 @@ void start_game() {
       test_action(("start_game mod " + g_mod_launch_kind + " on " + g_mod_launch_engine + ": " + g_mod_launch_iso).c_str());
       g_mod_launch_iso.clear(); g_mod_launch_key.clear(); g_mod_launch_engine.clear(); g_mod_launch_kind.clear(); return;
     }
-    const std::string exe = game_exe(); test_action(("start_game " + exe.substr(exe.find_last_of("\/") + 1) + (file_exists(exe) ? " (there)" : " (missing: would open Build)")).c_str()); return; }
+    const std::string exe = game_exe(); test_action(("start_game " + exe.substr(exe.find_last_of("\/") + 1) + (file_exists(exe) ? " (there)" : " (missing: would open Build)") + std::exchange(g_open_mode_args, std::string())).c_str()); return; }
   if (g_playing || g_iso.empty()) return;
   if (yougame_sign_in_for_play()) return;   // the launcher's own sign-in first, once; the game starts when it closes
   if (const std::wstring problem = base_disc_problem(g_iso); !problem.empty()) {
@@ -2264,7 +2301,7 @@ void launch_game_now() {
 #endif
     g_mod_launch_iso.clear(); g_mod_launch_engine.clear(); g_mod_launch_kind.clear();
   }
-  std::string cmd = "\"" + exe + "\"" + args + g_lobby_launch_args + g_yougame_launch_args +
+  std::string cmd = "\"" + exe + "\"" + args + g_lobby_launch_args + g_yougame_launch_args + std::exchange(g_open_mode_args, std::string()) +
       " --lobby-status-file \"" + g_dir + "\\lobby-game-status.json\"";
   g_lobby_game_active = !g_lobby_launch_args.empty();
   g_lobby_launch_args.clear();
@@ -2288,7 +2325,11 @@ void launch_game_now() {
   // it is started in the background with its own tray link (tray icon only, no window), on a worker so the game
   // starts at once; the game reaches its channel when it comes up. Matches stay on the launcher's bridge either way.
   // The app's window opens only from Open YouGame (or the player's own start).
-  const bool hybrid = !vanilla_active() && launcher::yougame::extension();
+  // Connected through the YouGame app's account (the launcher's own sign-in ended): the game takes that account over
+  // the app's channel as well, as with the extension on. With the bridge alone it named nobody and the game asked for
+  // a second sign-in the player had already done (owner 11-29: "i never want to see this again").
+  const bool via_app = launcher::yougame::account().signed_in && launcher::yougame::account().app && launcher::yougame::listed_current();
+  const bool hybrid = !vanilla_active() && (launcher::yougame::extension() || via_app);
   // The extension needs this launcher's YouGame app (production since 0.9.993). Without it (only YouGame Staging
   // on the computer, player report 11-21) the player is told once a session and offered the download page; the
   // other environment's running app is never taken for it (it used to count as "running" and nothing happened).
@@ -3202,6 +3243,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 #endif
     case WM_APP_GAME_DONE:
       g_playing = false;
+      guess_main_from_replays();   // the picture follows the character just played (until you pick your mains)
       if (g_yg_reopen && !launcher::yougame::account().signed_in) { g_yg_reopen = false; g_yg_again = true; yougame_connect(); g_yg_again = false; }
       g_yg_reopen = false;
       // The game closed to play a Gecko code only the Static Recomp runs (host::request_engine_switch):
@@ -3573,7 +3615,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
   std::wstring title = widen(std::string("Melee Unlocked Launcher ") + MELEE_PORT_VERSION);
   HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title.c_str(), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
   launcher::lobby::init(hwnd, g_dir);
-  launcher::yglobby::init(hwnd, {[](int) { start_game(); }, [] { save_ini(); }, std::string(MELEE_PORT_VERSION)});
+  // Play unranked / ranked / 2v2 start the game straight into that mode's search (owner 11-29: the plain start left
+  // him on the online menu), as Walter's Play links do.
+  launcher::yglobby::init(hwnd, {[](int what) {
+    static const char* modes[3] = {"unranked", "ranked", "doubles"};
+    if (what >= 0 && what < 3) g_open_mode_args = std::string(" --open-mode ") + modes[what];
+    start_game();
+  },[] { save_ini(); }, std::string(MELEE_PORT_VERSION)});
   launcher::room::init({room_available,
       [hwnd](int variant, const std::string& code, bool host, const std::string& ready) {
         PostMessageW(hwnd, WM_APP_ROOM_LAUNCH, 0, (LPARAM)new RoomLaunch{variant, code, host, ready});
@@ -3649,8 +3697,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
   launcher::lobby::set_prefs(g_lobby_prefs);
   launcher::lobby::on_prefs_changed([] { g_lobby_prefs = launcher::lobby::prefs(); save_ini(); });
   if (g_launcher_test) SetWindowPos(hwnd, nullptr, -10000, -10000, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
-  ShowWindow(hwnd, g_launcher_test ? SW_SHOWNOACTIVATE : show);
+  if (!g_launcher_test) register_link_scheme(exe);
+  // Walter's Play buttons: meleeunlocked://play/<mode> starts the game on that mode's select, the launcher kept in
+  // the background (minimized), as Play does.
+  const std::string link_mode = cmdline ? link_play_mode(cmdline) : std::string();
+  ShowWindow(hwnd, g_launcher_test ? SW_SHOWNOACTIVATE : !link_mode.empty() ? SW_SHOWMINNOACTIVE : show);
   std::thread(mod_manager::rescan).detach();
+  if (!link_mode.empty() && !g_launcher_test) {
+    g_open_mode_args = " --open-mode " + link_mode;
+    PostMessageW(hwnd, WM_COMMAND, ID_PLAY, 0);
+  }
   MSG m;
   while (GetMessageW(&m, nullptr, 0, 0)) {
     if (!IsDialogMessageW(hwnd, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }

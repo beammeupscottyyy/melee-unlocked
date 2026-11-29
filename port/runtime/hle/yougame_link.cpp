@@ -3,6 +3,8 @@
 #include "slippi_agent_lock.h"
 #include "test_env.h"
 #include "yougame_link.h"
+#include <filesystem>
+#include <fstream>
 #include "yougame_channel.h"
 #include "yougame_signin.h"
 #include "yougame_udp.h"
@@ -4852,6 +4854,33 @@ void slippi_link(bool linked, const std::string& tag) {
   if (g_stdio) write_line(line);
 }
 
+std::mutex g_df_mutex;
+std::string g_df_file;
+int g_df_off = -1;   // -1 not read yet
+std::atomic<int> g_df_mode{0};
+std::atomic<bool> g_df_close{false};
+void set_doubles_fallback_file(const std::string& path) { std::lock_guard<std::mutex> lk(g_df_mutex); g_df_file = path; g_df_off = -1; }
+bool doubles_fallback_off() {
+  std::lock_guard<std::mutex> lk(g_df_mutex);
+  if (g_df_off < 0) {
+    std::error_code ec;
+    g_df_off = !g_df_file.empty() && std::filesystem::exists(std::filesystem::u8path(g_df_file), ec) ? 1 : 0;
+  }
+  return g_df_off == 1;
+}
+void doubles_fallback_retire(const char* why) {
+  std::lock_guard<std::mutex> lk(g_df_mutex);
+  if (g_df_off == 1) return;
+  g_df_off = 1;
+  if (!g_df_file.empty()) {
+    std::ofstream out(std::filesystem::u8path(g_df_file), std::ios::binary);
+    out << why << "\n";
+  }
+  host::log("doubles: the public 2v2 fallback is off for good (%s)", why);
+}
+int take_doubles_fallback() { return g_df_mode.exchange(0); }
+bool take_doubles_fallback_close() { return g_df_close.exchange(false); }
+
 bool lobby_parked() {
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_parked_lobby != nullptr;
@@ -5846,6 +5875,12 @@ Match find_match(const Search& search, const std::function<bool()>& cancel_reque
         host::log("doubles: the match ended before it started (%s)", ranked::log_text(t, 32).c_str());
         return fail(lobby::kDoublesEnded);
       }
+      if (doubles_room)
+        for (const auto& p : participants)
+          if (p.is_object() && p.value("localIndex", 0) == 1) {
+            doubles_fallback_retire("YouGame's queue placed a couch pair");
+            break;
+          }
       if (lobby_match) {
         if (!lobby_session && !room->me.empty()) {
           for (const auto& p : participants)
@@ -6103,6 +6138,26 @@ Match find_match(const Search& search, const std::function<bool()>& cancel_reque
             queue_socket->close();
             queue_socket.reset();
             lobby_session->cancel();
+          }
+        }
+        {
+          static uint64_t searched_since = 0;   // this home's running search, unranked
+          if (queue_socket && matched_room.empty() && lobby_session->searching() && !queue_ranked) {
+            if (!searched_since) searched_since = now_ms();
+            const bool pair = lobby_session->owns_local();
+            if (!doubles_fallback_off() && now_ms() - searched_since > (pair ? 20000u : 30000u)) {
+              host::log("doubles: no placement in %d s (%s): to a public 2v2 Lobby instead", pair ? 20 : 30,
+                        pair ? "a couch pair, which YouGame's queue counts as one" : "alone");
+              queue_socket->send({{"t", "cancel"}});
+              queue_socket->close();
+              queue_socket.reset();
+              lobby_session->cancel();
+              g_df_mode = pair ? 1 : 2;
+              g_df_close = true;
+              searched_since = 0;
+            }
+          } else {
+            searched_since = 0;
           }
         }
         if (queue_socket && matched_room.empty() && queue_socket->closed()) {

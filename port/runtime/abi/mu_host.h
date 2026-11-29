@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define MU_HOST_API_VERSION 36
+#define MU_HOST_API_VERSION 37
 #define MU_GAME_API_VERSION 10
 #define MU_SLIPPI_RESPONSE_CAPACITY 4096u
 
@@ -458,6 +458,9 @@ typedef struct MuHostApi {
      * stay until costume_visual_reset, which the game calls when it drops its costume files. */
     uint32_t (*costume_visual)(const char* dat_name, uint32_t* size);
     void (*costume_visual_reset)(void);
+    /* Version 37. A badge on a player slot's name tag (display only): 0 none, 1 the developer's account (the
+     * tag reads DEV in cycling rainbow colours in place of P1, shim/mu_pro_tag_robot.c). Asked each drawn frame. */
+    int32_t (*player_badge)(int32_t slot);
 } MuHostApi;
 
 #define MU_TRIPLES_OPTION_TAGS        0x1u   /* P1-P6 markers stay up while five or six are alive */

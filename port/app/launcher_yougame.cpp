@@ -1303,6 +1303,7 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
       if (!ranked && q.value("public", false) && q.count("room") && q.count("lobby")) body["public"] = true;
       if (q.count("direct") && q["direct"].is_string()) body["direct"] = q["direct"];
       if (q.count("room") && q["room"].is_string()) body["room"] = q["room"];
+      if (q.count("world") && q["world"].is_string()) body["world"] = q["world"];   // a persistent world (player-mains)
       if (q.value("afterMatch", std::string()) == "stay") body["after_match"] = "stay";
 #ifdef MELEE_DOUBLES
       if (q.value("teamsLobby",json())==1) {

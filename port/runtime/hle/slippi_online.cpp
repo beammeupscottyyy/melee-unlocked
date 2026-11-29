@@ -8,6 +8,7 @@
 #include "slippi_agent_lock.h"
 #include "phillip_ai.h"
 #include "test_env.h"
+#include "menu_label_art.h"
 #include "slippi_online.h"
 #include "slippi_stage_pool.h"
 #include "gecko_session.h"
@@ -3184,6 +3185,14 @@ std::array<std::string, 4> player_names_for_overlay() {
     names[g_local_player_index] = g_user->GetUserInfo().display_name;
   return names;
 }
+// Each port's connect code from the matchmaking server's ticket (Slippi or YouGame), empty where none: what a
+// badge may trust. A direct peer session (no server ticket) names none.
+std::array<std::string, 4> player_codes_from_server() {
+  std::array<std::string, 4> codes{};
+  if (p2p_session_up() || !g_in_online_match || !g_matchmaking) return codes;
+  for (int i = 0; i < 4; ++i) codes[i] = g_matchmaking->GetPlayerCode((uint8_t)i);
+  return codes;
+}
 std::vector<int> remote_pings_ms() {
   std::vector<int> out;
   if (p2p_session_up() || !g_netplay) return out;
@@ -3410,6 +3419,7 @@ std::atomic<bool> g_doubles_lobby_request{false};
 std::atomic<bool> g_doubles_lobby_ranked{false};   // the queue of the last Doubles row press (its slider)
 bool take_doubles_lobby_request() { return g_doubles_lobby_request.exchange(false); }
 bool doubles_lobby_ranked() { return g_doubles_lobby_ranked.load(); }
+void set_doubles_lobby_ranked(bool ranked) { g_doubles_lobby_ranked = ranked; }
 
 void arm_friends_lobby(const std::string& room) { arm_friends_lobby(room, yougame::lobby::Profile::Friends4); }
 void arm_friends_lobby(const std::string& room, yougame::lobby::Profile profile, bool ranked) {
@@ -3648,6 +3658,7 @@ void init() {
   std::error_code ec;
   std::filesystem::create_directories(g_config.user_dir, ec);
   g_direct_codes = std::make_unique<DirectCodes>(g_config.user_dir + "/direct-codes.json");
+  yougame::set_doubles_fallback_file(g_config.user_dir + "/doubles-fallback-off");
   g_teams_codes = std::make_unique<DirectCodes>(g_config.user_dir + "/teams-codes.json");
   g_local_selections.Reset();
   Savestate::force_init = true;
@@ -3917,6 +3928,13 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
       if (!yougame::lobby_parked() || !start_lobby_search()) lobby.closed = true;
       host::log("friends lobby: a connection dropped before the match%s%s", lobby.closed ? "; the lobby closed" : "; back to the select",
                 lobby.note.empty() ? "" : (" (" + lobby.note + ")").c_str());
+    }
+    if (op == MU_LOBBY_OP_READ && lobby.profile == lb::Profile::Doubles && !lobby.closed && yougame::take_doubles_fallback_close()) {
+      // The couch pair's fallback (yougame::take_doubles_fallback): the home closes; the main menu opens the Lobby.
+      ++lobby.note_seq;
+      lobby.note = "Finding a 2v2 in a public Lobby";
+      lobby.closed = true;
+      host::log("doubles: the home closes for the public 2v2 Lobby");
     }
     bool failed = lobby.armed && g_matchmaking && g_matchmaking->GetMatchmakeState() == Matchmaking::ERROR_ENCOUNTERED;
     if (op == MU_LOBBY_OP_READ && failed && lobby.profile == lb::Profile::Doubles && !lobby.closed && yougame::lobby_parked()) {
@@ -4450,6 +4468,200 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
       // 0x4A: only asks whether a Squad Strike search the player chose to keep is running (the online
       // menu then keeps the select's lineup for the way back; native_practice.cpp).
       if (payload_len == 1 && payload[0] == 0x4A) { q.assign(1, slippi::native_practice::keep_search_squad() ? 1 : 0); return true; }
+      // The Lobbies page (owner 11-29: lobbies first, on the menu's own plates; sourceport/game/shim/mu_lobby_page.inc).
+      // 0x60: the list. Reply: n (0-4), the party's have and size, then per lobby: seats have, seats size, kind
+      //   (0 a friend's, 1 public), 24 bytes of its name and 48 of its description line (ASCII, NUL padded).
+      // 0x61 row half: half (0 or 1) of row `row`'s label (menu_label_art: IA4 176x32, 2816 bytes a half); row 0xFF is
+      //   "Create a lobby". 0x62 row: that lobby is picked: the main menu opens the YouGame Friends select and its
+      //   Lobby goes there. 0x63: the page closed (the board closes).
+      // 0x64 row: the card beside the list (owner's pick R8): 24 bytes name, 32 mode line, 32 rules line, the seats
+      //   (n, then per seat: character 0-25 or 0xFF an open seat, 16 bytes name), then the party (n, then per member:
+      //   character or 0xFF, 16 bytes name). 0x65 character costume: that character's stock icon from the disc's HUD file
+      //   (24x24, GX RGBA8 tiles: 2304 bytes), empty when the disc has none.
+      // 0x61 row half margin (4 bytes): the label with its word set `margin` texels in from the left (the page's
+      //   style with the host's icon on the plate). 0x66: the friends beside the list: n, then per friend: character or
+      //   0xFF, 16 bytes name, 16 bytes status (Online, In a match, In a lobby, Searching).
+      if (payload_len >= 1 && payload[0] >= 0x60 && payload[0] <= 0x68) {
+        struct Row { std::string code, name, line, mode, rules; uint8_t have = 0, size = 0, kind = 1;
+                     std::vector<std::pair<uint8_t, std::string>> seats; };
+        static const char* const kCharacters[26] = {"Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser",
+            "Link", "Luigi", "Mario", "Marth", "Mewtwo", "Ness", "Peach", "Pikachu", "Ice Climbers", "Jigglypuff", "Samus", "Yoshi",
+            "Zelda", "Sheik", "Falco", "Young Link", "Dr. Mario", "Roy", "Pichu", "Ganondorf"};
+        const auto character_of = [](const std::string& name) -> uint8_t {
+          for (int i = 0; i < 26; ++i) if (name == kCharacters[i]) return (uint8_t)i;
+          return 0xFF;
+        };
+        // "Character=Name,Character=Name" (an empty character or "-": an open seat)
+        const auto people = [&](const std::string& list) {
+          std::vector<std::pair<uint8_t, std::string>> out;
+          for (size_t a = 0; a < list.size() && out.size() < 8;) {
+            const size_t b = std::min(list.find(',', a), list.size());
+            const std::string one = list.substr(a, b - a);
+            const size_t eq = one.find('=');
+            out.push_back({character_of(eq == std::string::npos ? std::string() : one.substr(0, eq)),
+                           eq == std::string::npos ? one : one.substr(eq + 1)});
+            a = b + 1;
+          }
+          return out;
+        };
+        static std::vector<Row> rows;
+        if (payload[0] == 0x60) {
+          // The page is YouGame's (its Friends row opened it): YouGame is the service picked, as a YouGame row's pick
+          // says, so the board of public lobbies can open (browse_public needs the YouGame session; v45-page test:
+          // without this the page never listed a real lobby).
+          if (!yougame::session()) yougame::set_launcher_session(true);
+          rows.clear();
+          if (const char* t = host::test_env::getenv("MELEE_TEST_LOBBY_LIST"); t && *t) {
+            // Tests: "name|line|have/size|kind|code[|mode|seats|rules];..." (kind f a friend's, p public; seats as people())
+            std::string all = t;
+            for (size_t at = 0; at < all.size() && rows.size() < 4;) {
+              const size_t end = std::min(all.find(';', at), all.size());
+              const std::string one = all.substr(at, end - at);
+              at = end + 1;
+              std::vector<std::string> f;
+              for (size_t a = 0; a <= one.size();) { const size_t b = std::min(one.find('|', a), one.size()); f.push_back(one.substr(a, b - a)); a = b + 1; }
+              if (f.size() < 5) continue;
+              Row r; r.name = f[0]; r.line = f[1];
+              r.have = (uint8_t)std::atoi(f[2].c_str()); r.size = (uint8_t)std::atoi(f[2].substr(f[2].find('/') + 1).c_str());
+              r.kind = f[3] == "f" ? 0 : 1; r.code = f[4];
+              if (f.size() > 5) r.mode = f[5];
+              if (f.size() > 6) r.seats = people(f[6]);
+              if (f.size() > 7) r.rules = f[7];
+              rows.push_back(r);
+            }
+          } else {
+            for (const auto& l : slippi::arena::browse_public()) {
+              if (rows.size() >= 4) break;
+              Row r; r.code = l.code; r.name = l.name + "'s lobby"; r.have = l.players; r.size = l.size; r.kind = 1;
+              const int need = (int)l.size - (int)l.players;
+              // No "/" (the menu's text has no slash): "2v2, needs 1" or "3v3, a team looking for a team".
+              r.line = std::string(l.want == 1 ? "2v2" : l.want == 2 ? "3v3" : "Free-for-all") +
+                       (need > 0 ? ", needs " + std::to_string(need) : ", a team looking for a team");
+              rows.push_back(r);
+            }
+          }
+          std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.kind < b.kind; });   // friends' first
+          q.clear();
+          q.push_back((uint8_t)rows.size());
+          q.push_back(1); q.push_back(4);   // the party: this player alone until the party is in (D)
+          for (const Row& r : rows) {
+            q.push_back(r.have); q.push_back(r.size); q.push_back(r.kind);
+            std::string n = r.name.substr(0, 23), l = r.line.substr(0, 47);
+            n.resize(24, '\0'); l.resize(48, '\0');
+            q.insert(q.end(), n.begin(), n.end());
+            q.insert(q.end(), l.begin(), l.end());
+          }
+          return true;
+        }
+        if (payload[0] == 0x61 && payload_len >= 3) {
+          const uint8_t row = payload[1], half = payload[2] ? 1 : 0;
+          const std::string text = row == 0xFF ? std::string("Create a lobby") : row < rows.size() ? rows[row].name : std::string();
+          const std::vector<uint8_t> art = menu_label_art::make(text, payload_len >= 4 ? payload[3] : 0);
+          q.clear();
+          if (art.size() == (size_t)menu_label_art::kBytes) q.assign(art.begin() + half * (menu_label_art::kBytes / 2), art.begin() + (half + 1) * (menu_label_art::kBytes / 2));
+          return true;
+        }
+        if (payload[0] == 0x62 && payload_len >= 2) {
+          q.clear();
+          if (payload[1] < rows.size() && !rows[payload[1]].code.empty()) {
+            host::log("online menu: Lobbies page: %s picked", rows[payload[1]].name.c_str());
+            slippi::arena::join_when_open(rows[payload[1]].code);
+            slippi::native_practice::open_friends_select();
+            q.assign(1, 1);
+          }
+          return true;
+        }
+        if (payload[0] == 0x63) { slippi::arena::browse_stop(); q.clear(); return true; }
+        // 0x68: the room this player is in, for the select's own status block (owner's pick L1, 11-29): its header
+        // ("Grizzly's Lobby", 32 bytes), who fights now ("Grizzly vs Dillon", 48) and the room's own line for this
+        // player (what it is doing: watching, next, waiting; 64). Nothing out of a room.
+        if (payload[0] == 0x68) {
+          q.clear();
+          const slippi::arena::View v = slippi::arena::view();
+          if (!v.active || v.room.members.empty()) return true;
+          const auto put = [&](const std::string& s, size_t n) { std::string w = s.substr(0, n - 1); w.resize(n, '\0'); q.insert(q.end(), w.begin(), w.end()); };
+          const slippi::arena::Member& host_member = v.room.members.front();   // the first in is the host
+          put((host_member.name.empty() ? std::string("A") : host_member.name) + "'s Lobby", 32);
+          std::string fight;
+          int fighters = 0;
+          for (int i = 0; i < slippi::arena::kRingMax; ++i) {
+            const slippi::arena::Member* m = slippi::arena::find(v.room, v.room.ring[i]);
+            if (!m) continue;
+            fight += (fighters++ ? (slippi::arena::ffa(v.room) ? ", " : " vs ") : "") + (m->name.empty() ? std::string("Player") : m->name);
+          }
+          put(fighters >= 2 ? fight : std::string(), 48);
+          put(v.status, 64);
+          return true;
+        }
+        // 0x67: the page's heading word (168x28 I4, menu_label_art::make_heading). Tests: MELEE_TEST_LP_HEADING.
+        if (payload[0] == 0x67) {
+          const char* w = host::test_env::getenv("MELEE_TEST_LP_HEADING");
+          q = menu_label_art::make_heading(w && *w ? std::string(w) : std::string("Play with friends"));
+          return true;
+        }
+        if (payload[0] == 0x64 && payload_len >= 2) {
+          q.clear();
+          static const Row none;   // 0xFF (no lobby): only the party (the page's party column)
+          if (payload[1] >= rows.size() && payload[1] != 0xFF) return true;
+          const Row& r = payload[1] < rows.size() ? rows[payload[1]] : none;
+          const auto put = [&](const std::string& s, size_t n) { std::string v = s.substr(0, n - 1); v.resize(n, '\0'); q.insert(q.end(), v.begin(), v.end()); };
+          put(r.name, 24);
+          put(r.mode.empty() ? r.line : r.mode, 32);
+          put(r.rules, 32);
+          std::vector<std::pair<uint8_t, std::string>> seats = r.seats;
+          while (seats.size() < r.size && seats.size() < 8) seats.push_back({0xFF, std::string()});
+          q.push_back((uint8_t)seats.size());
+          for (const auto& s : seats) { q.push_back(s.first); put(s.first == 0xFF && s.second.empty() ? std::string("Open seat") : s.second, 16); }
+          std::vector<std::pair<uint8_t, std::string>> party;
+          if (const char* t = host::test_env::getenv("MELEE_TEST_PARTY"); t && *t) party = people(t);
+          else party.push_back({0xFF, yougame::identity().name.empty() ? std::string("You") : yougame::identity().name});
+          q.push_back((uint8_t)std::min<size_t>(party.size(), 8));   // a party of up to 8 (owner 11-29), as an Arena room
+          for (size_t i = 0; i < party.size() && i < 8; ++i) { q.push_back(party[i].first); put(party[i].second, 16); }
+          return true;
+        }
+        if (payload[0] == 0x66) {
+          q.clear();
+          std::vector<std::pair<uint8_t, std::string>> friends;
+          std::vector<std::string> status;
+          // Tests: MELEE_TEST_FRIENDS="Fox=Aizen=Online,Marth=ItsCrazy=In a match,..."
+          if (const char* t = host::test_env::getenv("MELEE_TEST_FRIENDS"); t && *t) {
+            std::string all = t;
+            for (size_t a = 0; a < all.size() && friends.size() < 8;) {
+              const size_t b = std::min(all.find(',', a), all.size());
+              const std::string one = all.substr(a, b - a);
+              const size_t e1 = one.find('='), e2 = e1 == std::string::npos ? e1 : one.find('=', e1 + 1);
+              if (e1 != std::string::npos) {
+                friends.push_back({character_of(one.substr(0, e1)), one.substr(e1 + 1, e2 == std::string::npos ? std::string::npos : e2 - e1 - 1)});
+                status.push_back(e2 == std::string::npos ? std::string("Online") : one.substr(e2 + 1));
+              }
+              a = b + 1;
+            }
+          }
+          const auto put = [&](const std::string& s, size_t n) { std::string v = s.substr(0, n - 1); v.resize(n, '\0'); q.insert(q.end(), v.begin(), v.end()); };
+          q.push_back((uint8_t)friends.size());
+          for (size_t i = 0; i < friends.size(); ++i) { q.push_back(friends[i].first); put(friends[i].second, 16); put(status[i], 16); }
+          return true;
+        }
+        if (payload[0] == 0x65 && payload_len >= 3) {
+          q.clear();
+          std::vector<uint8_t> rgba;
+          int w = 0, h = 0;
+          if (!host::cosmetics::standard_stock_icon(payload[1], payload[2], &rgba, &w, &h) || w != 24 || h != 24 ||
+              rgba.size() < 24u * 24u * 4u)
+            return true;
+          // GX RGBA8: 4x4 texel tiles, 64 bytes each: AR AR .. (16 texels) then GB GB ..
+          q.assign(24 * 24 * 4, 0);
+          for (int y = 0; y < 24; ++y)
+            for (int x = 0; x < 24; ++x) {
+              const uint8_t* px = &rgba[((size_t)y * 24 + x) * 4];
+              const size_t tile = (size_t)(y / 4) * 6 + x / 4, at = (size_t)(y % 4) * 4 + x % 4;
+              uint8_t* o = &q[tile * 64];
+              o[at * 2] = px[3]; o[at * 2 + 1] = px[0];
+              o[32 + at * 2] = px[1]; o[32 + at * 2 + 1] = px[2];
+            }
+          return true;
+        }
+      }
       // 0x4B: the player's YouGame connect code in the game's encoding (10 bytes, as the status's Slippi code), for
       // a YouGame character select's "Connect Code" line; empty outside a YouGame session (the Slippi code shows).
       if (payload_len == 1 && payload[0] == 0x4B) {

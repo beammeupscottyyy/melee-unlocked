@@ -362,13 +362,20 @@ static int mu_slippi_title_image(MuSlippiTitlePanel* state)
         original->format != GX_TF_I4) return 0;
     state->original = original;
     state->image = *original;
-    DISC_SET(state->image.image_ptr, (void*) (state->title_id == 2 ? mu_heading_slippi : mu_heading_yougame));
+    {
+        extern const unsigned char* mu_lobby_heading(void);
+        const unsigned char* words = state->title_id == 3 ? mu_lobby_heading() : NULL;   /* the Lobbies page's, from the host */
+        if (words == NULL) words = state->title_id == 2 ? mu_heading_slippi : mu_heading_yougame;
+        DISC_SET(state->image.image_ptr, (void*) words);
+    }
     OSReport("online menu: heading %s\n", state->title_id == 2 ? "Slippi" : "YouGame");
     return 1;
 }
 
+HSD_GObj* mu_menu_panel;   /* the menu's panel (frame, heading, glass card): the Lobbies page hides parts of it */
 void mu_slippi_title_panel_update(HSD_GObj* panel, int canvas)
 {
+    mu_menu_panel = panel;
     MuSlippiTitlePanel* state;
     MuTitleBounds bounds;
     HSD_JObj* heading = NULL;
@@ -431,8 +438,10 @@ void mu_squad_lobby_label_draw(void* object)
  * Slippi-matched setter in E:/mu-yg/labels): "YouGame Ranked" .. "Slippi Party", "Both Unranked".
  * Squad Strike's is wider than the others (below). Under the launcher the host rewrites the archive's
  * online labels (online_rows.cpp), so no row uses the archive's own image. */
+const unsigned char* mu_lobby_page_art(int index);   /* mu_lobby_page.inc: a row's label made at run time */
 static const unsigned char* pages_art(int id)
 {
+    if (id >= MP_L_LOBBY0 && id <= MP_L_LOBBY_CREATE) return mu_lobby_page_art(id - MP_L_LOBBY0);
     /* UI audit previews (mu_test_ui.h). B1: one text height per page (YouGame's 65%, Slippi's 83%; YouGame
      * Unranked cannot be set larger than 65%). B2: Unranked's three slider values at one height. */
     if (mu_ui_fix("B1")) {

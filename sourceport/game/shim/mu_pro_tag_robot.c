@@ -11,6 +11,7 @@
 
 int mu_nametag_position(int slot, float* x, float* y);        /* if/ifnametag.c: the tag, 640x480 units */
 int mu_pro_tag_icon(int slot, float* dx, float* width);       /* if/ifnametag.c: the room left for the robot */
+int mu_player_badge(int slot);                                /* shim/mu_entry.c: 1 the developer's account */
 
 #define ROBOT_SIZE 64            /* texels a side */
 #define ROBOT_SPAN 12.0f         /* the picture's side in robot units; the robot is 11.2 wide */
@@ -82,6 +83,109 @@ static void robot_build(void)
     robot_built = 1;
 }
 
+/* The developer's tag: D, E and V, each its own 64x64 picture (white, the edge's cover as alpha), drawn over the
+ * whole plate and tinted per letter with a hue that cycles (owner 11-29: rainbow). */
+static unsigned char dev_image[3][ROBOT_SIZE * ROBOT_SIZE * 4];
+static int dev_built;
+static unsigned dev_frame;
+
+static float seg_dist2(float x, float y, float ax, float ay, float bx, float by)
+{
+    const float vx = bx - ax, vy = by - ay;
+    float t = ((x - ax) * vx + (y - ay) * vy) / (vx * vx + vy * vy);
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    return (x - ax - t * vx) * (x - ax - t * vx) + (y - ay - t * vy) * (y - ay - t * vy);
+}
+
+/* 1 inside the letter, at a point in letter units (x -6..6 right, y -6..6 down). */
+static int dev_at(int letter, float x, float y)
+{
+    if (letter == 0)   /* D: a rounded box with its middle cut out, flat on the left */
+        return (in_box(x, y, -4.2f, -5.2f, 4.2f, 5.2f, 3.6f) || in_box(x, y, -4.2f, -5.2f, 0.0f, 5.2f, 0.0f)) &&
+               !(in_box(x, y, -1.9f, -3.0f, 2.0f, 3.0f, 1.6f) || in_box(x, y, -1.9f, -3.0f, 0.0f, 3.0f, 0.0f));
+    if (letter == 1)   /* E */
+        return in_box(x, y, -4.2f, -5.2f, -1.9f, 5.2f, 0.3f) || in_box(x, y, -4.2f, -5.2f, 4.0f, -3.0f, 0.3f) ||
+               in_box(x, y, -4.2f, -1.1f, 2.8f, 1.1f, 0.3f) || in_box(x, y, -4.2f, 3.0f, 4.0f, 5.2f, 0.3f);
+    /* V */
+    return seg_dist2(x, y, -3.6f, -4.6f, 0.0f, 4.6f) <= 1.25f * 1.25f || seg_dist2(x, y, 3.6f, -4.6f, 0.0f, 4.6f) <= 1.25f * 1.25f;
+}
+
+static void dev_build(void)
+{
+    int letter, px, py, sx, sy;
+    for (letter = 0; letter < 3; letter++) {
+        for (py = 0; py < ROBOT_SIZE; py++) {
+            for (px = 0; px < ROBOT_SIZE; px++) {
+                int cover = 0;
+                unsigned char* tile = dev_image[letter] + ((py / 4) * (ROBOT_SIZE / 4) + px / 4) * 64;
+                const int at = (py % 4) * 4 + px % 4;
+                for (sy = 0; sy < 4; sy++)
+                    for (sx = 0; sx < 4; sx++) {
+                        const float x = ((float) px + ((float) sx + 0.5f) / 4.0f) / ROBOT_SIZE * 12.0f - 6.0f;
+                        const float y = ((float) py + ((float) sy + 0.5f) / 4.0f) / ROBOT_SIZE * 12.0f - 6.0f;
+                        cover += dev_at(letter, x, y);
+                    }
+                tile[at * 2] = (unsigned char) (cover * 255 / 16);
+                tile[at * 2 + 1] = 255;
+                tile[32 + at * 2] = 255;
+                tile[32 + at * 2 + 1] = 255;
+            }
+        }
+    }
+    dev_built = 1;
+}
+
+/* A bright hue (0..359) as a colour. */
+static GXColor dev_hue(unsigned h)
+{
+    GXColor c = { 255, 255, 255, 255 };
+    const unsigned s = h % 360 / 60, f = h % 60 * 255 / 60;
+    const unsigned char lo = 60, up = (unsigned char) (lo + (255 - lo) * f / 255), down = (unsigned char) (255 - (255 - lo) * f / 255);
+    switch (s) {
+    case 0: c.r = 255; c.g = up; c.b = lo; break;
+    case 1: c.r = down; c.g = 255; c.b = lo; break;
+    case 2: c.r = lo; c.g = 255; c.b = up; break;
+    case 3: c.r = lo; c.g = down; c.b = 255; break;
+    case 4: c.r = up; c.g = lo; c.b = 255; break;
+    default: c.r = 255; c.g = lo; c.b = down; break;
+    }
+    return c;
+}
+
+/* The developer's DEV over the plate's whole room (the three spaces and the icon's room): centred on the tag's
+ * point, as wide as both, the letters' height. */
+static void dev_tag_draw(HSD_Text* text, float x, float y, float dx, float width)
+{
+    static const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    const float ws = mu_widescreen() ? 0.26952344f / 0.4f : 1.0f;
+    const float span = 2.0f * dx + width;          /* the room, 640x480 units */
+    float side = span / 3.0f / ws * 1.08f;          /* one letter's picture */
+    float cy = y + ROBOT_DY;
+    int letter, i;
+    if (side > ROBOT_HEIGHT * 1.25f) side = ROBOT_HEIGHT * 1.25f;
+    if (!dev_built) dev_build();
+    for (letter = 0; letter < 3; letter++) {
+        GXTexObj tex;
+        const GXColor c = dev_hue(dev_frame * 3u + (unsigned) letter * 50u);
+        const float cx = x + ((float) letter - 1.0f) * side * 0.86f * ws;
+        GXInitTexObj(&tex, (void*) dev_image[letter], ROBOT_SIZE, ROBOT_SIZE, GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_FALSE);
+        GXInitTexObjLOD(&tex, GX_LINEAR, GX_LINEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
+        GXLoadTexObj(&tex, GX_TEXMAP0);
+        GXSetTevColor(GX_TEVREG0, c);
+        GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_TEXC, GX_CC_C0, GX_CC_ZERO);
+        GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_TEXA, GX_CA_A0, GX_CA_ZERO);
+        GXSetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
+        GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
+        GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+        for (i = 0; i < 4; i++) {
+            GXPosition3f32(cx + (uv[i][0] * 2 - 1) * side * 0.5f * ws, -(cy + (uv[i][1] * 2 - 1) * side * 0.5f), text->pos_z);
+            GXTexCoord2f32(uv[i][0], uv[i][1]);
+        }
+        GXEnd();
+    }
+}
+
 /* The name tag text's render callback: SIS has set its camera, vertex layout (position and one
  * texture coordinate, direct) and blending, and sets the letters' own state again after this. */
 void mu_pro_tag_robot_draw(void* object)
@@ -92,11 +196,17 @@ void mu_pro_tag_robot_draw(void* object)
     const GXColor white = { 255, 255, 255, 255 };
     int slot, i, state_set = 0;
     if (text == NULL) return;
+    dev_frame++;   /* display only: the rainbow's step */
     for (slot = 0; slot < 4; slot++) {
         float x = 0.0f, y = 0.0f, dx = 0.0f, width = 0.0f, u, half, cx, cy;
         float ws;
         if (Player_GetPlayerSlotType(slot) == Gm_PKind_NA) continue;
         if (!mu_nametag_position(slot, &x, &y) || !mu_pro_tag_icon(slot, &dx, &width) || width <= 0.0f) continue;
+        if (mu_player_badge(slot) == 1) {   /* the developer: DEV, no robot */
+            dev_tag_draw(text, x, y, dx, width);
+            state_set = 0;   /* the robot's texture and colour are set again for the next slot */
+            continue;
+        }
         /* The name sits half the robot's room left of the tag's point; the robot's middle is half the
          * name plus half its room right of the name's middle: the tag's point plus half the name. */
         /* True widescreen stretches this canvas sideways; the tag narrows its letters by ws to stay in
@@ -133,4 +243,7 @@ void mu_pro_tag_robot_draw(void* object)
 /* Snapshot exclusions: the baked picture is not game state. */
 MU_EXCLUSIONS(pro_tag_robot,
               MU_EXCLUDE(robot_image),
-              MU_EXCLUDE(robot_built))
+              MU_EXCLUDE(robot_built),
+              MU_EXCLUDE(dev_image),
+              MU_EXCLUDE(dev_built),
+              MU_EXCLUDE(dev_frame))
