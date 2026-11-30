@@ -39,6 +39,20 @@ uint32_t retrace_count();
 
 namespace mu_plugin {
 namespace {
+std::atomic<uint32_t (*)(int)> g_pad_source{nullptr};
+std::atomic<uint32_t> g_action[MU_PAD_ACTIONS]{0x0001u, 0x0002u, 0u, 0u, 0u};   // D-pad Left, D-pad Right, the rest none
+uint32_t h_pad_buttons(int port) { const auto f = g_pad_source.load(); return f && port >= 0 && port < 4 ? f(port) : 0u; }
+void h_set_pad_action(int action, uint32_t buttons) {
+  if (action < 0 || action >= MU_PAD_ACTIONS) return;
+  buttons &= 0x1F7Fu;   // the GameCube buttons only
+  if (!buttons && action <= MU_PAD_NEXT) buttons = action == MU_PAD_PREVIOUS ? 0x0001u : 0x0002u;
+  g_action[action].store(buttons);
+}
+}  // namespace
+void set_pad_source(uint32_t (*buttons)(int port)) { g_pad_source.store(buttons); }
+uint32_t pad_action(int action) { return action >= 0 && action < MU_PAD_ACTIONS ? g_action[action].load() : 0u; }
+
+namespace {
 
 struct Link { LinkUp up = nullptr; LinkSend send = nullptr; LinkName name = nullptr; };
 Link g_links[3];
@@ -157,6 +171,8 @@ void load() {
   g_host.ui_button = h_button;
   g_host.ui_slider = h_slider;
   g_host.ui_toggle = h_toggle;
+  g_host.pad_buttons = h_pad_buttons;
+  g_host.set_pad_action = h_set_pad_action;
   MuPlugin p{};
   if (!init(&g_host, &p) || p.api != MU_PLUGIN_API || p.size < sizeof(MuPlugin) || !p.tick || !p.panel_open || !p.panel_toggle ||
       !p.panel_back || !p.panel_open_at || !p.draw_overlay || !p.draw_mini || !p.take_settings_changed || !p.settings_section ||

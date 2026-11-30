@@ -58,6 +58,7 @@ Rank badge images (sourceport/game/shim/assets/rank_badges/*.png) © 2026 YouGam
 - Monocypher (BSD-2-Clause or CC0-1.0): port/third_party/monocypher/LICENCE.md
 - Zstandard 1.5.7 decoder (BSD-3-Clause): port/third_party/zstd/LICENSE
 - bzip2 1.0.8 (BSD-style): port/third_party/bzip2/LICENSE
+- Opus 1.5.2 audio codec, voice chat (BSD-3-Clause): port/third_party/opus/LICENSE
 - LZMA SDK 25.01 LZMA and LZMA2 decoders (public domain): port/third_party/lzma/lzma-sdk.txt
 - SlippiLib (GPL-2.0-or-later, from Slippi Ishiiruka): port/third_party/slippilib
 - NVIDIA Streamline headers and import library (MIT): port/third_party/streamline/license.txt

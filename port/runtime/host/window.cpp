@@ -2,6 +2,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define NOMINMAX
 #include "mu_plugin.h"
+#ifndef _WIN32   // the media keys the SHFFL plugin takes, by their Windows numbers on every system
+#ifndef VK_MEDIA_NEXT_TRACK
+#define VK_VOLUME_DOWN 0xAE
+#define VK_VOLUME_UP 0xAF
+#define VK_MEDIA_NEXT_TRACK 0xB0
+#define VK_MEDIA_PREV_TRACK 0xB1
+#define VK_MEDIA_STOP 0xB2
+#define VK_MEDIA_PLAY_PAUSE 0xB3
+#endif
+#endif
 #include "test_env.h"
 #ifdef YOUGAME_AGENT_TEST_HOOK
 #include "yougame_agent_paths.h"
@@ -132,6 +142,11 @@ bool g_ui_practice_chord_held[4]{};
 // A plugin's panel (mu_plugin.h, SHFFL): F3 or Start + D-pad Right + Z, only while the plugin is loaded.
 std::atomic<bool> g_media_toggle{false};
 bool g_ui_media_chord_held[4]{};
+// SHFFL tracks on the controller (owner 11-29: "I just want it to be dpad left and right"): D-pad Left / Right in a
+// match skip back / ahead. Matches only (VS 02/02, online 08/02): menus, Training and replays use the D-pad themselves,
+// and Melee's matches ignore Left and Right. Not with Start or Z held (Start + D-pad Right + Z opens the panel).
+std::atomic<unsigned> g_media_pad_key{0};
+uint16_t g_media_pad_prev[4]{};
 constexpr uint16_t kMediaChord = 0x1000u | 0x0002u | 0x0010u;   // Start + D-pad Right + Z
 #ifdef _WIN32
 void raw_input(HRAWINPUT raw);
@@ -838,8 +853,10 @@ void* window_create(int w, int h, const wchar_t* title, bool visible, bool flip)
   const bool boxed = yougame::embedded();
   if (yougame::embed_toplevel()) r = {0, 0, w, h};
   // A first size taller or wider than the desktop's work area put the picture's bottom edge (and the
-  // status line drawn on it) under the taskbar; cap it the way apply_client_size does for later sizes.
-  if (!boxed && !yougame::embed_toplevel()) {
+  // status line drawn on it) under the taskbar; cap it the way apply_client_size does for later sizes. A hidden
+  // test window is never capped: its client is the size asked, so the overlays are drawn at the picture's own size
+  // (11-29: capped to 1904x1001 under a 1920x1080 picture, every overlay in a test capture sat ~7% up and left).
+  if (!boxed && !yougame::embed_toplevel() && visible) {
     RECT work{};
     if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
       if (r.right - r.left > work.right - work.left) r.right = r.left + (work.right - work.left);
@@ -1209,6 +1226,7 @@ bool window_take_legacy_settings_toggle() { return g_legacy_settings_toggle.exch
 int window_take_settings_controller_port() { return g_settings_controller_port.exchange(-1); }
 bool window_take_practice_toggle() { return g_practice_toggle.exchange(false); }
 bool window_take_media_toggle() { return g_media_toggle.exchange(false); }
+unsigned window_take_media_key() { return g_media_pad_key.exchange(0); }
 bool window_take_escape() { return g_escape_press.exchange(false); }
 const char* window_menu_key() { return yougame::stdio_bridge() ? yougame::parity::kMenuHint : "Esc"; }
 
@@ -2655,6 +2673,29 @@ struct UiSnapshot {
       if (mu_plugin::media_loaded() && settings_shortcut::practice_chord().load(std::memory_order_relaxed) != kMediaChord &&
           settings_shortcut::poll_chord(pads[i].err == 0, pads[i].button, g_ui_media_chord_held[i], kMediaChord))
         g_media_toggle.store(true, std::memory_order_release);      // same as F3
+      {
+        const uint16_t was = g_media_pad_prev[i];
+        g_media_pad_prev[i] = pads[i].err == 0 ? raw_buttons : 0;
+        const bool in_match = (scene_major == 0x02 || scene_major == 0x08) && scene_minor == 0x02;
+        static const bool pad_source = (mu_plugin::set_pad_source([](int port) -> uint32_t { return g_media_pad_prev[port]; }), true);
+        (void)pad_source;
+        if (mu_plugin::media_loaded() && in_match && !replay_control::active() && pads[i].err == 0) {
+          const uint16_t pressed = (uint16_t)(raw_buttons & ~was);
+          // Each track button: one button or a combo SHFFL picked (owner 11-29: "rebindable ... any hotkey and combo"),
+          // all of it held with its last button pressed now. Start and Z held but not part of it keep it off (the
+          // game's own Start + D-pad + Z shortcuts).
+          // The longest combo held wins (a combo that contains another binding's button beats that binding).
+          static const unsigned kVk[MU_PAD_ACTIONS] = {VK_MEDIA_PREV_TRACK, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_VOLUME_UP, VK_VOLUME_DOWN};
+          int best = -1, best_n = 0;
+          for (int k = 0; k < MU_PAD_ACTIONS; ++k) {
+            const uint16_t want = (uint16_t)mu_plugin::pad_action(k);
+            if (!want || (raw_buttons & want) != want || !(pressed & want) || (raw_buttons & (0x1000u | 0x0010u) & ~want)) continue;
+            int n = 0; for (uint16_t b = want; b; b &= (uint16_t)(b - 1)) ++n;
+            if (n > best_n) { best = k; best_n = n; }
+          }
+          if (best >= 0) g_media_pad_key.store(kVk[best] | MU_MEDIA_KEY_PAD, std::memory_order_release);
+        }
+      }
       const bool start_taken = g_ui_settings_chord_held[i] || g_ui_practice_chord_held[i] || g_ui_media_chord_held[i] ||
                                ((raw_buttons & 0x1000) && !(menu_buttons & 0x1000));
       settings_shortcut::hold_lone_start(training && pads[i].err == 0, start_taken, raw_buttons,
@@ -2939,6 +2980,9 @@ void input_read_console_devices(PadState out[4]) {
     if (debug.feeding[i].kind == DeviceKind::Keyboard) { out[i] = {}; out[i].err = -1; }
   for (int i = 0; i < 4; ++i)
     ui.keyboard_ports[i] = out[i].err == 0 && debug.feeding[i].kind == DeviceKind::Keyboard;
+  // Test runs (--script): the script drives this read too, as it does input_poll's, so a replay's controls and a
+  // session's menus can be checked hidden (they read only this path; scripted presses never reached them before).
+  if (input_script_active()) script_pads(retrace_count(), false, out);
   { std::lock_guard<std::mutex> lock(g_last_pads_mutex); for (int i = 0; i < 4; ++i) g_last_pads[i] = out[i]; }
 }
 
@@ -3226,6 +3270,18 @@ void input_debug_snapshot(InputDebugSnapshot& snapshot) {
         if (src.index >= 0 && src.index < 4 && (gc_mask & (1u << src.index))) snapshot.ports[port] = gc[src.index];
         break;
       case DeviceKind::None: default: break;
+    }
+    // Controls' "Invert stick" toggles, for a pad read by any other reader too (11-29 report: a rectangle over USB
+    // that identifies as another kind of pad had up and down reversed, and the toggles did nothing). The generic
+    // HID reader applies them itself.
+    if (src.kind != DeviceKind::HidPad && src.kind != DeviceKind::None && g_hid_stick_invert[port]) {
+      PadState& p = snapshot.ports[port];
+      const uint8_t inv = g_hid_stick_invert[port];
+      auto flip = [](int8_t v) { return (int8_t)std::clamp(-(int)v, -128, 127); };
+      if (inv & HID_INVERT_STICK_X) p.stick_x = flip(p.stick_x);
+      if (inv & HID_INVERT_STICK_Y) p.stick_y = flip(p.stick_y);
+      if (inv & HID_INVERT_CSTICK_X) p.sub_x = flip(p.sub_x);
+      if (inv & HID_INVERT_CSTICK_Y) p.sub_y = flip(p.sub_y);
     }
   }
 }

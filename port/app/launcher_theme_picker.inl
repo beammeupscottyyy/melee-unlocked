@@ -4,7 +4,7 @@ COLORREF g_theme_before{}, g_theme_preview{};
 double g_theme_h=268, g_theme_s=.65, g_theme_v=.93;
 bool g_theme_drag=false;
 bool g_theme_for_skin=false; COLORREF g_theme_classic{};   // opened in the Brawl Online look: Classic's accent, kept
-constexpr int THEME_W=268, THEME_H=324, THEME_CX=134, THEME_CY=156, THEME_RADIUS=78;
+constexpr int THEME_W=268, THEME_H=346, THEME_CX=134, THEME_CY=156, THEME_RADIUS=78;
 std::wstring theme_hex(COLORREF color) {
   wchar_t out[16]{}; swprintf_s(out,L"#%02X%02X%02X",GetRValue(color),GetGValue(color),GetBValue(color)); return out;
 }
@@ -23,7 +23,13 @@ bool theme_parse_hex(COLORREF& out) {
 }
 void theme_refresh() {
   if(g_theme_for_skin) { g_skin_color=launcher::theme::accent; launcher::skin::set_color(g_skin_color); }   // the look takes it, live
-  else { InvalidateRect(g_main,nullptr,FALSE); for(HWND h:g_play) if(h) InvalidateRect(h,nullptr,FALSE); }
+  else {
+    // The edit fields' and the log's brushes take the tinted surfaces too.
+    if(g_br_field) DeleteObject(g_br_field); g_br_field=CreateSolidBrush(C_FIELD);
+    if(g_br_log) DeleteObject(g_br_log); g_br_log=CreateSolidBrush(C_LOG_BG);
+    RedrawWindow(g_main,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_ERASE);
+    for(HWND h:g_play) if(h) InvalidateRect(h,nullptr,FALSE);
+  }
   launcher::lobby::refresh_theme();
 }
 void theme_preview_color(COLORREF color) {
@@ -94,6 +100,15 @@ void theme_paint_picker_to(HDC dc) {
   round_rect(dc,LR(20,272,105,30),6,C_FIELD,C_FIELD,C_FIELD_BORDER);
   round_rect(dc,LR(137,268,109,35),7,launcher::theme::top(),launcher::theme::bottom(),NO_FILL);
   draw_text(dc,L"Apply",LR(137,268,109,35),g_font,launcher::theme::on_accent(),DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+  if(!g_theme_for_skin) {   // the Melee look's background: navy, the picked colour, or a neutral dark
+    draw_text(dc,L"Background",LR(20,312,76,22),g_font_small,C_DIM,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
+    const wchar_t* names[3]={L"Navy",L"My color",L"Dark"};
+    for(int i=0;i<3;++i) {
+      const bool on=launcher::theme::tint_all==i; const RECT seg=LR(96+i*50,311,48,24);
+      round_rect(dc,seg,5,on?launcher::theme::top():C_FIELD,on?launcher::theme::bottom():C_FIELD,on?NO_FILL:C_FIELD_BORDER);
+      draw_text(dc,names[i],seg,g_font_small,on?launcher::theme::on_accent():C_TEXT,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    }
+  }
 }
 LRESULT CALLBACK theme_picker_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
   switch(msg) {
@@ -116,6 +131,8 @@ LRESULT CALLBACK theme_picker_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
           save_ini(); DestroyWindow(hwnd);
         }
         else { MessageBeep(MB_ICONWARNING); SetFocus(g_theme_hex); }
+      } else if(!g_theme_for_skin && y>=309 && y<=337 && x>=96 && x<246) {
+        launcher::theme::tint_all=std::clamp((x-96)/50,0,2); theme_refresh(); save_ini(); InvalidateRect(hwnd,nullptr,FALSE);
       } else { theme_pick_at(x,y); g_theme_drag=true; SetCapture(hwnd); }
       return 0;
     }

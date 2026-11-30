@@ -29,7 +29,7 @@ constexpr size_t kMaxZipBytes = 8u * 1024 * 1024;
 // Read only the crash text and two logs, then scrub them line by line (launcher_crash_privacy.h):
 // names, accounts, addresses and full file locations are removed, the rest of the log is kept.
 // Binary minidumps stay on the player's device.
-struct Part { const char* name; bool launcher_folder; size_t max_bytes; };
+struct Part { const char* name; bool launcher_folder; size_t max_bytes; const char* where = nullptr; };   // where: its folder under the game's, "/" between parts
 inline constexpr Part kParts[] = {
   {"melee_port_crash.txt", false, 256 * 1024},
   {"melee_port.log", false, 2u * 1024 * 1024},
@@ -47,6 +47,9 @@ inline constexpr Part kParts[] = {
   {"launcher-yougame.log", true, 256 * 1024},
   // What the last update did (update.bat writes it beside the launcher): where an update stopped.
   {"update.log", true, 256 * 1024},
+  // The SHFFL mod's media window keeps its own log (which player it used, whether a picture was drawn): a "no
+  // picture" report (11-29, a dark rectangle with the sound playing) said nothing without it.
+  {"media_window.log", false, 256 * 1024, "Mods/Plugins/SHFFL/User/MediaWeb"},
 };
 
 using File = std::pair<std::string, std::vector<uint8_t>>;   // name in the zip, contents
@@ -96,11 +99,17 @@ inline std::vector<uint8_t> read_tail(const std::string& path, size_t max) {
   return data;
 }
 
+inline std::string part_path(const Part& part, const std::string& game_dir, const std::string& launcher_dir) {
+  std::string p = part.launcher_folder ? launcher_dir : game_dir;
+  if (part.where) { p += kPathSep; for (const char* c = part.where; *c; ++c) p += *c == '/' ? kPathSep : std::string(1, *c); }
+  return p + kPathSep + part.name;
+}
+
 // The parts that exist and are not empty, in kParts order.
 inline std::vector<File> collect(const std::string& game_dir, const std::string& launcher_dir) {
   std::vector<File> files;
   for (const Part& part : kParts) {
-    auto data = read_tail((part.launcher_folder ? launcher_dir : game_dir) + kPathSep + part.name, part.max_bytes);
+    auto data = read_tail(part_path(part, game_dir, launcher_dir), part.max_bytes);
     // A file at its cap was cut at the front, so its first line may be the tail of a longer one.
     if (!data.empty()) files.emplace_back(part.name, private_report_text(part.name, data, data.size() >= part.max_bytes));
   }
@@ -173,7 +182,7 @@ inline std::vector<File> collect_logs(const std::string& game_dir, const std::st
   std::vector<File> files;
   for (const Part& part : kParts) {
     if (!include_crash && std::string(part.name) == "melee_port_crash.txt") continue;
-    auto data = read_tail((part.launcher_folder ? launcher_dir : game_dir) + kPathSep + part.name, part.max_bytes);
+    auto data = read_tail(part_path(part, game_dir, launcher_dir), part.max_bytes);
     if (!data.empty()) files.emplace_back(part.name, private_report_text(part.name, data, data.size() >= part.max_bytes));
   }
   // The newest older session that played online, when neither of the two above did. A player reports an
@@ -251,7 +260,7 @@ inline std::vector<uint8_t> capped_zip(std::vector<File>& files, size_t max = kM
   for (const auto& f : files)
     if (f.first == "melee_port_crash.txt" || f.first == "melee_port.log" || f.first == "melee_port.prev.log" ||
         f.first == "lobby.log" || f.first == "session.trace" || f.first == "launcher.log" ||
-        f.first == "launcher-yougame.log")
+        f.first == "launcher-yougame.log" || f.first == "media_window.log")
       safe.emplace_back(f.first, private_report_text(f.first, f.second));
   files = std::move(safe);
   std::vector<uint8_t> zip = make_zip(files);

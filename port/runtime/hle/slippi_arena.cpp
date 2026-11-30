@@ -2081,13 +2081,17 @@ void fallback_tick() {
 }
 // Tests (hidden runs): MELEE_TEST_ARENA_PUBLIC=<1 2v2|2 3v3|3 free-for-all> marks this host's Lobby "Looking for" that
 // once it is open, as the Rules row does; MELEE_TEST_ARENA_SEEK=1 joins the first public Lobby with room, as Y does.
+// The launcher's Create room (--public-lobby): this host's own Lobby, listed on the board for that kind once open,
+// so a room made in the launcher is the same lobby, with the same name, in the launcher and in the game (owner 11-29).
+std::atomic<int> g_public_on_open{0};
 void test_public_hooks() {
-  static const int want = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_PUBLIC"); return v ? std::atoi(v) : 0; }();
+  static const int env_want = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_PUBLIC"); return v ? std::atoi(v) : 0; }();
+  const int want = env_want ? env_want : g_public_on_open.load();
   static const bool seek = [] { const char* v = host::test_env::getenv("MELEE_TEST_ARENA_SEEK"); return v && *v == '1'; }();
   static bool marked = false, sought = false;
   if (want && !marked && g_active && g_hosting && g_lobby) {
     marked = true;
-    event("test: Looking for %s, as the Rules row does", want_name((uint8_t)want));
+    event("%sLooking for %s, as the Rules row does", env_want ? "test: " : "the launcher's room: ", want_name((uint8_t)want));
     act(Act::SetPublic, (uint8_t)want);
   }
   if (seek && !sought) g_seek_until = now_ms() + 120000;   // as the Join page open does
@@ -4137,6 +4141,7 @@ void browse_stop() {
   if (!g_active && yougame::arena_room::side_state(2) != 0) yougame::arena_room::side_close(2);
   g_browse.clear();
 }
+void public_when_open(int want) { if (want >= 1 && want <= 3) g_public_on_open = want; }
 void join_when_open(const std::string& code) { std::lock_guard<std::mutex> lk(g_browse_mutex); g_join_on_open = upper(code); }
 void join_on_open_tick() {
   std::string code;

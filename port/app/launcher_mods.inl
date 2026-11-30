@@ -985,7 +985,8 @@ int g_top = 0;
 bool g_tools_ok = true;
 // Layout units (S() turns them into pixels), relative to the panel's client area.
 constexpr int kPad = 20, kHeader = 78, kCardH = 126, kCardGap = 8, kFooter = 84;
-const COLORREF C_CARD = RGB(0x14, 0x1C, 0x2C), C_CARD_BORDER = RGB(0x27, 0x31, 0x4A);
+#define C_CARD launcher::theme::surface(RGB(0x14, 0x1C, 0x2C))
+#define C_CARD_BORDER launcher::theme::surface(RGB(0x27, 0x31, 0x4A))
 enum { STYLE_ACCENT = 1, STYLE_ON = 2 };
 int units(int px) { return MulDiv(px, 96, g_dpi); }
 int visible_rows() {

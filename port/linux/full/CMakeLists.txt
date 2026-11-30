@@ -139,7 +139,7 @@ inline constexpr const char* kHiddenWords = R\"WORDS(${MELEE_CHAT_WORDS_TEXT})WO
 configure_file("${MELEE_CHAT_GENERATED}/chat_hidden_words.h.new" "${MELEE_CHAT_GENERATED}/chat_hidden_words.h" COPYONLY)
 add_library(full_runtime STATIC ${FULL_RUNTIME_SOURCES} $<TARGET_OBJECTS:full_dxc> "${PORT}/third_party/slippilib/SlippiGame.cpp"
   "${COMPAT}/compat.cpp" "${COMPAT}/winhttp_ws.cpp" ../xinput_sdl.cpp ../hid_linux.cpp ../renderer_gl.cpp ../renderer_presenter.cpp
-  gx_backend_linux.cpp pc_settings_gl.cpp audio_sdl.cpp linux_media.cpp gpu_features_linux.cpp)
+  gx_backend_linux.cpp pc_settings_gl.cpp audio_sdl.cpp voice_device_sdl.cpp linux_media.cpp gpu_features_linux.cpp)
 target_compile_definitions(full_runtime PUBLIC MELEE_LINUX GX_PC_SETTINGS MELEE_LINUX_X11_EMBED
   PRIVATE YOUGAME_COMPAT_TAG="${YOUGAME_COMPAT_TAG}" MELEE_PORT_VERSION="${MELEE_PORT_VERSION}" MELEE_PLAYBACK_GCT_BASE=0u MELEE_PLAYBACK_GCT_SIZE=0u
   GX_SHADER_CACHE_VERSION="linux-gl-1")
@@ -152,6 +152,10 @@ target_include_directories(full_runtime PUBLIC "${COMPAT}" "${PORT}/runtime/ppc"
   "${MELEE_CHAT_GENERATED}")
 target_compile_features(full_runtime PUBLIC cxx_std_17)
 target_compile_options(full_runtime PRIVATE ${MELEE_LINUX_COMMON_FLAGS})
+# Voice chat's codec (runtime/host/voice_*.cpp).
+include("${PORT}/cmake/opus.cmake")
+melee_opus_library()
+target_link_libraries(full_runtime PUBLIC port_opus)
 target_link_libraries(full_runtime PUBLIC full_native_animation full_enet full_imgui PkgConfig::LIBUSB SDL2::SDL2 OpenGL::GL
   GLEW::GLEW CURL::libcurl OpenSSL::Crypto PkgConfig::FFMPEG Threads::Threads X11::X11 X11::Xext ${CMAKE_DL_LIBS} m)
 

@@ -157,6 +157,17 @@ static int auto_slot = -1;
  * start hook (CMD_YOUGAME_MENU 0x20) and the menu confirms this row by itself once the rows open.
  * Menu-only, like auto_slot. -1: none. */
 static int yg_wait_slot = -1;
+static int yg_wait_option = -1;   /* the option on yg_wait_slot when the wait began (its row can move) */
+/* The row that holds `option` now, else `fallback`. A YouGame row picked before YouGame answered is pressed after the
+ * page is rebuilt with the YouGame rows open, and the row it was on can then hold another option: Friends pressed
+ * that way opened Doubles (11-29 reports, the YouGame app channel on Linux). */
+static int row_of_option(int option, int fallback)
+{
+    int r;
+    if (option < 0) return fallback;
+    for (r = 0; r < 16; r++) if (mu_slippi_menu_option(r) == option) return r;
+    return fallback;
+}
 /* The Friends row is waiting for YouGame's friend flow (the extension's app starting, EF 0x4B), not for the rows to
  * open; yg_friends_waited: that wait ended (flow there, or 20 s, or the app gone), so the row goes on as it is. */
 static int yg_wait_friends, yg_friends_waited;
@@ -1208,7 +1219,7 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
             if (yg_wait_friends) {
                 if ((flags & YG_FRIENDS_FLOW) || yg_wait_frames >= 60u * 20u || yougame_query(0x4B, NULL, 0) != 1) {
                     yg_flags = flags;
-                    auto_slot = yg_wait_slot;
+                    auto_slot = row_of_option(yg_wait_option, yg_wait_slot);
                     yg_wait_slot = -1;
                     yg_wait_friends = 0;
                     yg_friends_waited = 1;
@@ -1217,7 +1228,7 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
                 }
             } else if (flags & YG_ROWS_OPEN) {
                 yg_flags = flags;
-                auto_slot = yg_wait_slot;
+                auto_slot = row_of_option(yg_wait_option, yg_wait_slot);
                 yg_wait_slot = -1;
                 OSReport("online menu: YouGame is connected; continuing into row %d\n", auto_slot);
             }
@@ -1433,7 +1444,7 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
         /* Owner 11-21: Friends with "Launch with YouGame extension" opens YouGame's friend flow, not the connect-code
          * search, when the YouGame app is there. The launcher starts the app in the background; until its channel
          * is up, the row waits (at most 20 s), then goes on into the flow (or the code search if it never came). */
-        yg_wait_slot = mn_804A04F0.hovered_selection;
+        yg_wait_slot = mn_804A04F0.hovered_selection; yg_wait_option = mu_slippi_menu_option(yg_wait_slot);
         yg_wait_frames = 0;
         yg_wait_friends = 1;
         mn_804D6BC8.cooldown = 30;
@@ -1468,7 +1479,7 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
          * and the menu waits on the row as after 0x20, going on into it once the rows open. 0: no launcher to
          * ask (the row stays refused). */
         if (yougame_query(0x22, NULL, 0) == 1) {
-            yg_wait_slot = mn_804A04F0.hovered_selection;
+            yg_wait_slot = mn_804A04F0.hovered_selection; yg_wait_option = mu_slippi_menu_option(yg_wait_slot);
             yg_wait_frames = 0;
             mn_804D6BC8.cooldown = 30;
             sfxForward();
@@ -1501,7 +1512,7 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
         /* Ranked, Unranked or Friends while YouGame is not connected: the host runs YouGame's start
          * hook (YouGame's own small window when it is not on this computer); the menu stays on the row
          * and continues into it once YouGame is connected and the rows open. */
-        yg_wait_slot = mn_804A04F0.hovered_selection;
+        yg_wait_slot = mn_804A04F0.hovered_selection; yg_wait_option = mu_slippi_menu_option(yg_wait_slot);
         yg_wait_frames = 0;
         yg_asked = 1;
         yougame_query(0x20, NULL, 0);

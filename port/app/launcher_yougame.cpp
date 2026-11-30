@@ -71,6 +71,7 @@ std::string g_build_json = "{}";
 // The first GitHub release whose YouGame rows play in YouGame's pools: none older can be restarted into.
 const char* const kFirstYouGameRelease = "0.9.212";
 std::vector<Allowed> g_allowed;     // the builds YouGame allows, as last read
+Allowed g_listed_older;             // this build not listed: the newest listed release older than it (listed_older)
 Allowed g_behind;                    // the release to offer, version empty when none
 std::function<std::string(const Allowed&, const std::string&)> g_restart_older;
 std::function<void()> g_open_connect;   // muOpenConnect (set_open_connect)
@@ -320,10 +321,11 @@ bool newer(const std::string& a, const std::string& b) {
 Backend real_backend() {
   Backend b;
   b.behind = [] { return behind(); };
+  b.listed_older = [] { return listed_older(); };
   b.restart_older = [](const std::string& mode) {
     Allowed target;
     std::function<std::string(const Allowed&, const std::string&)> handler;
-    { std::lock_guard<std::mutex> lock(g_mutex); target = g_behind; handler = g_restart_older; }
+    { std::lock_guard<std::mutex> lock(g_mutex); target = g_behind.version.empty() ? g_listed_older : g_behind; handler = g_restart_older; }
     if (target.version.empty()) return std::string("YouGame allows this version now. Search again.");
     if (!target.restart) return std::string("That version cannot be started from here.");
     return handler ? handler(target, mode) : std::string("This launcher cannot switch versions.");
@@ -1038,10 +1040,22 @@ void refresh_allowed(const std::string& current_version, const std::wstring& exe
   // build catches up; nothing older is offered.
   bool newest = !allowed.empty();
   for (const Allowed& a : allowed) if (!newer(current_version, a.version)) newest = false;
+  // YouGame refuses a release it does not list (player reports 11-29: Ranked and Unranked said "YouGame does not
+  // list Melee Unlocked 1.0.46 yet"): the newest listed release older than this one is where its modes play now.
+  Allowed listed_older;
+  bool listed = false;
+  for (const Allowed& a : allowed) {
+    if (a.version == current_version) listed = true;
+    if (!newer(current_version, a.version) || newer(kFirstYouGameRelease, a.version)) continue;
+    if (listed_older.version.empty() || newer(a.version, listed_older.version)) listed_older = a;
+  }
+  if (listed) listed_older = Allowed{};
+  if (!listed_older.version.empty()) listed_older.restart = true;
   if (newest) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_allowed = allowed;
     g_behind = Allowed{};
+    g_listed_older = listed_older;
     return;
   }
   for (Allowed a : allowed) {
@@ -1060,6 +1074,7 @@ void refresh_allowed(const std::string& current_version, const std::wstring& exe
   // version YouGame does not list still plays: nothing is reported behind.
   (void)current_ok; (void)offer;
   g_behind = Allowed{};
+  g_listed_older = listed_older;
 }
 
 // The pool the game is told (bridge hello). Read when the launcher learns its build (refresh_allowed) and
@@ -1098,6 +1113,11 @@ bool listed_current() {
 }
 
 Allowed behind() { std::lock_guard<std::mutex> lock(g_mutex); return g_behind; }
+Allowed listed_older() {
+  // Test runs: MELEE_LAUNCHER_TEST_LISTED_OLDER=<version> shows the Play page as while YouGame has not listed this release.
+  if (std::getenv("MELEE_LAUNCHER_TEST")) if (const char* t = std::getenv("MELEE_LAUNCHER_TEST_LISTED_OLDER")) return Allowed{t, "", ""};
+  std::lock_guard<std::mutex> lock(g_mutex); return g_listed_older;
+}
 std::string file_sha256(const std::wstring& path) { return sha256_file(path); }
 
 void set_restart_older(std::function<std::string(const Allowed&, const std::string&)> handler) {
@@ -1198,6 +1218,11 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
       if (backend.behind) {
         const Allowed older = backend.behind();
         if (!older.version.empty()) result["behind"] = {{"version", older.version}, {"restart", older.restart}};
+      }
+      // This release not listed yet: the release whose YouGame modes play now, for the game's words and Start.
+      if (backend.listed_older) {
+        const Allowed older = backend.listed_older();
+        if (!older.version.empty()) result["listedOlder"] = {{"version", older.version}, {"restart", older.restart}};
       }
       // The version whose rooms the game searches ("" or absent: every release's shared key).
       if (const std::string pool = pool_now(); !pool.empty()) result["pool"] = pool;

@@ -188134,7 +188134,7 @@ index a9841632c..9f22ab616 100644
      gobjproc =
          HSD_GObj_SetupProc(GObj_Create(0, 1, 0x80), mnLanguage_8024BFE0, 0);
 diff --git a/src/melee/mn/mnmain.c b/src/melee/mn/mnmain.c
-index dc6746eee..b53251c6f 100644
+index dc6746eee..3a07df6c2 100644
 --- a/src/melee/mn/mnmain.c
 +++ b/src/melee/mn/mnmain.c
 @@ -1,4 +1,7 @@
@@ -188502,7 +188502,7 @@ index dc6746eee..b53251c6f 100644
      {
          if (mn_804A04F0.entering_menu != 0) {
              data->state = MENU_STATE_ENTER_FROM;
-@@ -1303,6 +1474,13 @@ void fn_8022AFEC(HSD_GObj* gp)
+@@ -1303,9 +1474,33 @@ void fn_8022AFEC(HSD_GObj* gp)
                  }
                  sp20[i] = temp_jobj;
              }
@@ -188516,7 +188516,35 @@ index dc6746eee..b53251c6f 100644
          }
          if ((u8) selection_changed != false) {
              /// @todo problem spot
-@@ -1357,6 +1535,10 @@ void fn_8022AFEC(HSD_GObj* gp)
++#ifdef MU_NATIVE
++            /* B-1614: the hover can name a row this menu did not build (back from YouGame Friends while signed
++             * out, the menu's kind and the global one differ for a frame): its root is NULL or past the rows
++             * read above. No hover animation for that row; the hover itself still moves. */
++            {
++                MenuKind cur_menu = mn_804A04F0.cur_menu;
++                const int to = mn_80229A04_dontinline(cur_menu, mn_804A04F0.hovered_selection);
++                const int from = mn_80229A04_dontinline(cur_menu, data2->hovered_selection);
++                if (to < option_count && sp20[to] != NULL)
++                    mn_80229F60(gp, sp20[to], mn_804A04F0.hovered_selection);
++                else
++                    OSReport("main menu: hover on row %d of %d (menu %d), not built here: no hover animation\n",
++                             to, option_count, (int) cur_menu);
++                if (from < option_count && sp20[from] != NULL)
++                    mn_8022A440(gp, sp20[from], data2->hovered_selection);
++            }
++#else
+             {
+                 MenuKind cur_menu = mn_804A04F0.cur_menu;
+                 mn_80229F60(gp,
+@@ -1320,6 +1515,7 @@ void fn_8022AFEC(HSD_GObj* gp)
+                                 cur_menu, data2->hovered_selection)],
+                             data2->hovered_selection);
+             }
++#endif
+         }
+         if ((u8) selection_changed != false) {
+             hovered_selection = mn_804A04F0.hovered_selection;
+@@ -1357,6 +1553,10 @@ void fn_8022AFEC(HSD_GObj* gp)
          final_data->description->hidden = 0;
          break;
      }
@@ -188527,7 +188555,7 @@ index dc6746eee..b53251c6f 100644
      if (var_r26 != 0) {
          data->menu_kind = mn_804A04F0.cur_menu;
      }
-@@ -1400,7 +1582,7 @@ HSD_GObj* mn_8022B3A0(u8 state)
+@@ -1400,7 +1600,7 @@ HSD_GObj* mn_8022B3A0(u8 state)
      u8 cur_menu;
      MenuKind menu_kind;
      MainMenuData* user_data;
@@ -188536,7 +188564,7 @@ index dc6746eee..b53251c6f 100644
      u8 hovered_selection;
      AnimLoopSettings* anim_loop;
      struct {
-@@ -1485,6 +1667,12 @@ HSD_GObj* mn_8022B3A0(u8 state)
+@@ -1485,6 +1685,12 @@ HSD_GObj* mn_8022B3A0(u8 state)
              mn_8022F3D8(jobj.value, 0x12, TOBJ_MASK);
              mn_8022F3D8(jobj.value, 0x13, TOBJ_MASK);
              HSD_JObjAnim(jobj.value);
@@ -188549,7 +188577,7 @@ index dc6746eee..b53251c6f 100644
              if (i == hovered_selection) {
                  HSD_JObjReqAnimAll(
                      cursor_parts[2],
-@@ -1515,7 +1703,11 @@ HSD_GObj* mn_8022B3A0(u8 state)
+@@ -1515,7 +1721,11 @@ HSD_GObj* mn_8022B3A0(u8 state)
          hover_anim = &mn_803EB438;
      } else if (user_data->menu_kind == MENU_KIND_1P &&
                 user_data->hovered_selection == SEL_1P_REG &&
@@ -188561,7 +188589,7 @@ index dc6746eee..b53251c6f 100644
      {
          hover_anim = &mn_803EB480;
      } else {
-@@ -1530,6 +1722,11 @@ HSD_GObj* mn_8022B3A0(u8 state)
+@@ -1530,6 +1740,11 @@ HSD_GObj* mn_8022B3A0(u8 state)
  
  static const Vec3 mn_803B8500 = { 0, 1, 0 };
  
@@ -188573,7 +188601,7 @@ index dc6746eee..b53251c6f 100644
  /// @brief updates menu camera rotation from the cstick
  void mn_8022BA1C(HSD_GObj* gp)
  {
-@@ -1584,6 +1781,9 @@ void mn_8022BA1C(HSD_GObj* gp)
+@@ -1584,6 +1799,9 @@ void mn_8022BA1C(HSD_GObj* gp)
          }
      }
      HSD_CObjInit(cobj, MenMain_cam);
@@ -188583,7 +188611,7 @@ index dc6746eee..b53251c6f 100644
      sp30 = mn_803B8500;
      HSD_CObjGetEyeVector(cobj, &sp48);
      HSD_CObjGetInterest(cobj, &sp18);
-@@ -1596,9 +1796,12 @@ void mn_8022BA1C(HSD_GObj* gp)
+@@ -1596,9 +1814,12 @@ void mn_8022BA1C(HSD_GObj* gp)
      PSVECScale(&sp48, &sp48, HSD_CObjGetEyeDistance(cobj));
      PSVECSubtract(&sp18, &sp48, &sp24);
      HSD_CObjSetEyePosition(cobj, &sp24);
@@ -188597,7 +188625,7 @@ index dc6746eee..b53251c6f 100644
  {
      HSD_FogSet(gobj->hsd_obj);
  }
-@@ -1628,7 +1831,7 @@ void mn_8022BD8C(void)
+@@ -1628,7 +1849,7 @@ void mn_8022BD8C(void)
      mn_804D6BB0->gxlink_prios = 0x80;
  }
  
@@ -188606,7 +188634,7 @@ index dc6746eee..b53251c6f 100644
  {
      HSD_Fog* fog = GET_FOG(mn_804D6BA8);
      if (HSD_CObjSetCurrent(GET_COBJ(gobj)) != 0) {
-@@ -1685,6 +1888,9 @@ void mn_8022BEDC(HSD_GObj* gobj)
+@@ -1685,6 +1906,9 @@ void mn_8022BEDC(HSD_GObj* gobj)
      temp_r3->gxlink_prios = 0x80;
      HSD_GObj_SetupProc(temp_r3, mn_8022BA1C, 0);
      mn_804D6BB4 = HSD_SisLib_803A611C(0, temp_r3, 7, 8, 0x80, 7, 0x80, 0);
@@ -188616,7 +188644,7 @@ index dc6746eee..b53251c6f 100644
  }
  
  GXColor* mn_8022BFBC(int arg0)
-@@ -1727,6 +1933,9 @@ int mn_8022C010(int menu_kind, int selection)
+@@ -1727,6 +1951,9 @@ int mn_8022C010(int menu_kind, int selection)
      case MENU_KIND_RULES_ITEMS:
      case MENU_KIND_RULES_STAGE:
      case MENU_KIND_NAME_ENTRY:
@@ -188626,7 +188654,7 @@ index dc6746eee..b53251c6f 100644
          return 1;
      case MENU_KIND_TOY:
          return 2;
-@@ -1996,6 +2205,57 @@ void mn_8022C4F4(HSD_GObj* gp)
+@@ -1996,6 +2223,57 @@ void mn_8022C4F4(HSD_GObj* gp)
  
  MenuFlow mn_804A04F0;
  
@@ -188684,7 +188712,7 @@ index dc6746eee..b53251c6f 100644
  static inline u8 mn_8022C7CC_inline(void)
  {
      int i;
-@@ -2164,7 +2424,11 @@ void mn_8022CC28(HSD_GObj* gp)
+@@ -2164,7 +2442,11 @@ void mn_8022CC28(HSD_GObj* gp)
          case SEL_REG_ALLSTAR:
              sfxForward();
              data = gm_GetCurrentSceneExitData();
@@ -188696,7 +188724,7 @@ index dc6746eee..b53251c6f 100644
              gm_801A4B60();
              return;
          }
-@@ -2482,9 +2746,36 @@ void mn_8022D594(HSD_GObj* gp)
+@@ -2482,9 +2764,36 @@ void mn_8022D594(HSD_GObj* gp)
              gm_801A4B60();
              break;
          case SEL_VS_TOURNAMENT:
@@ -188733,7 +188761,7 @@ index dc6746eee..b53251c6f 100644
              gm_801A4B60();
              break;
          case SEL_VS_SPECIAL:
-@@ -2596,9 +2887,20 @@ void mn_8022D7F4(HSD_GObj* gp)
+@@ -2596,9 +2905,20 @@ void mn_8022D7F4(HSD_GObj* gp)
              break;
          case SEL_1P_EVENT:
              sfxForward();
@@ -188755,7 +188783,7 @@ index dc6746eee..b53251c6f 100644
          case SEL_1P_TRAINING:
              sfxForward();
              data = gm_GetCurrentSceneExitData();
-@@ -2727,7 +3029,7 @@ void mnMain_Scene_OnFrame(void)
+@@ -2727,7 +3047,7 @@ void mnMain_Scene_OnFrame(void)
          sfxBack();
          mn_8022F268();
          gm_801603B0();
@@ -188764,7 +188792,7 @@ index dc6746eee..b53251c6f 100644
          lbMthp_8001F800();
          mn_8022EBDC();
          HSD_SisLib_803A5E70();
-@@ -2776,6 +3078,9 @@ void mnMain_Scene_OnEnter(void* user_data)
+@@ -2776,6 +3096,9 @@ void mnMain_Scene_OnEnter(void* user_data)
      *hovered_selection = data->hovered_selection;
      mn_804D6BAC = NULL;
      mn_804D6BB0 = NULL;
@@ -188774,7 +188802,7 @@ index dc6746eee..b53251c6f 100644
      if (data->load_assets != false) {
          mn_804D6BB8 = lbArchive_LoadSymbols(
              "MnMaAll", &MenMainBack_Top.joint, "MenMainBack_Top_joint",
-@@ -2924,7 +3229,19 @@ void mnMain_Scene_OnEnter(void* user_data)
+@@ -2924,7 +3247,19 @@ void mnMain_Scene_OnEnter(void* user_data)
              &MenMainCursorSs_Top.shapeanim_joint,
              "MenMainCursorSs_Top_shapeanim_joint",
  
@@ -188795,7 +188823,7 @@ index dc6746eee..b53251c6f 100644
  
          if (lbLang_IsSavedLanguageUS()) {
              HSD_SisLib_803A62A0(0, "SdMenu.usd", "SIS_MenuData");
-@@ -2944,7 +3261,7 @@ void mnMain_Scene_OnEnter(void* user_data)
+@@ -2944,7 +3279,7 @@ void mnMain_Scene_OnEnter(void* user_data)
  
      switch (data->menu_kind) {
      case MENU_KIND_EVENT:
@@ -188804,7 +188832,7 @@ index dc6746eee..b53251c6f 100644
          break;
      case MENU_KIND_MULTI_VS:
          mnHyaku_8024CD64(data->hovered_selection);
-@@ -2959,7 +3276,11 @@ void mnMain_Scene_OnEnter(void* user_data)
+@@ -2959,7 +3294,11 @@ void mnMain_Scene_OnEnter(void* user_data)
          break;
      }
      lbAudioAx_80023F28(gmMainLib_8015ECB0());
@@ -188817,7 +188845,7 @@ index dc6746eee..b53251c6f 100644
  }
  
  char null_terminator[1] = "\0";
-@@ -3043,3 +3364,48 @@ void mn_8022EBDC(void)
+@@ -3043,3 +3382,48 @@ void mn_8022EBDC(void)
  /// fn_8022F538\n"); } void mn_8022FB88() { OSPanic(__FILE__, __LINE__, "not
  /// implemented: mn_8022FB88\n"); } void mn_8022FD18() { OSPanic(__FILE__,
  /// __LINE__, "not implemented: mn_8022FD18\n"); }

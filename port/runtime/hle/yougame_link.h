@@ -137,6 +137,7 @@ void set_menu_service(int service);
 int menu_service();
 // Launcher only: YouGame is on another (older) release than this build. Asks the launcher again
 // (a local answer, under 2 s). Empty when this build is allowed or nothing is known.
+std::string listed_older_version();   // this release not listed yet: the listed one whose YouGame modes play (launcher)
 std::string behind_version_now(bool* can_restart = nullptr);   // can_restart: the launcher can start that release
 // Asks the launcher to start that release once this game closes, in `mode` ("ranked" or "direct").
 bool restart_older(const std::string& mode, std::string* error);

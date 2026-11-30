@@ -76,6 +76,17 @@ int main() {
   p = poll(0x10, 128, 128);
   check(p.stick_x == 0 && p.stick_y == 0, "first plugged in with the stick held: neutral is the centre");
 
+  // A modded controller whose triggers rest part way down (shortened or removed springs, 11-29 report: L 110,
+  // R 119 untouched, no digital press): that is its rest, as on a console and in Dolphin, so it reads 0, not a
+  // trigger held all the time.
+  for (auto& o : g_rest_origin) o = Origin{};
+  poll(0x00, 128, 128);
+  p = poll(0x10, 128, 128, 110);
+  p = poll(0x10, 128, 128, 110);
+  check(p.trig_l == 0, "a trigger resting at 110 (no digital press) reads 0");
+  p = poll(0x10, 128, 128, 200);
+  check(p.trig_l == 90, "that trigger pressed further reads from its rest");
+
   // PADRecalibrate at rest still re-reads the neutral.
   gcadapter_recalibrate(0);
   p = poll(0x10, 120, 140);

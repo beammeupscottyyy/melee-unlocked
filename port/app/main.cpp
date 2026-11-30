@@ -2053,6 +2053,22 @@ static int melee_main(int argc, char** argv) {
       if (!ok) host::options.open_mode.clear();
       continue;
     }
+    // The launcher's Join on a public lobby (the same board as the Lobbies page): YouGame Friends, then that host's
+    // lobby once this player's own is open (slippi::arena::join_when_open, as the Lobbies page's pick does).
+    if (a == "--join-lobby") {
+      const std::string code = next();
+      if (code.empty() || code.size() > 16 || code.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#") != std::string::npos) return 2;
+      host::options.open_mode = "friends";
+      slippi::arena::join_when_open(code);
+      continue;
+    }
+    if (a == "--public-lobby") {   // the launcher's Create room: YouGame Friends, this Lobby listed for 1 2v2, 2 3v3, 3 FFA
+      const int want = std::atoi(next());
+      if (want < 1 || want > 3) return 2;
+      host::options.open_mode = "friends";
+      slippi::arena::public_when_open(want);
+      continue;
+    }
     if (a == "--launcher-room") {
       launcher_room_invite = next();
       if (launcher_room_invite.size() < 6 || launcher_room_invite.size() > 12 ||

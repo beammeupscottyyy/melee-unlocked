@@ -49,6 +49,10 @@ template <class IO, class Pad> inline void gamepad(IO& io, const Pad& pad) {
   io.AddKeyEvent(ImGuiKey_GamepadDpadDown, (pad.button & 4) || pad.stick_y < -40);
   io.AddKeyEvent(ImGuiKey_GamepadDpadLeft, (pad.button & 1) || pad.stick_x < -40);
   io.AddKeyEvent(ImGuiKey_GamepadDpadRight, (pad.button & 2) || pad.stick_x > 40);
+  // L and R (a click or a firm press): the SHFFL panel's pages (11-29 report: "the L/R to change pages doesn't work",
+  // they never reached the overlay).
+  io.AddKeyEvent(ImGuiKey_GamepadL1, (pad.button & 0x40) || pad.trig_l > 170);
+  io.AddKeyEvent(ImGuiKey_GamepadR1, (pad.button & 0x20) || pad.trig_r > 170);
 }
 inline void configure(ImGuiIO& io) {
   navigation(io, false);

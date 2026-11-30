@@ -33,6 +33,7 @@
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "crypt32.lib")
 #include <wincrypt.h>
+#include <bcrypt.h>
 #pragma comment(lib, "shlwapi.lib")
 
 #include <algorithm>
@@ -41,6 +42,10 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include <cmath>
+#include <cwchar>
+#include <ctime>
+#include <cstring>
 
 #pragma comment(lib, "msimg32.lib")
 
@@ -63,6 +68,7 @@ Data preview_data() {
   d.me_matches = 24; d.me_wins = 14; d.me_losses = 10; d.me_label = L"Gold";
   d.me_history = {1440, 1452, 1447, 1466, 1471, 1460, 1478, 1490, 1486, 1499, 1493, 1505, 1512, 1504, 1511, 1520};
   d.players = {
+    {L"Hero88go", L"hero88go", 9, false, true, 1180, 0},   // a tagged row (DEV), matched by username like the live list
     {L"Kirbo", L"KIRB#221", 20, true, true, 1611, 0}, {L"Lucky Duck", L"DUCK#7", 16, false, true, 1388, 1},
     {L"Sandy", L"SAND#40", 12, true, true, -1, 0}, {L"knee", L"KNEE#1", 0, false, false, 1702, 0},
     {L"Pichu4L", L"PICH#88", 24, false, false, 1204, 2}, {L"wavedash_wendy", L"WEND#31", 9, true, false, 1459, 0},
@@ -185,6 +191,10 @@ const char kMainsWorld[] = "player-mains";
 void trace(const char* fmt, int a = 0, int b = 0, int c = 0);
 std::mutex g_mains_mx;
 std::map<std::string, int> g_mains;     // username -> first main
+std::map<std::string, int> g_seen_mains;   // lower-case name or code -> last character in your replays (set_seen_mains)
+std::map<std::string, int> g_playing;      // username -> the character they are playing now (playing:<user>, fresh only)
+std::function<int()> g_playing_probe;      // set_playing_probe
+int g_playing_mine = -1;                   // what this launcher last shared (-1 nothing)
 std::string g_my_username;              // YouGame's username for you ("friend": "you")
 std::atomic<bool> g_mains_busy{false}, g_mains_dirty{true};
 std::atomic<ULONGLONG> g_mains_next{0};
@@ -256,6 +266,32 @@ bool visit_mains_world(bool staging, const std::string& version) {
         const int ch = e.value()[0].get<int>(); if (ch >= 0 && ch < 26) seen[lower(e.key().substr(5))] = ch;
       }
       std::string me; { std::lock_guard<std::mutex> lock(g_mains_mx); me = lower(g_my_username); }
+      // Signed in through the app, the list's own row may carry no username: the account's code is the same key,
+      // so your last character still reaches everyone's list (it was never written then).
+      if (me.empty()) me = lower(launcher::yougame::account().code);
+      // Playing now: playing:<user> = [character, unix seconds], fresh for 15 minutes (a match is shorter).
+      std::map<std::string, int> playing;
+      const long long unix_now = (long long)std::time(nullptr);
+      if (st.is_object()) for (auto e = st.begin(); e != st.end(); ++e) {
+        if (e.key().rfind("playing:", 0) != 0 || !e.value().is_array() || e.value().size() < 2) continue;
+        if (!e.value()[0].is_number_integer() || !e.value()[1].is_number_integer()) continue;
+        const int ch = e.value()[0].get<int>(); const long long at = e.value()[1].get<long long>();
+        if (ch >= 0 && ch < 26 && unix_now - at < 15 * 60 && at - unix_now < 60) playing[lower(e.key().substr(8))] = ch;
+      }
+      if (!me.empty()) {
+        const int now_ch = g_playing_mine;
+        const std::string key = "playing:" + me;
+        const json want = now_ch >= 0 ? json::array({now_ch, unix_now}) : json::array();
+        const json have = st.is_object() && st.count(key) ? st[key] : json();
+        if (have != want && !(now_ch < 0 && (have.is_null() || (have.is_array() && have.empty())))) {
+          const std::string out = json{{"t", "set"}, {"d", {{key, want}}}, {"id", 2}}.dump();
+          if (WinHttpWebSocketSend(ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (PVOID)out.data(), (DWORD)out.size()) == NO_ERROR)
+            for (int i = 0; i < 20 && receive(msg); ++i) { const json m = json::parse(msg, nullptr, false); if (m.is_object() && m.value("t", std::string()) == "ack") break; }
+          trace("playing: shared %d", now_ch);
+        }
+        if (now_ch >= 0) playing[me] = now_ch; else playing.erase(me);
+      }
+      { std::lock_guard<std::mutex> lock(g_mains_mx); g_playing = std::move(playing); }
       const std::vector<int> mine = my_mains();
       if (!me.empty() && !mine.empty()) {
         const std::string key = "main:" + me;
@@ -277,10 +313,133 @@ bool visit_mains_world(bool staging, const std::string& version) {
   WinHttpCloseHandle(s);
   return ok;
 }
+// ---------------------------------------------------------------------------------------------- the lobby board
+// The game's public lobbies (its online menu's Lobbies page) are listed on one YouGame room, "the board", where
+// each host sends a listing every 3 s: what it plays, how many are in, its code, its name, its room. The launcher
+// reads the same board so both show the same lobbies with the same names (owner 11-29: "it needs to be the same
+// info on all pages, launcher, in game"). The board takes the game's own key, which the game writes beside itself
+// (User/lobby-board.txt) the first time it goes online; until then the launcher has no board to read.
+std::mutex g_board_mx;
+std::wstring g_board_file;
+std::string g_join_lobby;          // the board lobby Join was pressed on (the host's code)
+std::vector<Room> g_board;          // the last read
+ULONGLONG g_board_next = 0;
+std::string board_room() {          // slippi::arena::arena_by_code_room("MU#PUBLIC")
+  uint64_t h = 1469598103934665603ull;
+  for (char c : std::string("MU#PUBLIC")) { h ^= (uint8_t)std::toupper((unsigned char)c); h *= 1099511628211ull; }
+  static const char kDigits[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+  std::string room = "mu";
+  for (int i = 0; i < 10; ++i) { room += kDigits[h % 36]; h /= 36; }
+  return room;
+}
+std::string b64_decode(const std::string& in) {
+  static const std::string k = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out; uint32_t acc = 0; int bits = 0;
+  for (char c : in) { const size_t v = k.find(c); if (v == std::string::npos) continue; acc = acc << 6 | (uint32_t)v; bits += 6; if (bits >= 8) { bits -= 8; out.push_back((char)(acc >> bits)); } }
+  return out;
+}
+// The board's listing message (slippi_arena.cpp kListing = 21): want, players, then code, name and room, each a
+// length byte and its text. A Room as the launcher lists it, or false.
+bool board_listing(const std::string& b, Room* x) {
+  if (b.size() < 3 || (uint8_t)b[0] != 21) return false;
+  const int want = (uint8_t)b[1], players = (uint8_t)b[2];
+  size_t at = 3; std::string f[3];
+  for (auto& s : f) { if (at >= b.size()) return false; const size_t k = (uint8_t)b[at++]; if (at + k > b.size()) return false; s = b.substr(at, k); at += k; }
+  const int size = want == 1 ? 2 : want == 2 ? 3 : want == 3 ? 6 : 0;   // slippi_arena.cpp team_size
+  if (!size || f[0].empty()) return false;
+  x->code = wide(f[0]);                                                  // the host's code: Join goes to them
+  x->name = wide((f[1].empty() ? f[0] : f[1]) + "'s lobby");            // as the game's Lobbies page says it
+  x->host = wide(f[1]); x->rules = wide(want == 1 ? "2v2" : want == 2 ? "3v3" : "Free-for-all");
+  x->mode = want == 3 ? 2 : 1; x->size = size; x->players = players;
+  return true;
+}
+// One read: about 4 s on the board (a listing comes every 3 s from each lobby), then away.
+std::vector<Room> read_board(const std::string& version) {
+  std::vector<Room> out;
+  std::wstring file; { std::lock_guard<std::mutex> lk(g_board_mx); file = g_board_file; }
+  std::string key;
+  if (!file.empty()) if (FILE* f = _wfopen(file.c_str(), L"rb")) { char buf[128] = {}; if (std::fgets(buf, sizeof buf, f)) key = buf; std::fclose(f); }
+  while (!key.empty() && (key.back() == '\n' || key.back() == '\r')) key.pop_back();
+  if (key.empty() || key.size() > 64) { trace("board: no key yet"); return out; }
+  const std::string room = board_room();
+  const json ask = {{"type", "mpTicket"}, {"queue", "private"}, {"room", room}, {"players", 8},
+                    {"lobby", {{"version", 1}, {"minPlayers", 2}, {"maxLocalPlayers", 1}, {"compatibility", key}}}};
+  json t;
+  try { t = json::parse(launcher::yougame::sdk_request(ask.dump(), version, 10000), nullptr, false); }
+  catch (const std::exception&) { trace("board: ticket refused"); return out; }
+  const std::string url = str(t, "url"), ticket = str(t, "ticket");
+  if (url.rfind("https://", 0) != 0 || ticket.empty()) { trace("board: no ticket"); return out; }
+  std::string host = url.substr(8); if (const size_t sl = host.find('/'); sl != std::string::npos) host.resize(sl);
+  const std::wstring path = wide("/room/" + room + "?ticket=" + url_part(ticket));
+  HINTERNET s = WinHttpOpen(L"MeleeUnlocked launcher", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!s) return out;
+  WinHttpSetTimeouts(s, 5000, 5000, 5000, 1500);
+  HINTERNET c = WinHttpConnect(s, wide(host).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+  HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+  HINTERNET ws = nullptr;
+  if (r && WinHttpSetOption(r, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) &&
+      WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr))
+    ws = WinHttpWebSocketCompleteUpgrade(r, 0);
+  if (r) WinHttpCloseHandle(r);
+  if (ws) {
+    const ULONGLONG until = GetTickCount64() + 4000;
+    std::vector<char> buf(64 * 1024); std::string msg;
+    while (GetTickCount64() < until) {
+      DWORD n = 0; WINHTTP_WEB_SOCKET_BUFFER_TYPE type{};
+      if (WinHttpWebSocketReceive(ws, buf.data(), (DWORD)buf.size(), &n, &type) != NO_ERROR) break;
+      if (type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) break;
+      msg.append(buf.data(), n);
+      if (type != WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE && type != WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE) continue;
+      const json m = json::parse(msg, nullptr, false); msg.clear();
+      if (!m.is_object() || str(m, "t") != "msg" || !m.count("d") || !m["d"].is_object() || str(m["d"], "kind") != "mu-arena") continue;
+      const std::string raw = b64_decode(str(m["d"], "b"));
+      if (raw.size() < 5) continue;
+      const size_t len = ((size_t)(uint8_t)raw[0] << 8) | (uint8_t)raw[1];
+      Room x;
+      if (!board_listing(raw.substr(2, len), &x)) continue;
+      bool known = false;
+      for (Room& k : out) if (k.code == x.code) { k = x; known = true; }
+      if (!known) out.push_back(x);
+    }
+    WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+    WinHttpCloseHandle(ws);
+  }
+  if (c) WinHttpCloseHandle(c);
+  WinHttpCloseHandle(s);
+  trace("board: %d lobbies", (int)out.size());
+  return out;
+}
+// Every round: the board's lobbies listed first, at most one read every 20 s. YouGame's own list names no host,
+// so its nameless rooms are left out once the board answers (they are not lobbies the game can show).
+void merge_board(Data& d, const std::string& version) {
+  const ULONGLONG now = GetTickCount64();
+  if (now >= g_board_next) {
+    g_board_next = now + 20000;
+    std::vector<Room> got = read_board(version);
+    std::lock_guard<std::mutex> lk(g_board_mx); g_board = std::move(got);
+  }
+  std::lock_guard<std::mutex> lk(g_board_mx);
+  if (g_board.empty()) return;
+  d.rooms.erase(std::remove_if(d.rooms.begin(), d.rooms.end(), [](const Room& r) { return r.host.empty() && r.name.rfind(L"Room ", 0) == 0; }), d.rooms.end());
+  d.rooms.insert(d.rooms.begin(), g_board.begin(), g_board.end());
+  // Who hosts one (owner 11-29: "show me In a party instead of in a match", with ask to join): their row says it.
+  auto low = [](std::wstring s) { for (auto& c : s) c = (wchar_t)towlower(c); return s; };
+  for (Player& p : d.players)
+    for (const Room& b : g_board)
+      if (!b.host.empty() && (low(b.host) == low(p.name) || low(b.host) == low(p.code))) { p.party = b.code; break; }
+}
 void publish_view();
 // From the worker, every round: a visit when due (first open, every 5 minutes, or your mains changed), never blocking it.
 void maybe_visit_mains(bool staging, const std::string& version) {
   const ULONGLONG now = GetTickCount64();
+  if (g_playing_probe) {
+    static ULONGLONG asked = 0;
+    if (now - asked > 10000) {
+      asked = now;
+      const int ch = g_playing_probe();
+      if (ch != g_playing_mine) { g_playing_mine = ch; g_mains_dirty = true; trace("playing: now %d", ch); }
+    }
+  }
   if (g_mains_busy || (!g_mains_dirty && now < g_mains_next)) return;
   if (!launcher::yougame::app::running(staging) && !launcher::yougame::account().signed_in) return;
   g_mains_busy = true; g_mains_dirty = false;
@@ -694,6 +853,7 @@ void work(std::string version) {
       if (!any) next_app = now + (retry_s ? (ULONGLONG)retry_s * 1000 : kBackoff);
       if (!any && retry_s) next_round = std::min(next_round, next_app);
     }
+    merge_board(l.data, version);
     trace("round: publish lobby %d", l.lobby);
     publish(l);
     maybe_visit_mains(staging, version);
@@ -728,12 +888,26 @@ Data data_raw() {
   Data d; { std::lock_guard<std::mutex> lock(g_live_mx); d = g_live_state.data; }
   const std::vector<int> mine = my_mains(); d.me.main = mine.empty() ? -1 : mine.front();
   std::lock_guard<std::mutex> lock(g_mains_mx);
-  for (auto& p : d.players) if (p.main < 0) { std::string u; for (wchar_t c : p.code) u += (char)std::tolower((int)(c < 128 ? c : '?')); auto it = g_mains.find(u); if (it != g_mains.end()) p.main = it->second; }
+  auto low = [](const std::wstring& w) { std::string u; for (wchar_t c : w) u += (char)std::tolower((int)(c < 128 ? c : '?')); return u; };
+  for (auto& p : d.players) {
+    if (p.in_match) {   // in a match: the character they are playing now, when their launcher shares it
+      auto now_it = g_playing.find(low(p.code));
+      if (now_it != g_playing.end()) { p.main = now_it->second; continue; }
+    }
+    if (p.main >= 0) continue;
+    auto it = g_mains.find(low(p.code));   // their pick or last character, from their own launcher
+    if (it != g_mains.end()) { p.main = it->second; continue; }
+    // else their last character in your own replays, by code, then by name (owner 11-29)
+    it = g_seen_mains.find(low(p.code)); if (it == g_seen_mains.end()) it = g_seen_mains.find(low(p.name));
+    if (it != g_seen_mains.end()) p.main = it->second;
+  }
   return d;
 }
 // Live games most watched first everywhere: the featured match (LIVE bar, Spectate) is the one most people watch.
 Data data() {
   Data d = data_raw();
+  // Higher ranks on top, then the unranked (owner 11-29); the list keeps friends in their own group.
+  std::stable_sort(d.players.begin(), d.players.end(), [](const Player& x, const Player& y) { return x.rating > y.rating; });
   std::stable_sort(d.live.begin(), d.live.end(), [](const Live& a, const Live& b) { return a.viewers > b.viewers; });
   // You, first in the Online list while signed in, with the launcher open whether or not the game is (YouGame lists
   // players only while their game is open, owner 11-27: "I want to see myself here"). Counted in Online then.
@@ -756,13 +930,20 @@ int dpi() { return g_exact_px ? 96 : g_fit_dpi ? g_fit_dpi : g_window ? GetDpiFo
 int S(int n) { return MulDiv(n, dpi(), 96); }
 RECT rc(int x, int y, int w, int h) { return RECT{x, y, x + w, y + h}; }
 
-const COLORREF C_BG_TOP = RGB(0x17, 0x1F, 0x30), C_BG_BOT = RGB(0x11, 0x18, 0x25), C_PANEL = RGB(0x19, 0x21, 0x31),
-               C_SEP = RGB(0x22, 0x2B, 0x42), C_TEXT = RGB(0xE7, 0xEC, 0xF5), C_DIM = RGB(0x8D, 0x9B, 0xB5),
-               C_FAINT = RGB(0x66, 0x74, 0x8E), C_BTN = RGB(0x21, 0x2B, 0x42), C_BTN_BORDER = RGB(0x35, 0x41, 0x5F),
-               C_BTN_HOT = RGB(0x2A, 0x36, 0x52), C_FIELD = RGB(0x0E, 0x15, 0x22), C_FIELD_BORDER = RGB(0x2B, 0x36, 0x52),
-               C_OK = RGB(0x5A, 0xC8, 0x8A), C_AMBER = RGB(0xE5, 0xA8, 0x4A), C_CHIP = RGB(0x26, 0x30, 0x4A),
-               C_CHIP_TEXT = RGB(0xC8, 0xD2, 0xE6), C_WATCH = RGB(0xCD, 0xB8, 0xFF), C_LIVE_BG = RGB(0x5A, 0x1F, 0x26),
-               C_LIVE = RGB(0xFF, 0x8F, 0x8F), C_FRIEND = RGB(0x9F, 0x71, 0xF1);
+// The navy ones take the launcher colour with the Melee look's "Color the whole launcher" (launcher_theme.h).
+#define C_BG_TOP launcher::theme::surface(RGB(0x17, 0x1F, 0x30))
+#define C_BG_BOT launcher::theme::surface(RGB(0x11, 0x18, 0x25))
+#define C_PANEL launcher::theme::surface(RGB(0x19, 0x21, 0x31))
+#define C_SEP launcher::theme::surface(RGB(0x22, 0x2B, 0x42))
+#define C_DIM launcher::theme::surface(RGB(0x8D, 0x9B, 0xB5))
+#define C_FAINT launcher::theme::surface(RGB(0x66, 0x74, 0x8E))
+#define C_BTN launcher::theme::surface(RGB(0x21, 0x2B, 0x42))
+#define C_BTN_BORDER launcher::theme::surface(RGB(0x35, 0x41, 0x5F))
+#define C_BTN_HOT launcher::theme::surface(RGB(0x2A, 0x36, 0x52))
+#define C_FIELD launcher::theme::surface(RGB(0x0E, 0x15, 0x22))
+#define C_FIELD_BORDER launcher::theme::surface(RGB(0x2B, 0x36, 0x52))
+#define C_CHIP launcher::theme::surface(RGB(0x26, 0x30, 0x4A))
+const COLORREF C_TEXT = RGB(0xE7, 0xEC, 0xF5), C_OK = RGB(0x5A, 0xC8, 0x8A), C_AMBER = RGB(0xE5, 0xA8, 0x4A), C_CHIP_TEXT = RGB(0xC8, 0xD2, 0xE6), C_WATCH = RGB(0xCD, 0xB8, 0xFF), C_LIVE_BG = RGB(0x5A, 0x1F, 0x26), C_LIVE = RGB(0xFF, 0x8F, 0x8F), C_FRIEND = RGB(0x9F, 0x71, 0xF1);
 const COLORREF kTierColor[6] = {RGB(0xD9, 0x90, 0x63), RGB(0xC9, 0xD2, 0xDC), RGB(0xF0, 0xC2, 0x4A),
                                 RGB(0x5F, 0xD8, 0xC8), RGB(0x77, 0xBA, 0xF2), RGB(0xFF, 0xC8, 0x57)};
 const wchar_t* kTierName[6] = {L"Bronze", L"Silver", L"Gold", L"Platinum", L"Diamond", L"Challenger"};
@@ -974,16 +1155,15 @@ void online_list(HDC dc, const Data& d, RECT p) {
     int nx = x0 + S(38), ny = y + (lines == 3 ? S(4) : S(4));
     if (q.friend_) { text(dc, kFriend, rc(nx, ny, S(16), S(18)), g_f.icon_small, C_FRIEND); nx += S(18); }
     const std::wstring shown = q.you ? q.name + L" (you)" : q.name;
-    const bool dev = is_dev(q);
-    const int devW = dev ? S(30) : 0;
+    const NameTag* tag = tag_of(q);
+    const int tagW = tag ? width_of(dc, g_f.tiny, tag->word) + S(10) + (int)tag_lead(*tag, S(14)) : 0, devW = tag ? tagW + S(4) : 0;
     text(dc, shown, RECT{nx, ny, nameR - devW, ny + S(18)}, g_f.name, C_TEXT);
-    if (dev) {   // a small DEV pill right after the name
-      const int px = std::min(nx + width_of(dc, g_f.name, shown) + S(5), nameR - S(26));
-      fill(dc, rc(px, ny + S(2), S(26), S(14)), RGB(0x63, 0x75, 0xF0), 4);
-      text(dc, L"DEV", rc(px, ny + S(2), S(26), S(14)), g_f.tiny, RGB(0xFF, 0xFF, 0xFF), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (tag) {   // the tag right after the name, centred on the name's line (owner 11-29)
+      const int px = std::min(nx + width_of(dc, g_f.name, shown) + S(5), nameR - tagW);
+      draw_tag(dc, rc(px, ny + S(2), tagW, S(14)), *tag, g_f.tiny, C_BG_BOT);
     }
     const int t = tier_of(q.rating);
-    runs(dc, {{q.in_match ? L"In match" : L"Online", g_f.sm, q.in_match ? C_AMBER : C_OK}, {L" \u00B7 ", g_f.sm, C_DIM},
+    runs(dc, {{!q.party.empty() ? L"In a party" : q.in_match ? L"In match" : L"Online", g_f.sm, !q.party.empty() ? C_OK : q.in_match ? C_AMBER : C_OK}, {L" \u00B7 ", g_f.sm, C_DIM},
               {t >= 0 ? kTierName[t] : L"No rank yet", g_f.sm, t >= 0 ? kTierColor[t] : RGB(0xAE, 0xB8, 0xC8)}}, x0 + S(38), ny + S(18), S(16), nameR);
     if (q.build) text(dc, kBuildName[q.build], RECT{x0 + S(38), ny + S(34), nameR, ny + S(50)}, g_f.sm, kBuildColor[q.build]);
     if (q.in_match && !q.you) {
@@ -1280,6 +1460,13 @@ void act(int a, int arg) {
     case A_CODE_JOIN: case A_ROOM: {   // YouGame's own invite link: YouGame starts the game into that room
       std::wstring code;
       if (a == A_ROOM && arg >= 0 && arg < (int)d.rooms.size()) code = d.rooms[arg].code;
+      // A lobby from the board (its code is the host's, NAME#123): the game goes to it, as its Lobbies page does.
+      if (a == A_ROOM && code.find(L'#') != std::wstring::npos) {
+        if (repeat_press()) return;
+        { std::lock_guard<std::mutex> lk(g_board_mx); g_join_lobby = std::string(code.begin(), code.end()); }
+        if (g_cb.play) g_cb.play(5);
+        toast(L"Starting the game..."); return;
+      }
       if (a == A_CODE_JOIN && g_code) { wchar_t b[32] = {}; GetWindowTextW(g_code, b, 31); code = b; }
       if (code.empty()) { toast(L"Type a room code first."); return; }
       code = room_code(code);
@@ -1416,13 +1603,221 @@ void draw_stock(HDC dc, int main, int x, int y, int px) {
 }
 int tier_of_rating(int rating) { return tier_of(rating); }
 // Owner 11-29: "add dev tag to my name", "only for me, nobody can spoof my username": YouGame's own username for
-// the row (unique, from YouGame's server), never the display name a player chooses.
-bool is_dev(const Player& p) {
+// the row (unique, from YouGame's server: Player::code), never the display name a player chooses.
+namespace {
+enum TagStyle { TAG_RAINBOW_TEXT = 5, TAG_RAINBOW_OUTLINE = 6, TAG_SHINE = 7, TAG_RAINBOW_SOFT = 14, TAG_PURPLE_PINK = 15,
+                TAG_RAINBOW_CAPSULE = 68, TAG_SPIN_BORDER = 86, TAG_RED = 100, TAG_HEART_PURPLE = 123, TAG_PURPLE_RAINBOW_GEAR = 207 };
+// Holders by the SHA-256 of "mu-tag:" + their lowercase YouGame username: the tag cannot be taken by a display
+// name, and the public source names nobody.
+struct TagHolder { const char* fingerprint; NameTag tag; };
+const TagHolder kTags[] = {
+  {"641a5b9b9a639d82d558c625c785cdec367c609fd1c0d0f63bae5dd980244c2b", {L"DEV", TAG_PURPLE_RAINBOW_GEAR}},   // his pick
+  {"51a0828c01ca3d10770cf08e83c4efdaf718c2b2b193fa974bd4c8e7495a6cff", {L"DEV", TAG_HEART_PURPLE}},   // her pick: heart, purple
+};
+std::string tag_fingerprint(const std::string& username) {
+  const std::string text = "mu-tag:" + username;
+  BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE hash = nullptr; std::string out;
+  if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return out;
+  unsigned char bytes[32];
+  if (BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) >= 0) {
+    if (BCryptHashData(hash, (PUCHAR)text.data(), (ULONG)text.size(), 0) >= 0 && BCryptFinishHash(hash, bytes, sizeof bytes, 0) >= 0)
+      for (auto b : bytes) { out += "0123456789abcdef"[b >> 4]; out += "0123456789abcdef"[b & 15]; }
+    BCryptDestroyHash(hash);
+  }
+  BCryptCloseAlgorithmProvider(alg, 0);
+  return out;
+}
+std::string row_username(const Player& p) {
   std::string u;
   if (p.you) { std::lock_guard<std::mutex> lock(g_mains_mx); u = g_my_username; }
-  else u = narrow_ascii(p.code);
+  // Your own row signed in through the YouGame app may have no saved username (owner 11-29: no DEV on his own row):
+  // its name then. Only your own row, which only your own launcher shows; everyone else's by username.
+  if (u.empty() && p.you) u = narrow_ascii(p.name);
+  if (u.empty() && !p.you) u = narrow_ascii(p.code);
   for (auto& c : u) c = (char)std::tolower((unsigned char)c);
-  return u == "hero88go";
+  return u;
+}
+}  // namespace
+const NameTag* tag_of(const Player& p) {
+  const std::string u = row_username(p);
+  if (u.empty()) return nullptr;
+  static std::mutex mx; static std::map<std::string, std::string> seen;   // username -> fingerprint (painted often)
+  std::string fp;
+  { std::lock_guard<std::mutex> lock(mx); auto it = seen.find(u); if (it != seen.end()) fp = it->second; else fp = seen[u] = tag_fingerprint(u); }
+  for (const auto& t : kTags) if (fp == t.fingerprint) return &t.tag;
+  return nullptr;
+}
+bool is_dev(const Player& p) { const NameTag* t = tag_of(p); return t && std::wcscmp(t->word, L"DEV") == 0; }
+
+// The tag's looks (owner 11-29 shortlist from the styles page, numbers as on that page). Each holder has one;
+// test runs show any with MELEE_LAUNCHER_TEST_TAG_STYLE, to put them side by side.
+namespace {
+int tag_style(int own) {
+  static const int s = [] {
+    if (std::getenv("MELEE_LAUNCHER_TEST")) if (const char* t = std::getenv("MELEE_LAUNCHER_TEST_TAG_STYLE")) return std::atoi(t);
+    return 0;
+  }();
+  return s ? s : own;
+}
+Gdiplus::Color argb(uint32_t rgb, int a = 255) { return Gdiplus::Color((BYTE)a, (BYTE)(rgb >> 16), (BYTE)(rgb >> 8), (BYTE)rgb); }
+void tag_path(Gdiplus::GraphicsPath& p, float x, float y, float w, float h, float r) {
+  const float d = std::min({r * 2, w, h});
+  if (d <= 0.5f) { p.AddRectangle(Gdiplus::RectF(x, y, w, h)); return; }
+  p.AddArc(x, y, d, d, 180, 90); p.AddArc(x + w - d, y, d, d, 270, 90);
+  p.AddArc(x + w - d, y + h - d, d, d, 0, 90); p.AddArc(x, y + h - d, d, d, 90, 90); p.CloseFigure();
+}
+// A horizontal band of colours repeating every `period` px, slid by `shift` px (the CSS flowing gradients).
+std::unique_ptr<Gdiplus::LinearGradientBrush> band(const uint32_t* cols, int n, float x, float period, float shift) {
+  auto br = std::make_unique<Gdiplus::LinearGradientBrush>(Gdiplus::PointF(x, 0), Gdiplus::PointF(x + period, 0), argb(cols[0]), argb(cols[n - 1]));
+  std::vector<Gdiplus::Color> c(n); std::vector<Gdiplus::REAL> at(n);
+  for (int i = 0; i < n; ++i) { c[i] = argb(cols[i]); at[i] = (Gdiplus::REAL)i / (n - 1); }
+  br->SetInterpolationColors(c.data(), at.data(), n);
+  br->SetWrapMode(Gdiplus::WrapModeTile);
+  br->TranslateTransform(-shift, 0, Gdiplus::MatrixOrderAppend);
+  return br;
+}
+const uint32_t kRainbow[] = {0xFF5F6D, 0xFFC371, 0xF9F871, 0x5EE7A0, 0x5BC0FF, 0xA17BFF, 0xFF5FD2, 0xFF5F6D};
+uint32_t mixc(uint32_t a, uint32_t b, double t) {
+  auto ch = [&](int s) { return (uint32_t)std::lround(((a >> s) & 255) + ((((b >> s) & 255) - (double)((a >> s) & 255)) * t)) << s; };
+  return ch(16) | ch(8) | ch(0);
+}
+}  // namespace
+bool tag_animating() { return true; }   // every shortlisted look moves
+double tag_lead(const NameTag& t, double h) {
+  const int s = tag_style(t.style);
+  return s == TAG_HEART_PURPLE || s == TAG_PURPLE_RAINBOW_GEAR ? h * 0.72 : 0;
+}
+bool tag_beside_badge() {
+  static const bool b = [] {
+    if (std::getenv("MELEE_LAUNCHER_TEST")) if (const char* t = std::getenv("MELEE_LAUNCHER_TEST_TAG_PLACE")) return std::strcmp(t, "badge") == 0;
+    return false;
+  }();
+  return b;
+}
+void draw_tag(HDC dc, RECT r, const NameTag& nt, HFONT f, COLORREF bgc) {
+  using namespace Gdiplus;
+  const wchar_t* tag = nt.word;
+  const int style = tag_style(nt.style);
+  const float x = (float)r.left, y = (float)r.top, w = (float)(r.right - r.left), h = (float)(r.bottom - r.top);
+  const double t = (double)(GetTickCount64() % 3600000ull) / 1000.0;
+  const uint32_t bg = (uint32_t)GetRValue(bgc) << 16 | (uint32_t)GetGValue(bgc) << 8 | GetBValue(bgc);
+  const uint32_t purple = 0x9363D6;
+  const float rad = style == TAG_RAINBOW_CAPSULE ? h / 2 : h * 0.29f, edge = std::max(1.0f, h / 9.5f);
+  Graphics g(dc); g.SetSmoothingMode(SmoothingModeAntiAlias); g.SetPixelOffsetMode(PixelOffsetModeHalf);
+  g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+  GraphicsPath outer; tag_path(outer, x, y, w, h, rad);
+  GraphicsPath ring; tag_path(ring, x + edge / 2, y + edge / 2, w - edge, h - edge, std::max(0.0f, rad - edge / 2));   // an outline's centre line
+  std::unique_ptr<Brush> text(new SolidBrush(argb(0xE8DCFF)));
+  switch (style) {
+    case TAG_RAINBOW_TEXT: {   // no box: the word itself in a flowing rainbow
+      text = band(kRainbow, 8, x, w * 2, (float)std::fmod(t / 3.0, 1.0) * w * 2);
+      break;
+    }
+    case TAG_RAINBOW_OUTLINE: case TAG_RAINBOW_CAPSULE: {
+      auto br = band(kRainbow, 8, x, w * 2, (float)std::fmod(t / 3.0, 1.0) * w * 2);
+      Pen pen(br.get(), edge); g.DrawPath(&pen, &ring);
+      break;
+    }
+    case TAG_PURPLE_RAINBOW_GEAR: {
+      // His pick (page 7): a purple-leaning rainbow drifting (4 s) and a turning gear. Every 45 s window may, for its
+      // last 8 s, blend into page 10 (a gold flash), 5 (the soft full rainbow) or 6 (the plain purple rainbow); about
+      // one window in six sweeps a shine once (owner: "an extremely rare shine", never constant).
+      static const uint32_t base[8] = {0x7B4FD0, 0xA855FF, 0xFF5FD2, 0x5BC0FF, 0xA855FF, 0x7B4FD0, 0xA855FF, 0x7B4FD0};
+      static const uint32_t gold[8] = {0x7B4FD0, 0xA17BFF, 0xFF5FD2, 0xFFC371, 0xFFE08A, 0xA17BFF, 0x7B4FD0, 0x7B4FD0};
+      static const uint32_t soft[8] = {0xF07C86, 0xFFCE8C, 0xF5F38E, 0x83E8B4, 0x7FCBFF, 0xB497FF, 0xFF7FDB, 0xF07C86};
+      static const uint32_t plain[8] = {0x7B4FD0, 0xA855FF, 0xFF5FD2, 0x5BC0FF, 0xA855FF, 0x7B4FD0, 0xA855FF, 0x7B4FD0};
+      const uint64_t win = (uint64_t)(t / 45.0);
+      uint64_t hsh = win * 0x9E3779B97F4A7C15ull; hsh ^= hsh >> 29; hsh *= 0xBF58476D1CE4E5B9ull; hsh ^= hsh >> 32;
+      const double in_win = std::fmod(t, 45.0);
+      const uint32_t* alt = (hsh % 3 == 0) ? gold : (hsh % 3 == 1) ? soft : plain;
+      double k = 0;   // how far into the other look: up over 1.5 s, held, down over 1.5 s
+      if (hsh % 4 != 3 && in_win >= 37.0) k = in_win < 38.5 ? (in_win - 37.0) / 1.5 : in_win > 43.5 ? (45.0 - in_win) / 1.5 : 1.0;
+      uint32_t cols[8];
+      for (int i = 0; i < 8; ++i) cols[i] = mixc(base[i], alt[i], k);
+      auto br = band(cols, 8, x, w * 2, (float)std::fmod(t / 4.0, 1.0) * w * 2);
+      g.FillPath(br.get(), &outer);
+      const double ph = in_win >= 20.0 && in_win < 21.2 && (hsh >> 8) % 6 == 0 ? (in_win - 20.0) / 1.2 : -1;
+      if (ph >= 0) {
+        const double sweep = ph;
+        const float bw = w * 0.4f, bx = x - w * 0.6f + (float)sweep * w * 1.9f;
+        LinearGradientBrush shine(PointF(bx, 0), PointF(bx + bw, 0), argb(0xFFFFFF, 0), argb(0xFFFFFF, 0));
+        const Color c[3] = {argb(0xFFFFFF, 0), argb(0xFFFFFF, 150), argb(0xFFFFFF, 0)}; const REAL at[3] = {0, 0.5f, 1};
+        shine.SetInterpolationColors(c, at, 3);
+        Region clip(&outer); g.SetClip(&clip); g.FillRectangle(&shine, bx, y, bw, h); g.ResetClip();
+      }
+      // The gear: one turn every 2.4 s, drawn as a glyph (Segoe UI Symbol) about its own centre.
+      const float gs = h * 0.78f, gx = x + h * 0.30f + h * 0.18f, gy = y + h * 0.5f;
+      FontFamily sym(L"Segoe UI Symbol");
+      Font gear_font(&sym, gs, FontStyleRegular, UnitPixel);
+      StringFormat cf; cf.SetAlignment(StringAlignmentCenter); cf.SetLineAlignment(StringAlignmentCenter);
+      const GraphicsState saved = g.Save();
+      g.TranslateTransform(gx, gy); g.RotateTransform((REAL)std::fmod(t / 2.4 * 360.0, 360.0));
+      SolidBrush gear_ink(argb(0x1B1424));
+      g.DrawString(L"\u2699", -1, &gear_font, RectF(-gs, -gs, gs * 2, gs * 2), &cf, &gear_ink);
+      g.Restore(saved);
+      text.reset(new SolidBrush(argb(0x1B1424)));
+      break;
+    }
+    case TAG_SHINE: {   // soft purple, a white sweep every 2.6 s
+      SolidBrush fill(argb(mixc(bg, purple, 0.32))); g.FillPath(&fill, &outer);
+      const double ph = std::fmod(t / 2.6, 1.0);
+      if (ph > 0.6) {
+        const float bw = w * 0.4f, bx = x - w * 0.6f + (float)((ph - 0.6) / 0.4) * w * 1.9f;
+        LinearGradientBrush shine(PointF(bx, 0), PointF(bx + bw, 0), argb(0xFFFFFF, 0), argb(0xFFFFFF, 0));
+        const Color c[3] = {argb(0xFFFFFF, 0), argb(0xFFFFFF, 140), argb(0xFFFFFF, 0)}; const REAL at[3] = {0, 0.5f, 1};
+        shine.SetInterpolationColors(c, at, 3);
+        Region clip(&outer); g.SetClip(&clip); g.FillRectangle(&shine, bx, y, bw, h); g.ResetClip();
+      }
+      text.reset(new SolidBrush(argb(0xD6BFFF)));
+      break;
+    }
+    case TAG_RAINBOW_SOFT: {   // the rainbow as the fill, slow, dark text
+      auto br = band(kRainbow, 8, x, w * 2, (float)std::fmod(t / 6.0, 1.0) * w * 2);
+      g.FillPath(br.get(), &outer); SolidBrush veil(argb(bg, 38)); g.FillPath(&veil, &outer);
+      text.reset(new SolidBrush(argb(0x1B1424)));
+      break;
+    }
+    case TAG_PURPLE_PINK: {    // purple to pink, drifting back and forth (owner: "if it was a bit animated")
+      const uint32_t pp[] = {0x7B4FD0, 0xD46BC3, 0x7B4FD0};
+      auto br = band(pp, 3, x, w * 2, (float)std::fmod(t / 4.0, 1.0) * w * 2);
+      g.FillPath(br.get(), &outer);
+      text.reset(new SolidBrush(argb(0xFFF2FB)));
+      break;
+    }
+    case TAG_HEART_PURPLE: {   // violet to electric purple, a pink heart that beats (1.4 s), light letters
+      LinearGradientBrush br(PointF(x, 0), PointF(x + w, 0), argb(0x7C3AED), argb(0xA855FF));
+      g.FillPath(&br, &outer);
+      const double ph = std::fmod(t / 1.4, 1.0);
+      const double k = ph < 0.15 ? 1 + 0.25 * ph / 0.15 : ph < 0.30 ? 1.25 - 0.25 * (ph - 0.15) / 0.15
+                     : ph < 0.45 ? 1 + 0.15 * (ph - 0.30) / 0.15 : ph < 0.60 ? 1.15 - 0.15 * (ph - 0.45) / 0.15 : 1.0;
+      const float hs = (float)(h * 0.42 * k), cx = x + h * 0.30f + h * 0.18f, cy = y + h * 0.53f;
+      GraphicsPath heart;   // two lobes and a point, centred on cx, cy
+      heart.AddBezier(PointF(cx, cy + hs * 0.55f), PointF(cx - hs * 0.9f, cy - hs * 0.05f), PointF(cx - hs * 0.55f, cy - hs * 0.75f), PointF(cx, cy - hs * 0.30f));
+      heart.AddBezier(PointF(cx, cy - hs * 0.30f), PointF(cx + hs * 0.55f, cy - hs * 0.75f), PointF(cx + hs * 0.9f, cy - hs * 0.05f), PointF(cx, cy + hs * 0.55f));
+      heart.CloseFigure();
+      SolidBrush pink(argb(0xFF8FD0)); g.FillPath(&pink, &heart);
+      text.reset(new SolidBrush(argb(0xFFE3F6)));
+      break;
+    }
+    case TAG_RED: {   // YouGame red, dark letters
+      LinearGradientBrush br(PointF(0, y), PointF(0, y + h), argb(0xF0484B), argb(0xC8262C));
+      g.FillPath(&br, &outer);
+      text.reset(new SolidBrush(argb(0x1F0607)));
+      break;
+    }
+    case TAG_SPIN_BORDER: default: {   // a turning purple / pink / blue edge
+      LinearGradientBrush br(RectF(x, y, w, h), argb(purple), argb(0x5BC0FF), (REAL)std::fmod(t * 120.0, 360.0));
+      const Color c[4] = {argb(purple), argb(0xFF8FD0), argb(0x5BC0FF), argb(purple)}; const REAL at[4] = {0, 0.35f, 0.7f, 1};
+      br.SetInterpolationColors(c, at, 4);
+      Pen pen(&br, edge); g.DrawPath(&pen, &ring);
+      break;
+    }
+  }
+  Font font(dc, f);
+  StringFormat fmt; fmt.SetAlignment(StringAlignmentCenter); fmt.SetLineAlignment(StringAlignmentCenter);
+  fmt.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
+  const float lead = (float)tag_lead(nt, h);
+  g.DrawString(tag, -1, &font, RectF(x + lead, y + h * 0.04f, w - lead, h), &fmt, text.get());
 }
 int my_tier(const Data& d) { return my_tier_of(d); }
 void draw_tier_badge(HDC dc, int tier, int x, int y, int px) { g_exact_px = true; badge(dc, tier, x, y, px); g_exact_px = false; }
@@ -1439,6 +1834,11 @@ bool repeat_press() {
 }
 void refresh() { publish_view(); }
 void join(const std::wstring& code_in) {
+  if (code_in.find(L'#') != std::wstring::npos) {   // a lobby from the board (the host's code): the game goes to it
+    { std::lock_guard<std::mutex> lk(g_board_mx); g_join_lobby = std::string(code_in.begin(), code_in.end()); }
+    if (g_cb.play) g_cb.play(5);
+    return;
+  }
   const std::wstring code = room_code(code_in);
   if (!code.empty()) {
     launcher::room::open(std::string(code.begin(), code.end()), 0, false);
@@ -1447,23 +1847,36 @@ void join(const std::wstring& code_in) {
   }
 }
 void watch(const std::wstring& code) { if (!code.empty()) open_yougame(L"/g/" + wide(kSlug) + L"/watch/" + code); }
+// Create room: the game's own Lobby, the one its YouGame Friends screen opens on your code (owner 11-29: the same
+// lobby, the same name, everywhere). Public: listed on the board for what you pick, so it shows as "<you>'s lobby" in
+// every launcher and on the game's Lobbies page. Private: friends join by your code.
+int g_public_want = 0;
+int take_public_want() { return std::exchange(g_public_want, 0); }
 void create_room(bool is_public) {
-  HMENU menu = CreatePopupMenu();
-  for (int variant=0; variant<4; ++variant)
-    AppendMenuW(menu, MF_STRING, variant+1, wide(launcher::room::variant_name(variant)).c_str());
-  POINT point{}; GetCursorPos(&point);
-  const int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0, g_owner, nullptr);
-  DestroyMenu(menu);
-  if (!choice) return;
-  launcher::room::open({}, choice-1, is_public);
-  PostMessageW(g_owner, WM_APP+70, 0, 0);
-  open();
+  int want = 0;
+  if (is_public) {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 3, L"Free-for-all");
+    AppendMenuW(menu, MF_STRING, 1, L"2v2");
+    AppendMenuW(menu, MF_STRING, 2, L"3v3");
+    POINT point{}; GetCursorPos(&point);
+    want = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0, g_owner, nullptr);
+    DestroyMenu(menu);
+    if (!want) return;
+  }
+  g_public_want = want;
+  if (g_cb.play) g_cb.play(6);
 }
 void play(int queue) { if (g_cb.play) g_cb.play(queue); }
 void open_yougame_page() { open_yougame(L"/g/" + wide(kSlug)); }
 void set_preview(bool on) { g_preview = on; if (g_window) InvalidateRect(g_window, nullptr, FALSE); }
 bool preview() { return g_preview; }
 void set_elo(bool on) { g_elo = on; if (g_window) InvalidateRect(g_window, nullptr, FALSE); }
+void set_seen_mains(std::map<std::string, int> seen) { std::lock_guard<std::mutex> lock(g_mains_mx); g_seen_mains = std::move(seen); }
+void set_playing_probe(std::function<int()> probe) { g_playing_probe = std::move(probe); }
+std::string take_join_lobby() { std::lock_guard<std::mutex> lk(g_board_mx); return std::exchange(g_join_lobby, std::string()); }
+void set_sign_in(std::function<void()> f) { g_cb.sign_in = std::move(f); }
+void set_board_file(const std::wstring& path) { std::lock_guard<std::mutex> lk(g_board_mx); g_board_file = path; }
 void set_my_main(int character, bool picked) {
   if (picked) { launcher::lobby::save_mains(character >= 0 && character < 26 ? std::vector<int>{character} : std::vector<int>{}); g_mains_dirty = true; }
   else { const int was = g_my_main; g_my_main = character >= 0 && character < 26 ? character : -1; if (was != g_my_main) g_mains_dirty = true; }
@@ -1641,7 +2054,26 @@ void open_code_link() { device::open_link(); }
 void friend_action(const std::string& username, bool accept, std::function<void(const std::wstring&)> done) {
   std::thread([username, accept, done] {
     const std::string token = device::token();
-    if (token.empty()) { start_code_sign_in(); done(L"Sign in with a YouGame code first: your browser is opening it."); return; }
+    if (token.empty()) {
+      // No code sign-in: the launcher's own YouGame sign-in sends it (YouGame's friendAction), no browser and no
+      // popup (owner 11-29: "add a friend natively through the launcher, don't open Chrome").
+      if (launcher::yougame::account().signed_in) {
+        try {
+          const json r = json::parse(launcher::yougame::sdk_request(json{{"type", "friendAction"}, {"action", accept ? "accept" : "add"},
+                                                                         {"username", username}}.dump(), g_cb.version, 15000), nullptr, false);
+          trace("friends: friendAction answered %d", r.is_object() ? 1 : 0);
+          g_reopened.store(true);
+          done(accept ? L"You're friends now." : L"Friend request sent.");
+        } catch (const std::exception& e) {
+          const std::string why = e.what();
+          done(why.empty() ? std::wstring(L"YouGame didn't take that. Try again.") : wide(why));
+        }
+        return;
+      }
+      if (g_cb.sign_in) g_cb.sign_in();   // the launcher's own sign-in window
+      done(L"Sign in to YouGame first: the sign-in window is open.");
+      return;
+    }
     const json body{{"action", accept ? "accept" : "request"}, {"username", username}};
     std::string out; const int st = https_req(L"POST", device::host(), L"/api/friends", body.dump(), L"Authorization: Bearer " + wide(token) + L"\r\n", &out, nullptr);
     trace("friends: status %d", st);

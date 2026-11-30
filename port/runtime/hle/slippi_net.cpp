@@ -32,6 +32,8 @@
 #include "controls.h"  // tap jump off and tilt stick: the capability and the exchange's messages
 #include "gecko_session.h"   // Gecko codes agreed for the match, locked with each selection
 #include "chat.h"            // chat: the capability bit (chat::offered)
+#include "voice.h"           // proximity voice chat (YouGame matches only)
+#include "voice_wire.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -668,6 +670,7 @@ int NetplayClient::SenderPort(ENetPeer* peer) const {
 }
 
 NetplayClient::~NetplayClient() {
+  host::voice::session_end(this);   // waits for a frame being handed over right now
   do_loop_.store(false);
   if (client_) wakeup_thread(client_);
   if (thread_.joinable()) thread_.join();
@@ -1043,6 +1046,8 @@ void NetplayClient::OnData(Packet& packet, ENetPeer* peer) {
         remote_build_[pidx].media = has_caps4 && (caps4 & MU_BUILD_CAPS4_MEDIA) != 0 && mu_plugin::media_loaded();
         remote_build_[pidx].chat = has_caps4 && (caps4 & MU_BUILD_CAPS4_CHAT) != 0;
         remote_build_[pidx].lobby_rules = has_caps4 && (caps4 & MU_BUILD_CAPS4_LOBBY_RULES) != 0;
+        // Voice: a fourth-byte build in a YouGame match only. A YouGame 1xx or older build never sets this bit.
+        remote_build_[pidx].voice = has_caps4 && yougame_peer_.load() && (caps4 & MU_BUILD_CAPS4_VOICE) != 0;
         remote_build_[pidx].port_colour[0] = has_colours && colour1 >= 1 && colour1 <= 4 ? (int8_t)(colour1 - 1) : (int8_t)-1;
         remote_build_[pidx].port_colour[1] = has_colours && colour2 >= 1 && colour2 <= 4 ? (int8_t)(colour2 - 1) : (int8_t)-1;
         if (warmup && remote_warmup_[pidx].load(std::memory_order_relaxed) < 0) remote_warmup_[pidx].store(0, std::memory_order_relaxed);
@@ -1092,6 +1097,22 @@ void NetplayClient::OnData(Packet& packet, ENetPeer* peer) {
       }
 #endif
       if (caps & 2) SendPrematchPing();   // at once: a match set up right after connecting needs a ping now
+      StartVoiceIfBoth();
+      break;
+    }
+    case NP_MSG_MU_VOICE: {
+      // Only in a YouGame match, only from a peer whose build announced voice, only while this side has it on.
+      host::voice::wire::Frame f;
+      if (!yougame_peer_.load() || !sent_voice_.load() || packet.size() < 1 ||
+          !host::voice::wire::decode(packet.data() + 1, packet.size() - 1, f)) break;
+      const uint8_t pidx = PlayerIdxFromPort(f.player);
+      if (pidx >= remote_player_count_ || f.player == player_idx_) break;
+      if (machine_pad_format_ && SenderPort(peer) != f.player) break;   // a connection speaks for its own player
+      {
+        std::lock_guard<std::mutex> lk(build_mutex_);
+        if (!remote_build_[pidx].voice) break;
+      }
+      host::voice::receive(f.player, f.sequence, f.flags, f.opus, f.size);
       break;
     }
     case NP_MSG_MU_EARLY_PAD: {
@@ -1357,6 +1378,10 @@ void NetplayClient::SendBuild() {
   // connection; a change applies from the next one, so both sides always decide from the same bytes).
   const bool no_pause = !online::config().direct_pause;
   sent_no_pause_.store(no_pause);
+  // MU_BUILD_CAPS4_VOICE: voice chat, only in a YouGame match and only while this player has it on (a change applies from
+  // the next connection). A Slippi connection never announces it, so it never receives or sends a voice frame.
+  const bool voice = yougame_peer_.load() && host::voice::settings().enabled;
+  sent_voice_.store(voice);
   const uint8_t caps3 = (uint8_t)((squad_cap ? 0x01 : 0) | (squad_friend_cap ? 0x02 : 0) | 0x04 | (setup_hash_on ? 0x08 : 0) |
                                   MU_BUILD_CAPS3_WARMUP | MU_BUILD_CAPS3_PAUSE_RULE | (no_pause ? MU_BUILD_CAPS3_NO_PAUSE : 0) |
                                   MU_BUILD_CAPS3_ARENA_FFA);
@@ -1392,7 +1417,7 @@ void NetplayClient::SendBuild() {
   // With the SHFFL plugin loaded (host/mu_plugin.h) it also says Together messages are taken; without it, as before.
   *p << (uint8_t)((controls::advertise() ? MU_BUILD_CAPS4_CONTROLS | MU_BUILD_CAPS4_20XX103 : 0) | MU_BUILD_CAPS4_ARENA_STAGE_PICK |
                   (mu_plugin::media_loaded() ? MU_BUILD_CAPS4_MEDIA : 0) | (test_no_frozen_stadium() ? 0 : MU_BUILD_CAPS4_FROZEN_STADIUM) |
-                  (chat::offered() ? MU_BUILD_CAPS4_CHAT : 0) | MU_BUILD_CAPS4_LOBBY_RULES);
+                  (chat::offered() ? MU_BUILD_CAPS4_CHAT : 0) | MU_BUILD_CAPS4_LOBBY_RULES | (voice ? MU_BUILD_CAPS4_VOICE : 0));
   host::log("slippi: sending build: %s%s%s", me.mod_view ? "mod " : "retail game", me.mod_view ? name.c_str() : "",
             early ? " (takes early inputs)" : "");
   SendAsync(std::move(p));
@@ -1773,6 +1798,14 @@ void NetplayClient::Send(Packet& packet) {
       const uint8_t to = packet.size() > 7 ? packet.data()[7] : 0;
       if (to && (remote_build_[i].port >= 8 || !(to & (1u << remote_build_[i].port)))) continue;
     }
+    if (mid == NP_MSG_MU_VOICE) {
+      // Only in a YouGame match, only to a peer whose build announced voice; unreliable on the pads' channel, so
+      // a lost frame is concealed by the listener and never holds up an input.
+      if (!yougame_peer_.load()) continue;
+      std::lock_guard<std::mutex> lk(build_mutex_);
+      if (i >= (size_t)REMOTE_PLAYER_MAX || !remote_build_[i].voice) continue;
+      flags = ENET_PACKET_FLAG_UNSEQUENCED; channel = 1;
+    }
     if (mid == NP_MSG_MU_WARMUP) {
       // Only to a peer whose build said it reads them; reliable, on the control channel.
       std::lock_guard<std::mutex> lk(build_mutex_);
@@ -1826,6 +1859,7 @@ void NetplayClient::Disconnect() {
   }
 #endif
   status_.store(ConnectStatus::DISCONNECTED, std::memory_order_release);
+  host::voice::session_end(this);
   if (active_connections_.empty()) return;
   for (auto& conn : active_connections_)
     for (auto& peer : conn.second) enet_peer_disconnect(peer.first, pending_disconnect_reason_.load(std::memory_order_acquire));
@@ -1840,6 +1874,28 @@ void NetplayClient::Disconnect() {
   server_.clear();
   std::lock_guard<std::mutex> lk(pick_mutex_);
   for (bool& set : pick_remote_set_) set = false;
+}
+
+// Voice chat starts once this side announced it and any peer did too (a YouGame match only). The microphone's
+// thread hands each frame to SendAsync, which the network thread sends.
+void NetplayClient::StartVoiceIfBoth() {
+  if (!yougame_peer_.load() || !sent_voice_.load() || voice_session_.load()) return;
+  bool anyone = false;
+  {
+    std::lock_guard<std::mutex> lk(build_mutex_);
+    for (int i = 0; i < remote_player_count_; ++i) if (remote_build_[i].voice) anyone = true;
+  }
+  if (!anyone || voice_session_.exchange(true)) return;
+  const uint8_t me = player_idx_;
+  host::voice::session_begin(this, me, [this, me](uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size) {
+    uint8_t bytes[host::voice::wire::kHeader + host::voice::wire::kMaxOpus];
+    const size_t n = host::voice::wire::encode(bytes, sizeof bytes, me, sequence, flags, opus, size);
+    if (!n) return;
+    auto p = std::make_unique<Packet>();
+    *p << (uint8_t)NP_MSG_MU_VOICE;
+    for (size_t i = 0; i < n; ++i) *p << bytes[i];
+    SendAsync(std::move(p));
+  });
 }
 
 void NetplayClient::SendAsync(std::unique_ptr<Packet> packet) {
@@ -3876,7 +3932,10 @@ void Matchmaking::handleConnecting() {
       !search_settings_.friend_room.empty() && search_settings_.mode == DIRECT
 #endif
       , lobby.open && lobby.plan && lobby.plan->ok && !room_link_ ? lobby.plan.get() : nullptr);
-  client->set_yougame_peer(display_provider_ == display::Provider::YouGame);
+  // Tests: MELEE_TEST_VOICE_PEER=1 makes a local test pairing (--local-peer, never a real connection) count as
+  // a YouGame match, so two hidden games can check voice chat without YouGame's servers (tools/voice_pair_check.py).
+  client->set_yougame_peer(display_provider_ == display::Provider::YouGame ||
+                          (local_peer.enabled && host::test_env::getenv("MELEE_TEST_VOICE_PEER")));
   bool handed_over = false;
   while (!handed_over) {
     auto st = client->GetSlippiConnectStatus();

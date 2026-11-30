@@ -3057,10 +3057,17 @@ int mu_20xx_ai_enabled(void)
     return mu_option2_offline(MU_TE2_20XX_CPUS);
 }
 
+extern unsigned char mu_vs_cpu_plain;   /* include/mu_vs_cpu_picker.inc: ports picked as "CPU" in VS */
+
 unsigned int mu_20xx_ai(void* fighter, unsigned int buttons)
 {
     Fighter* fp = fighter;
     if ((int) fp->kind == Ft_Kind_Nana || (int) fp->kind >= 0x1B) {
+        return buttons;
+    }
+    /* Offline, a port picked as "CPU" on the VS select stays the game's own CPU while others play 20XX CPUs. */
+    if (!mu_online_active() && !mu_online_pending() && !mu_replay_abi_active() && fp->player_idx < 4 &&
+        (mu_vs_cpu_plain >> fp->player_idx & 1)) {
         return buttons;
     }
     ai_fp = fp;

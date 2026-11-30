@@ -124,14 +124,17 @@ struct Origin { bool set = false; uint8_t sx = 128, sy = 128, cx = 128, cy = 128
 Origin g_rest_origin[4];
 // How far from centre a reading still counts as a stick at rest: real controllers sit within about
 // 30 steps of 128, a held stick is 70 or more away.
-constexpr int kRestStick = 48, kRestTrigger = 64;
+// A trigger counts as held only with its digital press or past 160: modded triggers (shortened or removed springs)
+// rest at 110-120 with no press, and taking 0 as their rest made them read as held all the time (11-29 report;
+// a console and Dolphin take that rest as it is).
+constexpr int kRestStick = 48, kRestTrigger = 160;
 // Takes the neutral point from this report. When any stick axis or trigger is clearly held (a
 // held stick can sit near centre on its other axis), the whole neutral point stays the last one
 // taken at rest for that port, or the centre when there is none.
 void take_origin(int port, const uint8_t* c) {
   Origin& o = g_origin[port];
   auto off = [](uint8_t v) { return std::abs((int)v - 128) > kRestStick; };
-  const bool held = off(c[3]) || off(c[4]) || off(c[5]) || off(c[6]) || c[7] > kRestTrigger || c[8] > kRestTrigger;
+  const bool held = off(c[3]) || off(c[4]) || off(c[5]) || off(c[6]) || (c[2] & 0x0C) || c[7] > kRestTrigger || c[8] > kRestTrigger;
   if (held) o = g_rest_origin[port];
   else { o.sx = c[3]; o.sy = c[4]; o.cx = c[5]; o.cy = c[6]; o.tl = c[7]; o.tr = c[8]; }
   o.set = true;

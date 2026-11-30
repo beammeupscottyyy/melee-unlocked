@@ -31,11 +31,13 @@ struct Settings {
   bool hide_words = true;    // listed words show as asterisks
   int feed_size = 1;         // 0 small, 1 normal, 2 large
   int feed_position = 0;     // in a match: 0 automatic (bottom right in a 1v1, else the side bar or top right),
-                             // 1 bottom right, 2 side bar, 3 top right, 4 bottom drawer
+                             // 1 bottom right, 2 side bar, 3 top right, 4 bottom drawer, 5 where it was dragged
+  float feed_x = 0.93f, feed_y = 0.88f;   // position 5: the chat's bottom right corner, a fraction of the picture
   int css_place = 0;         // on the online select: 0 under your name (the side bar when several play on
                              // this PC), 1 side bar, 2 bottom drawer
   bool css_show = true;      // chat on the online select (owner 11-28: on by default, players can hide it there)
   int pad_layout = 0;        // the controller keyboard that opens first: 0 wheel, 1 grid
+  int feed_bg = 1;           // in a match, behind the lines: 0 none, 1 a soft dark panel (owner 11-29: easier to read)
   int bubbles = 2;           // in a match, over the sender's fighter for 3 s: 0 off, 1 emoji and fighter
                              // icons only, 2 short lines (24 characters at most) and emoji
   std::vector<Muted> muted;
@@ -45,6 +47,7 @@ void set_settings(const Settings& s);
 // One "key value" line of the settings file; false when the key is not chat's.
 bool settings_read(const std::string& key, const std::string& value);
 std::string settings_lines();   // every chat line for the settings file, each ending in "\n"
+void mark_settings_changed();  // the overlay changed a setting (the chat dragged to a new place): save it
 bool take_settings_changed();   // chat changed a setting itself (the remembered keyboard, a mute): save
 
 // ---- the session (online layer, game thread) ----

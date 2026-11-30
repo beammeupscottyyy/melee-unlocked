@@ -208,5 +208,6 @@ struct BoardLobby { std::string code, name; uint8_t want = 0, players = 0, size 
 std::vector<BoardLobby> browse_public();
 void browse_stop();
 void join_when_open(const std::string& code);
+void public_when_open(int want);   // 1 2v2, 2 3v3, 3 free-for-all: this host's Lobby goes on the board once open
 void join_on_open_tick();   // from the Lobby's own tick
 }  // namespace slippi::arena

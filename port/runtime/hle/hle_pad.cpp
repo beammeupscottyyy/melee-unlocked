@@ -7,6 +7,7 @@
 #include "offline_input_delay.h"
 #include "../gx/render_options.h"
 #include "user_gecko.h"
+#include "voice.h"
 #ifdef MELEE_NO_SLIPPI
 #include "netplay_state.h"   // the same names, answered from the neutral netplay state
 #else
@@ -389,6 +390,14 @@ HLE(PADRead) {
 #if defined(YOUGAME_AGENT_TEST_HOOK) && !defined(MELEE_NO_SLIPPI)
   current_fight_sample = {};
 #endif
+  // Proximity voice chat: D-pad Down held is push to talk. This engine has no position read yet, so the
+  // other players' voices play centred at full volume.
+  if (host::voice::session_active()) {
+    bool talk = false;
+    for (int p = 0; p < 4; ++p) if (pads[p].err == 0 && (pads[p].button & 0x0004)) talk = true;   // PAD_BUTTON_DOWN
+    host::voice::set_push_to_talk(talk);
+    host::voice::set_scene(false, nullptr, 0, -1);
+  }
   // Automatic L-cancel, if the player turned it on: it presses the analog trigger here, one step
   // upstream of everything the game does with the pad, so the press is sampled, recorded into the
   // replay and sent to the opponent exactly like a press the player made.

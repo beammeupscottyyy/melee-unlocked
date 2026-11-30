@@ -77,6 +77,10 @@ int main(int argc, char** argv) {
   check(play_engine(found[1],"recomp")=="source"&&!playable(found[2]),"Source-only and unsupported routing follows metadata");
   Installed known_code=found[2]; known_code.status="supported";
   check(playable(known_code)&&play_engine(known_code,"source")=="recomp","a code mod the scan knows (Melee 3D) plays on the Static Recomp");
+  Installed any_code=found[0]; any_code.kind="code_mod"; any_code.status="untested";   // needs_engine "either"
+#ifndef MELEE_NO_SLIPPI
+  check(play_engine(any_code,"source")=="recomp"&&play_engine(any_code,"recomp")=="recomp","an unknown code mod disc (SD Remix) plays on the Static Recomp even with the Source Port picked");
+#endif
   write(root/"original.iso","abc");
   check(sha256_file(root/"original.iso")==abc,"streaming SHA-256 matches the standard vector");
   CatalogMod m;m.id="mod";m.sha256=abc;mods={m};

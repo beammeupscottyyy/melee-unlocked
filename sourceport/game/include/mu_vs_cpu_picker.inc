@@ -9,11 +9,19 @@ static struct {
     float box[4];
 } mu_vs_cpu = { .door = -1 };
 
-static const char* mu_vs_cpu_names[7] = {
-    "Human", "20XX CPU", "Mang0", "Cody Schwab", "Zain", "aMSa", "Closed"
+/* "CPU" is the game's own CPU (11-29 report: the list had no way back to it). It holds per port even while
+ * "20XX CPU" is on for others: shim/mu_20xx_ai.c leaves a port in mu_vs_cpu_plain to the game's CPU. */
+#define MU_VS_CPU_ROWS 8
+#define MU_VS_CPU_ROW_CPU 1
+#define MU_VS_CPU_ROW_20XX 2
+#define MU_VS_CPU_ROW_CLOSED 7
+static const char* mu_vs_cpu_names[MU_VS_CPU_ROWS] = {
+    "Human", "CPU", "20XX CPU", "Mang0", "Cody Schwab", "Zain", "aMSa", "Closed"
 };
-static const int mu_vs_cpu_pros[7] = { -1, -1, 0, 3, 1, 4, -1 };
-static const int mu_vs_cpu_characters[7] = { -1, -1, 22, 1, 18, 14, -1 };
+static const int mu_vs_cpu_pros[MU_VS_CPU_ROWS] = { -1, -1, -1, 0, 3, 1, 4, -1 };
+static const int mu_vs_cpu_characters[MU_VS_CPU_ROWS] = { -1, -1, -1, 22, 1, 18, 14, -1 };
+unsigned char mu_vs_cpu_plain = 0;   /* bit per port: "CPU" picked, the game's own CPU (read by shim/mu_20xx_ai.c) */
+int mu_20xx_ai_enabled(void);
 
 static int mu_vs_cpu_read(unsigned char* pros)
 {
@@ -71,13 +79,13 @@ static void mu_vs_cpu_menu(void)
         text->font_size.x = text->font_size.y = 0.045f;
         text->render_callback = mu_vs_cpu_backdrop;
         HSD_SisLib_803A6B98(text, 0, 0, "PLAYER TYPE");
-        for (row = 0; row < 7; ++row)
+        for (row = 0; row < MU_VS_CPU_ROWS; ++row)
             HSD_SisLib_803A6B98(text, 0, 38.0f + row * 36.7f, "%s", mu_vs_cpu_names[row]);
     }
     text->pos_x = left;
     text->pos_y = -top;
     text->hidden = 0;
-    for (row = 0; row < 7; ++row)
+    for (row = 0; row < MU_VS_CPU_ROWS; ++row)
         HSD_SisLib_803A74F0(text, row + 1, row == mu_vs_cpu.choice ? &gold : &white);
 }
 
@@ -90,7 +98,7 @@ static void mu_vs_cpu_labels(void)
         HSD_Text* text = mu_vs_cpu.names[port];
         const int pro = mnCharSel_803F0DFC.doors[port].p_kind == 1 ? pros[port] : 255;
         const char* name = NULL;
-        for (choice = 2; choice < 6; ++choice)
+        for (choice = MU_VS_CPU_ROW_20XX + 1; choice < MU_VS_CPU_ROW_CLOSED; ++choice)
             if (pro == mu_vs_cpu_pros[choice]) name = mu_vs_cpu_names[choice];
         if (text != NULL && name == NULL) { text->hidden = 1; continue; }
         if (name == NULL || mnCharSel_803F0E8C[port].data == NULL) continue;
@@ -121,10 +129,12 @@ static void mu_vs_cpu_choose(void)
     unsigned char request[2], reply[4096];
     unsigned int size = 0;
     request[0] = (unsigned char) port;
-    request[1] = choice == 1 ? 0xFE :
+    request[1] = choice == MU_VS_CPU_ROW_20XX ? 0xFE :
         mu_vs_cpu_pros[choice] < 0 ? 0xFF : (unsigned char) mu_vs_cpu_pros[choice];
     mu_online_abi_command(0xC8, request, sizeof request, reply, sizeof reply, &size);
-    mnCharSel_803F0DFC.doors[port].p_kind = choice == 0 ? 0 : choice == 6 ? 3 : 1;
+    if (choice == MU_VS_CPU_ROW_CPU) mu_vs_cpu_plain |= (unsigned char) (1u << port);
+    else mu_vs_cpu_plain &= (unsigned char) ~(1u << port);
+    mnCharSel_803F0DFC.doors[port].p_kind = choice == 0 ? 0 : choice == MU_VS_CPU_ROW_CLOSED ? 3 : 1;
     mnCharSel_804D6CB0->vs.start.players[port].slot_type = mnCharSel_803F0DFC.doors[port].p_kind;
     if (mu_vs_cpu_characters[choice] >= 0) {
         mnCharSel_804D6CB0->vs.start.players[port].ckind = mu_vs_cpu_characters[choice];
@@ -156,13 +166,24 @@ static int mu_vs_cpu_hand(struct CSSCursorData* cursor)
             if (cursor->xC <= door->togglebtn_left || cursor->xC >= door->togglebtn_right) continue;
             mu_vs_cpu.door = port;
             mu_vs_cpu.owner = cursor->x4;
-            mu_vs_cpu.choice = door->p_kind == 1 ? 1 : door->p_kind == 3 ? 6 : 0;
+            {   /* the row the slot is on now: its pro, else CPU or 20XX CPU as that port plays */
+                unsigned char pros[4];
+                int r;
+                mu_vs_cpu.choice = door->p_kind == 3 ? MU_VS_CPU_ROW_CLOSED : 0;
+                if (door->p_kind == 1) {
+                    mu_vs_cpu.choice = (mu_vs_cpu_plain >> port & 1) || !mu_20xx_ai_enabled() ? MU_VS_CPU_ROW_CPU
+                                                                                              : MU_VS_CPU_ROW_20XX;
+                    if (mu_vs_cpu_read(pros))
+                        for (r = MU_VS_CPU_ROW_20XX + 1; r < MU_VS_CPU_ROW_CLOSED; ++r)
+                            if (pros[port] == mu_vs_cpu_pros[r]) mu_vs_cpu.choice = r;
+                }
+            }
             mu_vs_cpu.repeat = 0;
             mu_vs_cpu.box[0] = (door->togglebtn_left + door->togglebtn_right) / 2.0f - 7.0f;
             if (mu_vs_cpu.box[0] > 17.0f) mu_vs_cpu.box[0] = 17.0f;
             mu_vs_cpu.box[1] = 12.0f;
             mu_vs_cpu.box[2] = mu_vs_cpu.box[0] + 14.5f;
-            mu_vs_cpu.box[3] = -2.1f;
+            mu_vs_cpu.box[3] = -2.1f - 1.65f;   /* one row more: CPU */
             mu_vs_cpu_menu();
             return 1;
         }
@@ -183,7 +204,7 @@ static int mu_vs_cpu_hand(struct CSSCursorData* cursor)
     else if (dy < -0.2f) direction = 1;
     if (!direction) mu_vs_cpu.repeat = 0;
     else if (mu_vs_cpu.repeat == 0 || ++mu_vs_cpu.repeat >= 12) {
-        mu_vs_cpu.choice = (mu_vs_cpu.choice + direction + 7) % 7;
+        mu_vs_cpu.choice = (mu_vs_cpu.choice + direction + MU_VS_CPU_ROWS) % MU_VS_CPU_ROWS;
         mu_vs_cpu.repeat = 1;
         mu_vs_cpu_menu();
         sfxMove();

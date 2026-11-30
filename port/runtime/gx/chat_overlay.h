@@ -18,6 +18,7 @@ struct Frame {
   bool many_doors = false;   // Melee's 4-door select (the Friends lobby): no place under a name
   std::string user_name;     // a YouGame select: the signed-in name, drawn as Slippi's "User" block
   bool in_match = false;     // a match is on screen
+  bool wide = false;         // True 16:9: the picture is widened; the select's pieces keep their place from its middle
   double time = 0;           // seconds, for the caret's blink
   // Each port's P1-P4 tag over its fighter, in Melee's 640x480 screen units (the speech bubbles).
   struct Tag { bool on = false; float x = 0, y = 0; } tags[4];

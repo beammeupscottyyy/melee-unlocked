@@ -102,6 +102,7 @@ static constexpr bool kShowFasterSoundEffects = true;
 #include "mod_profile.h"
 #include "mod_scan.h"
 #include "lab_view.h"
+#include "voice.h"   // proximity voice chat (Audio page)
 #include "training_overlay.h"
 #include "net_overlay.h"
 #include "coming_soon_overlay.h"
@@ -2502,7 +2503,10 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       else if (key == "audio_device") options.audio_device = value;
       else if (key == "audio_buffer_ms") options.audio_buffer_ms = std::clamp(std::stoi(value), 5, 120);
       else if (key == "audio_early_keyon") gx::RenderOptions::live_audio_early_keyon() = kShowFasterSoundEffects && value == "1";
-      else if (key == "mute_voices") gx::RenderOptions::live_mute_voices() = value == "1";
+      else if (key == "mute_voices" || key.compare(0, 6, "voice_") == 0) {   // one branch: the chain is at MSVC's nesting limit
+        if (key == "mute_voices") gx::RenderOptions::live_mute_voices() = value == "1";
+        else host::voice::load_setting(key, value);
+      }
       else if (key == "quickchat") slippi::online::config().chat = std::clamp(std::atoi(value.c_str()), 0, 2);
       else if (key == "directpause" || key == "portcolour1" || key == "portcolour2") {
         if (key == "directpause") slippi::online::config().direct_pause = value != "0";
@@ -3144,6 +3148,7 @@ static void draw_settings_icon(int index, ImVec2 p, ImU32 color) {
 
 #include "ui_sources/gd_melee/text.inl"
 #include "pc_settings_visuals.inl"
+#include "pc_settings_voice.inl"
 
 // A change that applies at the next start (a mod look, an audio driver, a graphics backend): a button
 // that saves the settings and restarts the game, instead of the player closing and reopening it. The
@@ -5264,6 +5269,7 @@ static void draw_chat(RenderOptions& options) {
   }
   f.ranked = slippi::arena::css_mode() == 0;   // Matchmaking::RANKED
   f.in_match = g_hud_match;
+  f.wide = true_widescreen_active();
   f.time = ImGui::GetTime();
   for (int i = 0; i < 4; ++i) {
     const HudPlayerSnapshot& p = g_hud_players[(size_t)i];
@@ -5336,7 +5342,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\nwindow " << (options.window_pinned ? std::to_string(options.window_w) + "x" + std::to_string(options.window_h) : std::string("follow"))
        << "\nvolume " << g_volume << "\nperformance " << options.performance_overlay
        << "\naudio_early_keyon " << (gx::RenderOptions::live_audio_early_keyon() ? 1 : 0)
-       << "\nmute_voices " << (gx::RenderOptions::live_mute_voices() ? 1 : 0)
+       << "\nmute_voices " << (gx::RenderOptions::live_mute_voices() ? 1 : 0) << host::voice::saved_settings()
        << "\naudio_mode " << options.audio_mode << "\naudio_buffer_ms " << options.audio_buffer_ms << "\naudio_device " << options.audio_device
        << "\naudio_asio_driver " << options.audio_asio_driver << "\naudio_asio_buffer " << options.audio_asio_buffer
        << "\nshowfps " << (g_display_keys.yougame ? g_display_keys.show_fps : options.show_fps)
@@ -6285,13 +6291,28 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   if (practice_nav && !state.practice_nav_was) state.settings_controller_port = std::clamp(practice.controller_port, 0, 3);
   state.practice_nav_was = practice_nav;
   const int followed = host::settings_nav::follow(nav_pads, state.settings_pad_was_at_rest.data(),
-                                                  state.settings_controller_port, nav_active);
+                                                  state.settings_controller_port,
+                                                  // Watching a replay: its controls (Start, the D-pad, X) follow whichever pad is
+                                                  // pressed, as R's fast forward already did. They stayed on the menus' last pad, so
+                                                  // with a second pad connected only R worked (11-29 report).
+                                                  nav_active || (replay_control::active() && replay_control::takeover_port() < 0));
   state.settings_controller_port = followed;
   int nav_port = followed;
   if (pads[nav_port].err != 0)
     for (int i = 0; i < 4; ++i) if (pads[i].err == 0) { nav_port = i; break; }
   const host::PadState& pad = pads[nav_port];
   const bool have_pad = pad.err == 0;
+  // Tests (MELEE_TEST_REPLAY_PADS): which controller the replay controls follow and what each port holds.
+  if (replay_control::active() && host::test_env::getenv("MELEE_TEST_REPLAY_PADS")) {
+    static uint64_t last = ~0ull;
+    const uint64_t now_held = (uint64_t)pads[0].button | (uint64_t)pads[1].button << 16 | (uint64_t)pads[2].button << 32 | (uint64_t)pads[3].button << 48;
+    if (now_held != last) {
+      last = now_held;
+      host::log("replay pads test: followed %d, read %d, takeover %d; held %04X %04X %04X %04X (err %d %d %d %d)", followed, nav_port,
+                replay_control::takeover_port(), pads[0].button, pads[1].button, pads[2].button, pads[3].button,
+                pads[0].err, pads[1].err, pads[2].err, pads[3].err);
+    }
+  }
   state.settings_stick_x = have_pad ? pad.stick_x : 0;
   state.settings_stick_y = have_pad ? pad.stick_y : 0;
   if (nav_active && (!state.practice_nav_active || practice.generation != state.practice_generation)) {
@@ -6337,7 +6358,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   if (have_pad && nav_active && state.practice_pad_armed && phob_native_open()) {
     auto& io = ImGui::GetIO();
     for (ImGuiKey k : {ImGuiKey_GamepadStart, ImGuiKey_GamepadBack, ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight,
-                       ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight})
+                       ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
+                       ImGuiKey_GamepadL1, ImGuiKey_GamepadR1})
       io.AddKeyEvent(k, false);
   } else if (have_pad && nav_active && state.practice_pad_armed) {
     auto& io = ImGui::GetIO();
@@ -6833,6 +6855,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   // On a settings page Esc goes back to the category screen (upstream 0.9.210).
   // While rebinding, Escape cancels the capture without also changing the panel.
   if (signin_up && !state.open && !state.menu_open && host::window_take_escape()) signin_overlay::back();   // Esc: Back
+  // D-pad Left / Right in a match: the plugin's previous / next track (host::window_take_media_key).
+  if (media_plugin) { if (const unsigned key = host::window_take_media_key()) media_plugin->media_key(key); }
   // F3 / Start + D-pad Right + Z (only with the plugin): its panel, not over Settings or the launcher's settings window.
   if (media_plugin && host::window_take_media_toggle() && !state.open && !state.menu_open && !state.fill_window && !signin_up) {
     if (state.practice_open) state.practice_open = false;
@@ -9513,6 +9537,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       ImGui::TextDisabled("Output gaps this session: %llu (%llu ms)",
                           (unsigned long long)gaps, (unsigned long long)held_ms);
     }
+    if (settings_voice_chat()) changed = true;
         ImGui::PopItemWidth();
         if (settings_toggle("Menu sounds", &options.settings_menu_sounds)) {
           changed = true;
@@ -11077,7 +11102,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         static const char* const stamps[] = {"Off", "h:mm", "h:mm:ss"};
         static const char* const sizes[] = {"Small", "Normal", "Large"};
         static const char* const css_places[] = {"Under your name", "Side bar", "Bottom drawer"};
-        static const char* const match_places[] = {"Automatic", "Bottom right", "Side bar", "Top right", "Bottom drawer"};
+        static const char* const match_places[] = {"Automatic", "Bottom right", "Side bar", "Top right", "Bottom drawer", "Where I dragged it"};
         static const char* const keyboards[] = {"Wheel", "Grid"};
         ImGui::SetNextItemWidth(220.0f);
         chat_changed |= settings_combo("Chat", &cs.mode, who, 3);
@@ -11092,6 +11117,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("On: bad words in other players' lines show as asterisks. Off: uncensored.\nOnly changes what you see: everyone types what they like.");
         ImGui::SetNextItemWidth(220.0f);
         chat_changed |= settings_combo("Chat size", &cs.feed_size, sizes, 3);
+        {
+          static const char* const backs[] = {"None", "Panel"};
+          ImGui::SetNextItemWidth(220.0f);
+          chat_changed |= settings_combo("Chat background", &cs.feed_bg, backs, 2);
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("In a match: Panel puts a soft dark panel behind the chat lines so they read on any stage.\nNone: the lines alone, over the stage.");
+        }
         ImGui::SetNextItemWidth(220.0f);
         chat_changed |= settings_toggle("Show chat on the select", &cs.css_show);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: nothing of chat shows on the online select, and Y and U do nothing there.\nOn the select, Ctrl+H or a controller's Z + D-pad Down hides and shows it too.\nIn matches chat stays as set above. Chat Off (above) turns it off everywhere.");
@@ -11102,7 +11133,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
                             "players on this PC it goes to the side bar). Side bar: the bar beside the picture on a wide\n"
                             "screen. Bottom drawer: a strip at the very bottom, only while typing.");
         ImGui::SetNextItemWidth(220.0f);
-        chat_changed |= settings_combo("Chat in a match", &cs.feed_position, match_places, 5);
+        chat_changed |= settings_combo("Chat in a match", &cs.feed_position, match_places, 6);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("In a match, drag the chat with the mouse to put it anywhere: it stays there (Where I dragged it).");
         ImGui::SetNextItemWidth(220.0f);
         chat_changed |= settings_combo("Controller keyboard", &cs.pad_layout, keyboards, 2);
         static const char* const bubble_kinds[] = {"Off", "Emoji only", "Short lines and emoji"};
@@ -13146,6 +13178,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     if (!clean_replay) {
       draw_lcancel_overlays();
       draw_discord_invite_overlay();
+      draw_voice_overlay();
+      { static unsigned voice_mute_seen = 0; if (host::voice::mute_changed_since(&voice_mute_seen)) state.dirty = true; }   // F5 flipped it: save
       if (options.skin_online_notice) draw_skin_online_notice();
     }
     // The plain readouts: frame rate and, while online, the ping. Small, top left, no window

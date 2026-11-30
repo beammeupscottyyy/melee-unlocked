@@ -191,14 +191,14 @@ int main() {
 using ImGuiKey = int;
 enum { ImGuiBackendFlags_HasGamepad=1, ImGuiKey_GamepadStart, ImGuiKey_GamepadBack,
        ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight, ImGuiKey_GamepadDpadUp,
-       ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight };
-struct IO { int BackendFlags=0, events=0; bool keys[10]{};
+       ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadL1, ImGuiKey_GamepadR1 };
+struct IO { int BackendFlags=0, events=0; bool keys[12]{};
   void AddKeyEvent(int key, bool down) { ++events; keys[key]=down; } } io;
 namespace ImGui { IO& GetIO() { return io; } }
 static bool phob;
 static bool phob_native_open() { return phob; }
 struct State { bool open=false, menu_open=false, fill_window=false, practice_pad_armed=false; };
-struct Pad { unsigned button; int stick_x,stick_y; };
+struct Pad { unsigned button; int stick_x,stick_y; unsigned trig_l=0, trig_r=0; };
 static int checks;
 #define CHECK(x) do { ++checks; if (!(x)) std::abort(); } while(0)
 namespace settings_input { void gamepad(IO& io, const Pad& pad) {
@@ -213,9 +213,9 @@ int main() {
     for (bool armed : {false,true}) for (bool custom : {false,true}) {
       State s; s.open=mode==1; s.menu_open=mode==2; s.fill_window=mode==4;
       s.practice_pad_armed=armed; phob=custom; io={};
-      feed(s,mode==3,present,{0x131f,80,-80});
+      feed(s,mode==3,present,{0x131f,80,-80,0,0});
       bool active=mode!=0 && present && armed;
-      CHECK(io.events==(active?8:0));
+      CHECK(io.events==(active?10:0));
       CHECK(bool(io.BackendFlags & ImGuiBackendFlags_HasGamepad)==(active&&!custom));
       for (int k=ImGuiKey_GamepadStart;k<=ImGuiKey_GamepadDpadRight;++k)
         CHECK(io.keys[k]==(active&&!custom));

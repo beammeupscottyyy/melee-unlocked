@@ -123,7 +123,9 @@ inline int8_t frame1_stick_encoding(unsigned long rest, int bits) {
 // A stick axis as the pad's signed value; flip for Y, which the firmware sends down-positive.
 inline int8_t frame1_stick(unsigned long raw, int bits, int8_t encoding, bool flip = false) {
   int v = frame1_field(raw, bits, encoding);
-  if (flip) v = -v;
+  // Only the 16-bit firmware negates Y. An 8-bit build (0..255, resting at 128) sends the GameCube byte as it is,
+  // up high: flipped as well, up and down were swapped on both sticks (11-29 report, a Frame1 over USB).
+  if (flip && bits > 8) v = -v;
   return (int8_t)(v > 127 ? 127 : v < -128 ? -128 : v);
 }
 // The analog triggers: pico-rectangle sends ((l - 128) << 8) + 128, other builds l << 8. A trigger

@@ -97,3 +97,6 @@ int run_settings_window(gx::RenderOptions& options, unsigned long standby_parent
 }
 
 }  // namespace app
+
+// SHFFL (the media plugin) is Windows only for now: no controller media keys to hand it on Linux.
+namespace host { unsigned window_take_media_key() { return 0; } }

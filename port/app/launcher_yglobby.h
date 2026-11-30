@@ -10,6 +10,7 @@
 #pragma once
 #include <windows.h>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -19,7 +20,8 @@ namespace launcher::yglobby {
 // main: the character's index (stock icon), -1 when YouGame does not say. rating -1: unranked.
 struct Player { std::wstring name, code; int main = -1; bool in_match = false, friend_ = false; int rating = -1; int build = 0; std::string avatar;
                 int link = 0;      // 0 not friends, 1 friends, 2 you asked them, 3 they asked you
-                bool you = false; };   // this player's own row (owner 11-27: see yourself online, game open or not)
+                bool you = false;
+                std::wstring party; };   // the host code of the public lobby they host (the board), or empty   // this player's own row (owner 11-27: see yourself online, game open or not)
 struct Room { std::wstring name, host, rules; std::vector<int> members; int mode = 0; int players = 1, size = 2; bool in_game = false; int viewers = 0; int build = 0; std::wstring code; };
 struct Side { int main; std::wstring name; };
 struct Live { std::vector<Side> a, b; int kind = 0; std::wstring what, game; int viewers = 0; int build = 0; std::wstring code; };
@@ -43,6 +45,7 @@ struct Callbacks {
   std::function<void(int what)> play;    // 0 unranked, 1 ranked, 2 2v2, 3 a public room, 4 a private room: start the game
   std::function<void()> changed;         // a setting the launcher saves (Show Elo) changed
   std::string version;                   // this launcher's version, said in hello to the YouGame app
+  std::function<void()> sign_in;          // the launcher's own YouGame sign-in window (set after init)
 };
 void init(HWND owner, const Callbacks& callbacks);
 void open();    // shows the page over the content column (the launcher sizes the window for page 2)
@@ -72,6 +75,14 @@ void friend_action(const std::string& username, bool accept, std::function<void(
 void fit();   // the launcher window changed size
 void refresh();
 bool me_pending();   // the YouGame app runs and its answer for you has not come yet   // a lobby setting changed outside the page (the skin): the launcher saves it
+void set_seen_mains(std::map<std::string, int> seen);   // other players' last characters in your replays (lower-case name or code)
+// What you are playing right now (a character 0-25, -1 none), asked by the worker at most every few seconds: shared
+// as playing:<username> in the player-mains world, so everyone's list shows it beside you while you are in a match.
+void set_playing_probe(std::function<int()> probe);
+std::string take_join_lobby();
+int take_public_want();   // play(6): Create room's kind (1 2v2, 2 3v3, 3 FFA; 0 a private lobby)   // play(5): the host code of the board lobby to join
+void set_sign_in(std::function<void()> f);
+void set_board_file(const std::wstring& path);   // the game User/lobby-board.txt: the key of the public lobbies board
 void set_my_main(int character, bool picked = false);   // main=N in launcher.ini when picked (-1: none); else a guess from your replays
 bool main_picked();
 int my_main();
@@ -97,5 +108,14 @@ void draw_stock(HDC dc, int main, int x, int y, int px);
 bool draw_avatar(HDC dc, const std::string& url, int x, int y, int px);   // a round profile picture, once it has loaded
 int tier_of_rating(int rating);   // -1 unranked, 0 bronze .. 5 challenger
 bool is_dev(const Player& p);   // Melee Unlocked's developer account (by YouGame's unique username): a DEV tag beside the name
+// The tag beside a name ("DEV") and its look, or null: by YouGame's unique username, so nobody can take it by
+// naming themselves.
+struct NameTag { const wchar_t* word; int style; };
+const NameTag* tag_of(const Player& p);
+// The tag drawn in r (pixels): its look (animated looks move with the clock; tag_animating() says to repaint).
+void draw_tag(HDC dc, RECT r, const NameTag& tag, HFONT f, COLORREF bg);
+double tag_lead(const NameTag& tag, double h);   // extra width before the word (a heart), in h's units
+bool tag_animating();
+bool tag_beside_badge();   // the tag beside the rank badge (row centre) instead of after the name
 
 }  // namespace launcher::yglobby

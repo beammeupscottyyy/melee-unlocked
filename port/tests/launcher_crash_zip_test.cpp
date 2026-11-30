@@ -172,8 +172,15 @@ int main() {
   const char* check_string = "123456789";
   CHECK(launcher::crash::crc32((const uint8_t*)check_string, 9) == 0xCBF43926u);
   CHECK(reference_crc32((const uint8_t*)check_string, 9) == 0xCBF43926u);
-  CHECK(std::size(launcher::crash::kParts) == 8);   // crash text, the last session, the one before it, Linux error output, the lobby,
-                                                  // the launcher's log and its YouGame log
+  CHECK(std::size(launcher::crash::kParts) == 9);   // crash text, the last session, the one before it, Linux error output, the lobby,
+                                                  // the launcher's log and its YouGame log, the update log, the SHFFL media window
+  {  // the SHFFL media window's log is read from its own folder under the game's
+    const auto& m = launcher::crash::kParts[8];
+    CHECK(std::string(m.name) == "media_window.log" && !m.launcher_folder);
+    CHECK(launcher::crash::part_path(m, "G", "L") == std::string("G") + ::kPathSep + "Mods" + ::kPathSep + "Plugins" +
+          ::kPathSep + "SHFFL" + ::kPathSep + "User" + ::kPathSep + "MediaWeb" + ::kPathSep + "media_window.log");
+    CHECK(launcher::crash::part_path(launcher::crash::kParts[1], "G", "L") == std::string("G") + ::kPathSep + "melee_port.log");
+  }
   CHECK(launcher::crash::kMaxZipBytes == 8 * MB);
 
   const fs::path root = fs::temp_directory_path() /

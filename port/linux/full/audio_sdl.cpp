@@ -5,6 +5,7 @@
 // pack (jukebox) and the settings menu ticks mixed in after it.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "audio.h"
+#include "voice.h"
 #include "host.h"
 #include "audio_sinc.h"
 #include "audio_sample_conversion.h"
@@ -161,6 +162,8 @@ void callback(void*, Uint8* stream, int len) {
 #ifndef MELEE_NO_SLIPPI
   slippi::jukebox::mix(out, frames, output_volume() / 100.0, (double)g_device_rate / g_rate, g_device_rate);
 #endif
+  // Voice chat: its own volume, under the game's mute and the YouGame page's master (audio.cpp).
+  voice::mix(out, frames, g_device_rate, output_volume() > 0 ? g_page_volume.load() / 100.0 : 0.0);
   mix_ui_sound(out, frames, output_volume(), g_device_rate);
   for (size_t i = 0; i < frames * 2; ++i) out[i] = audio_pcm_float(out[i]);
 }

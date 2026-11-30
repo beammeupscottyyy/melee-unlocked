@@ -29,6 +29,21 @@ inline COLORREF hsv(double hue, double saturation, double value) {
   else if(hue<240) {g=x;b=c;} else if(hue<300) {r=x;b=c;} else {r=c;b=x;}
   return RGB(int((r+m)*255+.5),int((g+m)*255+.5),int((b+m)*255+.5));
 }
+inline void to_hsv(COLORREF rgb, double& hue, double& saturation, double& value);
+// The Melee look's navy surfaces and grey-blue text in the picked colour (11-29 request): the picked hue at each
+// surface's own brightness, as saturated as the pick allows, so a grey pick gives a grey launcher. Navy (tintall=0):
+// as before. Dark (tintall=2): neutral greys at the same brightness, like Discord's or Windows' dark mode, the
+// buttons still in the picked colour. The Brawl Online look has its own palette: never tinted from here.
+enum Background { kNavy = 0, kMyColor = 1, kDark = 2 };
+inline int tint_all = kMyColor;
+inline bool (*skin_shown)() = nullptr;
+inline COLORREF surface(COLORREF base) {
+  if (!tint_all || (skin_shown && skin_shown())) return base;
+  double bh, bs, bv, ah, as, av;
+  to_hsv(base, bh, bs, bv); to_hsv(accent, ah, as, av);
+  if (tint_all == kDark) return hsv(0, 0, bv);
+  return hsv(ah, std::min(1.0, bs * std::clamp(as / 0.65, 0.0, 1.25)), bv);
+}
 inline void to_hsv(COLORREF rgb, double& hue, double& saturation, double& value) {
   double r=GetRValue(rgb)/255.0,g=GetGValue(rgb)/255.0,b=GetBValue(rgb)/255.0;
   double hi=std::max({r,g,b}),lo=std::min({r,g,b}),delta=hi-lo;

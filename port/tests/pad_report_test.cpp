@@ -545,6 +545,8 @@ void check_frame1_own_dinput() {
   const int8_t off = host::frame1_stick_encoding(128ul * 257, 16);
   CHECK(off == host::kFrame1Offset);
   for (int g = 0; g <= 255; ++g) CHECK(host::frame1_stick((unsigned long)g * 257, 16, off) == g - 128);
+  // An 8-bit Frame1 build (11-29 report): the GameCube byte as it is, up high, so the Y flip leaves it alone.
+  for (int g = 0; g <= 255; ++g) CHECK(host::frame1_stick((unsigned long)g, 8, host::kFrame1Offset, true) == g - 128);
   // Triggers: pico-rectangle's ((l - 128) << 8) + 128, or plain l << 8, told apart by the rest.
   for (int rest_l : {0, 31}) {
     const unsigned long pico_rest = word(((long)(rest_l - 128) << 8) + 128);

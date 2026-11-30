@@ -10,11 +10,14 @@
 #include "user_texture.h"
 #include "../host/cosmetic_mods.h"
 #include "../host/host.h"
+#include "../host/test_env.h"
+#include "yougame_link.h"
 
 #include "imgui.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
@@ -419,7 +422,8 @@ std::vector<Shown> shown_lines(const chat::View& v, bool open, size_t most) {
 }
 
 // Lines stacked up from `bottom`, inside x0..x1 (`right`: each row ends at x1). Returns the top used.
-float feed_up(const std::vector<Shown>& lines, float x0, float x1, float bottom, float top_limit, float px, bool right, bool two_row = false) {
+float feed_up(const std::vector<Shown>& lines, float x0, float x1, float bottom, float top_limit, float px, bool right, bool two_row = false,
+              float* used_x0 = nullptr, float* used_x1 = nullptr) {
   const float lh = px * 1.32f, gap = two_row ? px * 0.5f : px * 0.12f;
   float y = bottom;
   for (size_t k = lines.size(); k-- > 0;) {
@@ -444,6 +448,8 @@ float feed_up(const std::vector<Shown>& lines, float x0, float x1, float bottom,
     float ry = y;
     for (const auto& r : rows) {
       const float w = row_width(r);
+      if (used_x0) *used_x0 = std::min(*used_x0, right ? x1 - w : x0);
+      if (used_x1) *used_x1 = std::max(*used_x1, right ? x1 : x0 + w);
       draw_row(r, right ? x1 - w : x0, ry, (two_row && &r == &rows.front() && !l.system) ? px * 0.92f : px, lines[k].a);
       ry += lh;
     }
@@ -617,12 +623,18 @@ struct Block {
   bool two_row = false;        // name over text (the narrow side bar)
   bool always_plate = false;   // the input plate shows when nobody types (the select)
   size_t most = 6;
+  bool panel = false;          // a soft dark panel under the lines (a match, chat_feed_bg 1)
+  float rest_drop = 0;          // nobody typing: the lines this much lower (the select: their bottom on the card's)
 };
 
+// Where the lines were drawn last frame (the panel's box): the mouse grabs the chat there.
+struct { float x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool ok = false; } g_drawn;
+
 void draw_block(const chat::View& v, const Block& b, float u, float px, double time) {
+  g_drawn.ok = false;
   const chat::Typer* t = v.typers.empty() ? nullptr : &v.typers.front();
   const bool open = t != nullptr;
-  float bottom = b.bottom;
+  float bottom = b.bottom + (open || b.always_plate ? 0.0f : b.rest_drop);
   if (open || b.always_plate) {
     input_line(b.x0, b.bottom - b.plate_h, b.x1, b.bottom, u, px, t, time, t && t->pad);
     bottom = b.bottom - b.plate_h - 8 * u;
@@ -635,7 +647,72 @@ void draw_block(const chat::View& v, const Block& b, float u, float px, double t
   if (t && t->pad) bottom = pad_keyboard(v, *t, b.x0, b.x1, bottom, u, px) - 8 * u;
   else if (t && t->picker) { picker(b.x0, b.x1, bottom, u, px, t->picker_fighters, t->picker_index); return; }
   else if (t && t->mute_list) { mute_list(v, b.x0, b.x1, bottom, u, px, t->mute_row); return; }
-  feed_up(shown_lines(v, open || b.always_plate, b.most), b.x0, b.x1, bottom, b.top, px, b.right, b.two_row);
+  const auto shown = shown_lines(v, open || b.always_plate, b.most);
+  if (!b.panel || shown.empty()) {
+    float ux0 = b.x1, ux1 = b.x0;
+    const float top = feed_up(shown, b.x0, b.x1, bottom, b.top, px, b.right, b.two_row, &ux0, &ux1);
+    if (ux1 > ux0) g_drawn = {ux0, top, ux1, bottom, true};
+    return;
+  }
+  // The panel goes under the lines: drawn after them on a lower channel, as big as the rows they took, fading with them.
+  float a = 0.0f, ux0 = b.x1, ux1 = b.x0;
+  for (const auto& s : shown) a = std::max(a, s.a);
+  dl()->ChannelsSplit(2);
+  dl()->ChannelsSetCurrent(1);
+  const float top = feed_up(shown, b.x0, b.x1, bottom, b.top, px, b.right, b.two_row, &ux0, &ux1);
+  dl()->ChannelsSetCurrent(0);
+  if (ux1 > ux0) {
+    const float m = px * 0.45f;
+    dl()->AddRectFilled(ImVec2(ux0 - m, top + px * 0.12f - m * 0.6f), ImVec2(ux1 + m, bottom + m * 0.6f),
+                        alpha(IM_COL32(6, 9, 26, 165), a), px * 0.35f);
+    g_drawn = {ux0 - m, top, ux1 + m, bottom + m * 0.6f, true};
+  }
+  dl()->ChannelsMerge();
+}
+
+// ---------------------------------------------------------------- moving the chat in a match (owner 11-29)
+// The mouse grabs the chat where its lines are and drops it anywhere on the picture; it then stays there
+// (position 5, saved with the settings). A faint outline shows while it is held.
+void drag(const chat::View& v, const Frame& f, const Block& b, float gw, float gh) {
+  static bool held = false;
+  static float off_x = 0, off_y = 0;
+  const ImGuiIO& io = ImGui::GetIO();
+  ImVec2 m = io.MousePos;
+  bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left), down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  {   // Tests only (MELEE_TEST_CHAT_DRAG=<x>,<y>, fractions of the picture): the mouse grabs the chat's middle once
+      // it shows in a match and carries it there over 30 frames, then lets go, as a player's drag would.
+    static int step = -1;
+    static float gx = 0, gy = 0, tx = 0, ty = 0;
+    static const char* want = host::test_env::getenv("MELEE_TEST_CHAT_DRAG");
+    if (want && *want && step < 32 && (step >= 0 || g_drawn.ok)) {
+      if (step < 0) {
+        gx = (g_drawn.x0 + g_drawn.x1) * 0.5f; gy = (g_drawn.y0 + g_drawn.y1) * 0.5f;
+        float fx = 0.5f, fy = 0.5f;
+        std::sscanf(want, "%f,%f", &fx, &fy);
+        tx = f.game_x0 + fx * gw; ty = f.game_y0 + fy * gh;
+        host::log("chat: test drag from %.0f,%.0f to %.0f,%.0f", gx, gy, tx, ty);
+      }
+      ++step;
+      const float k = std::clamp((step - 2) / 28.0f, 0.0f, 1.0f);   // pressed on the chat first, then carried
+      m = ImVec2(gx + (tx - gx) * k, gy + (ty - gy) * k);
+      clicked = step == 1; down = step <= 30;
+      if (step == 31) host::log("chat: test drag let go");
+    }
+  }
+  if (!held) {
+    if (!g_drawn.ok || !clicked || io.WantCaptureMouse) return;
+    if (m.x < g_drawn.x0 || m.x > g_drawn.x1 || m.y < g_drawn.y0 || m.y > g_drawn.y1) return;
+    held = true;
+    off_x = b.x1 - m.x; off_y = b.bottom - m.y;   // the grab point stays under the mouse
+  }
+  if (!down) { held = false; chat::mark_settings_changed(); return; }
+  chat::Settings s = v.settings;
+  const float w = b.x1 - b.x0;
+  s.feed_position = 5;
+  s.feed_x = std::clamp((m.x + off_x - f.game_x0) / std::max(1.0f, gw), std::min(1.0f, w / std::max(1.0f, gw)), 1.0f);
+  s.feed_y = std::clamp((m.y + off_y - f.game_y0) / std::max(1.0f, gh), 0.1f, 1.0f);
+  chat::set_settings(s);
+  if (g_drawn.ok) dl()->AddRect(ImVec2(g_drawn.x0, g_drawn.y0), ImVec2(g_drawn.x1, g_drawn.y1), IM_COL32(214, 218, 226, 140), 6.0f, 0, 2.0f);
 }
 
 // ---------------------------------------------------------------- bubbles over the fighters
@@ -689,9 +766,14 @@ void frame(const Frame& f) {
     // The online select with nobody connected yet (searching alone): the input line's place stays, saying when
     // it opens (owner 11-29: "why don't I see chat?"). Nothing to type into until a match or a room.
     if (!f.css || f.many_doors) return;
+    // Only a YouGame search (owner 11-29): Slippi's and Both Unranked can pair with Slippi Dolphin, which has no
+    // chat, so no promise of one there.
+    if (yougame::menu_service() != 1) return;
     practice_menu::font_ensure();
     const float u = gh / 1080.0f;
-    const auto X = [&](float x) { return f.game_x0 + (x - 63.0f) * gw / 1314.0f; };
+    // True 16:9 widens the select around its middle, its pieces where they were from the middle at the height's
+    // scale (owner 11-29: Grizzly's wide screen had this line ~100 px left, on the name plate's frame).
+    const auto X = [&](float x) { return f.wide ? f.game_x0 + gw * 0.5f + (x - 720.0f) * u : f.game_x0 + (x - 63.0f) * gw / 1314.0f; };
     const float x0 = X(508), x1 = X(835), y0 = f.game_y0 + 961.0f * u, y1 = f.game_y0 + 1008.0f * u;
     const float px = 19.0f * u;
     name_plate(x0, y0, x1, y1, u);
@@ -718,16 +800,18 @@ void frame(const Frame& f) {
   } else {
     const int pos = v.settings.feed_position;
     const bool crowded = v.match_players > 2;
-    place = pos == 1 ? 3 : pos == 2 ? 1 : pos == 3 ? 4 : pos == 4 ? 2 : (crowded ? 1 : 3);
+    place = pos == 5 ? 5 : pos == 1 ? 3 : pos == 2 ? 1 : pos == 3 ? 4 : pos == 4 ? 2 : (crowded ? 1 : 3);
     if (place == 1 && !bars) place = 4;
   }
   switch (place) {
-    case 0: {   // under "User <name>", the input at the card's foot
-      b.x0 = X(508); b.x1 = X(835);
+    case 0: {   // under "User <name>", the input at the card's foot (True 16:9: from the select's middle, as above)
+      b.x0 = f.wide ? f.game_x0 + gw * 0.5f + (508.0f - 720.0f) * u : X(508);
+      b.x1 = f.wide ? f.game_x0 + gw * 0.5f + (835.0f - 720.0f) * u : X(835);
       b.top = Y(f.ranked ? 852 : 690);
       b.bottom = Y(1008);
       b.plate_h = Y(1008) - Y(961);
       b.most = 8;
+      b.rest_drop = 18.0f * u;   // the last line's letters end on the card's bottom edge (owner 11-29, measured)
       break;
     }
     case 1: {   // the bar left of the picture: the lines straight on the black, the input line under them
@@ -757,6 +841,14 @@ void frame(const Frame& f) {
       b.most = 5;
       break;
     }
+    case 5: {   // where the player dragged it: its bottom right corner there, the corner block's size
+      const float w = X(1340) - X(820), h = Y(1046) - Y(560);
+      b.x1 = f.game_x0 + v.settings.feed_x * gw; b.x0 = b.x1 - w;
+      b.bottom = f.game_y0 + v.settings.feed_y * gh; b.top = b.bottom - h;
+      b.right = true;
+      b.most = 5;
+      break;
+    }
     default: {   // top right under the timer row
       b.x0 = X(880); b.x1 = X(1340); b.top = Y(190); b.bottom = Y(470);
       b.right = true;
@@ -765,7 +857,9 @@ void frame(const Frame& f) {
       break;
     }
   }
+  b.panel = !f.css && v.settings.feed_bg == 1;
   draw_block(v, b, u, px, f.time);
+  if (!f.css && place != 2) drag(v, f, b, gw, gh);
   bubbles(v, f, u, px);
 }
 

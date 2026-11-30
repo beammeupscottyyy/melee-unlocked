@@ -98,7 +98,9 @@ inline bool listed_newer(const nlohmann::json& refused, const std::string& ours)
   for (char c : listed) dots += c == '.';
   return dots >= 2 && newer(listed, ours);
 }
-inline std::string not_listed_text(const std::string& ours) {
+// older: the newest release YouGame lists, when the launcher knows it (its YouGame modes play now). Owner 11-29:
+// say plainly that the previous version plays, and how to get to it.
+inline std::string not_listed_text(const std::string& ours, const std::string& older = {}) {
 #if defined(__linux__)
   const char* system = " for Linux";
 #elif defined(__APPLE__)
@@ -106,8 +108,12 @@ inline std::string not_listed_text(const std::string& ours) {
 #else
   const char* system = "";
 #endif
-  return "YouGame does not list Melee Unlocked " + ours + system +
-         " yet, so its modes cannot start here. They open once YouGame adds it. Slippi modes work now.";
+  if (!older.empty())
+    return "YouGame has not added Melee Unlocked " + ours + system + " yet. To play YouGame modes now, use " + older +
+           ": in the launcher, press Play YouGame on " + older + ". Slippi modes work on this version.";
+  return "YouGame has not added Melee Unlocked " + ours + system +
+         " yet, so its modes open once it does. Until then, play YouGame modes on the previous version"
+         " (launcher > Choose version). Slippi modes work on this version.";
 }
 // Only positively identified idle scenes may hand back. Unknown scenes stay conservative.
 inline bool idle_scene(uint32_t major, uint32_t minor) {

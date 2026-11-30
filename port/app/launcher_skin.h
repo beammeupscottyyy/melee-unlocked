@@ -22,6 +22,7 @@ struct Callbacks {
   std::function<void(int part)> status_click;
   std::function<std::wstring()> build_name;   // the game build Play Melee starts
   std::function<void()> build_menu;           // pick another
+  std::function<bool()> busy;                 // a game is starting or running: the Play buttons are dark and do nothing
 };
 // Bailey, or the player's own rail picture (32bpp premultiplied), drawn in the sidebar above the card.
 void set_rail_art(HBITMAP bitmap, int w, int h);
@@ -38,9 +39,15 @@ void init(HWND main_window, const Callbacks& callbacks);
 void show();   // over the whole window (the launcher sizes it to 1264x711 first)
 void hide();
 bool shown();
+void repaint();   // the status line changed (a version was picked)
 bool is_compact();   // only the sidebar, beside a launcher page
 void fit();
 void compact(int nav);   // only the sidebar, over the Classic rail, item `nav` selected (2 Game .. 5 Build)     // the launcher window changed size: cover it again
 void set_color(COLORREF theme);   // the theme colour the palette is made from
+// YouGame has not listed this release: the Play page's queues box offers "Play YouGame on <older>", which calls this
+// with that version (the launcher switches to it, getting it first when needed). Returns the words to show.
+void set_play_listed(std::function<std::wstring(const std::string& version)> handler);
+void set_busy(std::function<bool()> busy);   // Callbacks::busy, set after init
+void toast_text(const std::wstring& s);   // a short line over the page for 4 s
 
 }  // namespace launcher::skin

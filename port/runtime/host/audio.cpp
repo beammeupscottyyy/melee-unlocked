@@ -22,6 +22,7 @@
 #include <thread>
 #include <vector>
 #include "audio.h"
+#include "voice.h"
 #include "host.h"
 #ifdef MELEE_NO_SLIPPI
 #include "netplay_state.h"   // music is the game's own stream: nothing is mixed in here
@@ -51,6 +52,9 @@ std::atomic<bool> g_muted{false};     // audio_set_muted: the game's blocks are 
 std::atomic<int> g_page_volume{100};  // audio_set_page_volume: the YouGame page's master
 // What plays: the player's volume under the page's master.
 int output_volume() { return g_volume.load() * g_page_volume.load() / 100; }
+// Voice chat (voice.h) has its own volume. It follows the game's mute (volume 0, every test run) and the
+// YouGame page's master, not the game's volume: a player who turns the game down still hears the others.
+double voice_master(int volume) { return volume > 0 ? g_page_volume.load() / 100.0 : 0.0; }
 std::mutex g_mutex;
 uint64_t g_frames = 0, g_dropped = 0;
 bool g_open = false;
@@ -580,6 +584,7 @@ void wasapi_thread() {
     // Music follows the same clock as the game's sound: the device consumes the stream g_rate times
     // faster than nominal, so both stay in step instead of drifting against each other.
     slippi::jukebox::mix(out, want, volume / 100.0, (double)g_device_rate / g_rate, g_device_rate);
+    voice::mix(out, want, g_device_rate, voice_master(volume));
     mix_ui_sound(out, want, volume, g_device_rate);
     if (g_device_dump) {
       for (size_t i = 0; i < want * 2; ++i) {
@@ -1188,6 +1193,7 @@ void asio_render(long index) {
   }
   g_target_ms.store(g_buffer_policy.target_ms);
   slippi::jukebox::mix(out, (size_t)n, volume / 100.0, (double)g_device_rate / g_rate, g_device_rate);
+  voice::mix(out, (size_t)n, g_device_rate, voice_master(volume));
   mix_ui_sound(out, (size_t)n, volume, g_device_rate);
   for (int ch = 0; ch < 2; ++ch) {
     uint8_t* dst = (uint8_t*)g_asio_buffers[ch].buffers[index];
@@ -1556,6 +1562,7 @@ static void audio_push_ordered(const uint8_t* samples, size_t bytes,
     for (int i = 0; i < BLOCK_BYTES / 2; ++i)
       g_blocks[g_next][i] = (int16_t)((int32_t)converted[i] * volume / 100);
     slippi::jukebox::mix(g_blocks[g_next], BLOCK_BYTES / 4, volume / 100.0);
+    voice::mix(g_blocks[g_next], BLOCK_BYTES / 4, SAMPLE_RATE, voice_master(volume));
     mix_ui_sound(g_blocks[g_next], BLOCK_BYTES / 4, volume);
     h.dwFlags &= ~WHDR_DONE;
     if (waveOutWrite(g_out, &h, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) { h.dwFlags |= WHDR_DONE; ++g_dropped; continue; }

@@ -77,6 +77,7 @@
 #include "offline_input_delay.h"
 #include "disc_archive.h"
 #include "user_gecko.h"
+#include "voice.h"
 #include "mu_host.h"
 #include "mu_host_aram.h"
 #if MU_SQUAD
@@ -317,6 +318,8 @@ unsigned g_handoff_disc_depth = 0;
 unsigned (*g_handoff_callbacks_pending)() = nullptr;
 // The game's CPU fighters' inputs as controllers (shim/mu_lcancel.c mu_cpu_pads_v1), for the input display.
 int (*g_cpu_pads)(int out[4][8]) = nullptr;
+// The fighters' positions for proximity voice chat (shim/mu_voice.c mu_voice_positions_v1).
+unsigned (*g_voice_positions)(float out[4][2]) = nullptr;
 void friends_handoff_tick();
 struct FriendsHandoffRuntime {
   handoff_state::Identity identity;
@@ -3717,6 +3720,41 @@ void h_pad_read(MuPadStatus out[4]) {
 #ifdef YOUGAME_AGENT_TEST_HOOK
   current_fight_sample = {};
 #endif
+  // Proximity voice chat (YouGame matches only): D-pad Down held on a controller is push to talk, and the
+  // fighters' positions place the other players' voices. Read before anything below changes the pads.
+  if (host::voice::session_active()) {
+    bool talk = false;
+    for (int p = 0; p < 4; ++p) if (pads[p].err == 0 && (pads[p].button & 0x0004)) talk = true;   // PAD_BUTTON_DOWN
+    host::voice::set_push_to_talk(talk);
+    float at[4][2];
+    const bool match = !g_replaying && slippi::online::is_online_match();
+    const unsigned present = match && g_voice_positions ? g_voice_positions(at) : 0u;
+    host::voice::Vec2 positions[4];
+    for (int p = 0; p < 4; ++p) positions[p] = present ? host::voice::Vec2{at[p][0], at[p][1]} : host::voice::Vec2{};
+    host::voice::set_scene(present != 0, positions, present, slippi::online::local_player_slot());
+    // Tests: MELEE_TEST_VOICE_TRACE=<csv> writes, each frame of the match, every other fighter's position
+    // against this player's, the volume and pan voice_scene gives it, and whether its voice plays now.
+    static FILE* voice_trace = nullptr;
+    static bool voice_trace_checked = false;
+    if (!voice_trace_checked) {
+      voice_trace_checked = true;
+      if (const char* path = host::test_env::getenv("MELEE_TEST_VOICE_TRACE"))
+        if ((voice_trace = std::fopen(path, "w")) != nullptr) std::fputs("frame,me,other,my_x,my_y,x,y,volume,pan,talking\n", voice_trace);
+    }
+    const int me = slippi::online::local_player_slot();
+    if (voice_trace && present && me >= 0 && me < 4 && (present & (1u << me))) {
+      static uint32_t voice_frame = 0;
+      ++voice_frame;
+      const float range = (float)host::voice::settings().range;
+      for (int p = 0; p < 4; ++p) {
+        if (p == me || !(present & (1u << p))) continue;
+        const host::voice::Placement place = host::voice::place(positions[me], positions[p], range);
+        std::fprintf(voice_trace, "%u,%d,%d,%.2f,%.2f,%.2f,%.2f,%.4f,%.4f,%d\n", voice_frame, me, p, positions[me].x, positions[me].y,
+                     positions[p].x, positions[p].y, place.volume, place.pan, host::voice::talking(p) ? 1 : 0);
+      }
+      if (voice_frame % 60 == 0) std::fflush(voice_trace);
+    }
+  }
   lcancel::apply(pads, !yougame::tournament_active()); // Ranked brackets keep display-only feedback
   if (!yougame::tournament_active())
     slippi::native_practice::apply_pads(pads);   // Training after an online session, the requeue prompt
@@ -6783,6 +6821,7 @@ int run(void (*shutdown)(int)) {
   auto entry = (MuGameEntry)game_proc("mu_game_entry");
   g_handoff_callbacks_pending = (unsigned (*)())game_proc("mu_handoff_callbacks_pending_v1");
   g_cpu_pads = (int (*)(int[4][8]))game_proc("mu_cpu_pads_v1");
+  g_voice_positions = (unsigned (*)(float[4][2]))game_proc("mu_voice_positions_v1");
 #ifdef __APPLE__
   g_loaded_game_path = g_dll; // The custom ELF mapper owns this exact resources path.
 #else

@@ -286,7 +286,7 @@ void set_settings(const Settings& s) {
   g_settings.mode = std::clamp(g_settings.mode, 0, 2);
   g_settings.timestamps = std::clamp(g_settings.timestamps, 0, 2);
   g_settings.feed_size = std::clamp(g_settings.feed_size, 0, 2);
-  g_settings.feed_position = std::clamp(g_settings.feed_position, 0, 4);
+  g_settings.feed_position = std::clamp(g_settings.feed_position, 0, 5);
   g_settings.css_place = std::clamp(g_settings.css_place, 0, 2);
   g_settings.pad_layout = std::clamp(g_settings.pad_layout, 0, 1);
   g_settings.bubbles = std::clamp(g_settings.bubbles, 0, 2);
@@ -299,7 +299,10 @@ bool settings_read(const std::string& key, const std::string& value) {
   else if (key == "chat_time") g_settings.timestamps = std::clamp(n, 0, 2);
   else if (key == "chat_hide_words") g_settings.hide_words = n != 0;
   else if (key == "chat_feed_size") g_settings.feed_size = std::clamp(n, 0, 2);
-  else if (key == "chat_feed_pos") g_settings.feed_position = std::clamp(n, 0, 4);
+  else if (key == "chat_feed_pos") g_settings.feed_position = std::clamp(n, 0, 5);
+  else if (key == "chat_feed_x") g_settings.feed_x = std::clamp((float)std::atof(value.c_str()), 0.05f, 1.0f);
+  else if (key == "chat_feed_y") g_settings.feed_y = std::clamp((float)std::atof(value.c_str()), 0.05f, 1.0f);
+  else if (key == "chat_feed_bg") g_settings.feed_bg = std::clamp(n, 0, 1);
   else if (key == "chat_css_place") g_settings.css_place = std::clamp(n, 0, 2);
   else if (key == "chat_css_show") g_settings.css_show = n != 0;
   else if (key == "chat_bubbles") g_settings.bubbles = std::clamp(n, 0, 2);
@@ -318,7 +321,8 @@ std::string settings_lines() {
                     std::to_string(g_settings.feed_size) + "\nchat_feed_pos " + std::to_string(g_settings.feed_position) +
                     "\nchat_pad_layout " + std::to_string(g_settings.pad_layout) + "\nchat_css_place " +
                     std::to_string(g_settings.css_place) + "\nchat_css_show " + std::to_string(g_settings.css_show ? 1 : 0) +
-                    "\nchat_bubbles " + std::to_string(g_settings.bubbles) + "\n";
+                    "\nchat_bubbles " + std::to_string(g_settings.bubbles) + "\nchat_feed_bg " + std::to_string(g_settings.feed_bg) + "\nchat_feed_x " + std::to_string(g_settings.feed_x) +
+                    "\nchat_feed_y " + std::to_string(g_settings.feed_y) + "\n";
   for (const auto& m : g_settings.muted) {
     std::string key = m.key;
     key.erase(std::remove_if(key.begin(), key.end(), [](char c) { return c == '|' || c == '\n' || c == '\r'; }), key.end());
@@ -326,6 +330,7 @@ std::string settings_lines() {
   }
   return out;
 }
+void mark_settings_changed() { std::lock_guard<std::mutex> lk(g_mu); g_settings_changed = true; }
 bool take_settings_changed() {
   std::lock_guard<std::mutex> lk(g_mu);
   const bool c = g_settings_changed;

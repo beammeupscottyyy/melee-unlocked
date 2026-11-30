@@ -2206,7 +2206,9 @@ void frame(const Frame& f) {
     if (g.first_shown < 0) g.first_shown = f.time;
     const bool near_right = g.side == 2 || g.page != Page::None || test_open_card() || !v.notice.empty() ||
                             (have_hand && hand_x >= 15.0f) || (mouse.x > f.display_w - bar && mouse.x <= f.display_w);
-    const bool want = g.button == 1 || (g.button == 0 && (f.time - g.first_shown < 10.0 || near_right));
+    // Out of a room the ARENA card stays out of the way until the hand (or the mouse) goes to the right side (owner
+    // 11-29: it showed for 10 s on every select and then slid away, which players took for a bug).
+    const bool want = g.button == 1 || (g.button == 0 && near_right);
     g.card_pop = std::clamp(g.card_pop + (float)(dt / 0.35) * (want ? 1.f : -1.f), 0.f, 1.f);
     shown[1] = std::min(shown[1], ease(g.card_pop));
     if (g.button == 2 || shown[1] < 1e-3f) shown[1] = 0.f;

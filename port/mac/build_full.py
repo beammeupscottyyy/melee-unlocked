@@ -89,6 +89,9 @@ def main():
     sources += [Path('port/mac/embed_mac.mm')]
     sources += sorted(Path('port/third_party/enet').glob('*.c'))
     sources += sorted(Path('port/third_party/monocypher').glob('*.c'))
+    # Voice chat's codec (port/cmake/opus.cmake): libopus 1.5.2, float, plain C.
+    for part in ['celt', 'silk', 'silk/float', 'src']:
+        sources += sorted(Path('port/third_party/opus', part).glob('*.c'))
     # .slpz replays (main.cpp playable_replay and the compress path): replay_slpz.cpp and zstd both ways, as
     # port/app/disc_rvz.cmake builds them for Windows and Linux.
     sources += [Path('port/app/replay_slpz.cpp')]
@@ -117,7 +120,8 @@ def main():
     for p in ['port/linux/compat','port/linux','port/app','port/runtime/ppc','port/runtime/hle','port/runtime/host',
               'port/runtime/gx','port/runtime/mu_net','port/runtime/abi','port/third_party','native',str(BUILD/'gen'),
               str(gen),'port/third_party/enet/include','port/third_party/monocypher','port/third_party/imgui','port/third_party/onnxruntime/include',
-              'port/third_party/imgui/backends','port/third_party/vulkan-headers/include',str(SDL/'include'),str(SDL/'include/SDL2')]:
+              'port/third_party/imgui/backends','port/third_party/vulkan-headers/include','port/third_party/opus/include',
+              str(SDL/'include'),str(SDL/'include/SDL2')]:
         cpp += ['-I'+p]
     cflags = ['-DHAS_SOCKLEN_T=1','-DHAS_POLL=1','-DHAS_FCNTL=1','-DHAS_MSGHDR_FLAGS=1',
               '-DHAS_GETADDRINFO=1','-DHAS_GETNAMEINFO=1','-DHAS_INET_PTON=1','-DHAS_INET_NTOP=1',
@@ -145,6 +149,10 @@ def main():
         if source.as_posix().startswith('port/third_party/zstd/') or source.as_posix() == 'port/app/replay_slpz.cpp':
             # disc_rvz.cmake's flags: no assembly (the Huffman fast path is a .S file), zstd's xxhash kept private.
             opts += ['-DZSTD_DISABLE_ASM=1', '-DXXH_NAMESPACE=ZSTD_'] + (['-w'] if source.suffix == '.c' else [])
+        if source.as_posix().startswith('port/third_party/opus/'):
+            # opus.cmake's flags: its own include folders, alloca for its scratch, no warnings.
+            opts = [*flags, '-DOPUS_BUILD', '-DUSE_ALLOCA', '-DHAVE_LRINTF', '-DHAVE_LRINT', '-DPACKAGE_VERSION="1.5.2"', '-w',
+                    *['-Iport/third_party/opus' + d for d in ['', '/include', '/celt', '/silk', '/silk/float', '/src']]]
         fingerprint = hashlib.sha256(repr(opts).encode()).hexdigest()
         dependencies = [source]
         if dep.exists():

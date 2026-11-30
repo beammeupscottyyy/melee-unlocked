@@ -149,6 +149,10 @@ if(MELEE_NO_SLIPPI)
   target_compile_options(runtime_ns PRIVATE /EHsc ${MELEE_ARCH_FLAG} /fp:precise /W3)
   target_compile_definitions(runtime_ns PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING)
   # advapi32 wintrust crypt32: the local channel's pipe, token and signer checks (runtime/hle/yougame_channel.cpp).
+  # Voice chat's codec (runtime/host/voice_*.cpp).
+  include(cmake/opus.cmake)
+  melee_opus_library()
+  target_link_libraries(runtime_ns PUBLIC port_opus)
   target_link_libraries(runtime_ns PUBLIC port_disc_rvz native_animation port_enet port_libusb bcrypt comdlg32 d3d12 d3d11 dxgi d3dcompiler xinput9_1_0 winmm user32 gdi32 setupapi winusb hid mfplat mfreadwrite mfuuid ole32 shell32 advapi32 wintrust crypt32)
 
   add_executable(melee_source WIN32 app/main.cpp app/settings_window.cpp app/source_host.cpp app/source_guest_boundary.cpp
@@ -1037,6 +1041,10 @@ target_compile_options(runtime PRIVATE /EHsc ${MELEE_ARCH_FLAG} /fp:precise /W3)
 target_compile_definitions(runtime PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING)
 include(runtime/ppc/ram_translator.cmake)
 # advapi32 wintrust crypt32: the local channel's pipe, token and signer checks (runtime/hle/yougame_channel.cpp).
+# Voice chat's codec (runtime/host/voice_*.cpp).
+include(cmake/opus.cmake)
+melee_opus_library()
+target_link_libraries(runtime PUBLIC port_opus)
 target_link_libraries(runtime PUBLIC port_disc_rvz native_animation port_enet port_libusb bcrypt comdlg32 d3d12 d3d11 dxgi d3dcompiler xinput9_1_0 winmm user32 gdi32 setupapi winusb hid mfplat mfreadwrite mfuuid ole32 shell32 advapi32 wintrust crypt32)
 
 # mu_net: the project's own peer-to-peer session (no Slippi code). Keys, signatures and packet
@@ -1272,6 +1280,15 @@ target_compile_definitions(port_hps_bound_test PRIVATE NOMINMAX _CRT_SECURE_NO_W
 target_link_libraries(port_hps_bound_test PRIVATE mfplat mfreadwrite mfuuid ole32 shell32)
 add_test(NAME port_hps_bound COMMAND port_hps_bound_test)
 
+# Voice chat: placement against YouGame's proximity formula, the message's bytes, the jitter buffer, and
+# a tone through the codec and the mixer (no device).
+add_executable(port_voice_test tests/voice_test.cpp runtime/host/voice_mix.cpp)
+target_include_directories(port_voice_test PRIVATE runtime/host)
+target_compile_features(port_voice_test PRIVATE cxx_std_17)
+target_compile_options(port_voice_test PRIVATE /EHsc)
+target_compile_definitions(port_voice_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(port_voice_test PRIVATE port_opus)
+add_test(NAME port_voice COMMAND port_voice_test)
 add_executable(port_audio_quality_test tests/audio_quality_test.cpp)
 target_include_directories(port_audio_quality_test PRIVATE runtime/hle runtime/host runtime/ppc)
 target_compile_features(port_audio_quality_test PRIVATE cxx_std_17)

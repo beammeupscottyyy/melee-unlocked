@@ -43,7 +43,7 @@ class OpenConnectWiring(unittest.TestCase):
         self.assertIn('pages_notice_show("Connect YouGame in the launcher first.");', branch[branch.index("} else {"):])
         wait = body(self.menu, "if (yg_wait_slot >= 0) {")
         self.assertIn("if (flags & YG_ROWS_OPEN)", wait)
-        self.assertIn("auto_slot = yg_wait_slot;", wait)
+        self.assertIn("auto_slot = row_of_option(yg_wait_option, yg_wait_slot);", wait)   # its option, found again (Friends opened Doubles)
 
     def test_host_answers_0x22_from_the_launcher_ask(self):
         self.assertIn("payload[0] == 0x22) { s_yg_pick = 0; q.assign(1, yougame::open_launcher_connect() ? 1 : 0); return true; }",

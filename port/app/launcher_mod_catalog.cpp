@@ -146,6 +146,12 @@ bool playable(const Installed& m) {
 std::string play_engine(const Installed& m, const std::string& selected) {
   if (!playable(m)) return {};
   if (m.needs_engine == "source" || m.needs_engine == "recomp") return m.needs_engine;
+#ifndef MELEE_NO_SLIPPI
+  // A code mod plays on the Static Recomp whatever engine is picked: the Source Port loads its files and runs none of
+  // its code, so a disc like SD Remix only half works there (player report 11-29; owner: "if it doesn't work on
+  // source port it should auto open static recomp").
+  if (m.kind == "code_mod") return "recomp";
+#endif
   return selected == "recomp" ? "recomp" : "source";
 }
 

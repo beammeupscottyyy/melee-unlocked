@@ -19,6 +19,9 @@ struct Reply {
 #if defined(_WIN32) && defined(_MSC_VER)
 // The browser engine is on this computer (Microsoft Edge WebView2: part of Windows 11, on nearly every Windows 10).
 bool supported();
+// The sign-in window's last page load, for the log when it closes (player report 11-29: "cant login yougame", the
+// window closed twice with nothing said about what it showed). "" before any load.
+std::string last_sign_in_load();
 // No WebView2 on this computer: downloads Microsoft's own installer (go.microsoft.com, the Evergreen bootstrapper),
 // checks its Authenticode signature is valid and Microsoft's, runs it silently and waits for it. True once the
 // runtime answers. Blocking (up to about 5 minutes); never on a window thread. *why: the step that failed.

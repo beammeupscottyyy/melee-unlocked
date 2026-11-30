@@ -111,6 +111,9 @@ enum NetMsg : uint8_t {
   // Melee Unlocked only: a chat line (port/runtime/hle/chat_wire.h), sent only to a peer whose build
   // message carried MU_BUILD_CAPS4_CHAT. Reliable, on the control channel; never part of the game.
   NP_MSG_MU_CHAT = 0xEC,
+  // Melee Unlocked only: one 20 ms frame of proximity voice chat (host/voice_wire.h), in a YouGame match only,
+  // sent only to a peer whose build message carried MU_BUILD_CAPS4_VOICE. Unreliable, on the pads' channel.
+  NP_MSG_MU_VOICE = 0xED,
 };
 static_assert(NP_MSG_MU_SETUP_HASH == MU_SETUP_HASH_MSG, "one setup hash id");
 // The warm-up message's id on the wire toward (and from) Melee Unlocked 0.9.215 and 0.9.216, which have
@@ -131,7 +134,7 @@ constexpr uint8_t MU_BUILD_CAPS3_ARENA_FFA = 0x80;
 // 0x01 this game plays tap jump off and tilt stick and takes NP_MSG_MU_CONTROLS (controls::advertise).
 constexpr uint8_t MU_BUILD_CAPS4_CONTROLS = 0x01;
 // 0x04 this game plays 20XX Melee 1.03's ruleset (MU_CONTROL_20XX103). A peer without it is never
-// offered the ruleset: its game would play the match without it. (0x02 is kept for voice chat.)
+// offered the ruleset: its game would play the match without it. 
 constexpr uint8_t MU_BUILD_CAPS4_20XX103 = 0x04;
 // 0x08 an arena room's frozen setup (Pro AI or 20XX bots) plays the stage the people picked, the first
 // person's by port as in a plain Direct match. Only when every peer sends it: the stage is in the setup
@@ -147,6 +150,8 @@ constexpr uint8_t MU_BUILD_CAPS4_CHAT = 0x40;
 // 0x80 a Friends lobby match plays the host's items and damage (lobby::Plan::rules_x). Only when every peer sends
 // it: they are in the match block, so a build that plays items off would refuse the match.
 constexpr uint8_t MU_BUILD_CAPS4_LOBBY_RULES = 0x80;
+// 0x02 this player has voice chat on and takes NP_MSG_MU_VOICE (YouGame matches only; never sent to Slippi).
+constexpr uint8_t MU_BUILD_CAPS4_VOICE = 0x02;
 // First capability byte bit Melee Unlocked 0.9.215 and 0.9.216 read as warm-up (their 0xE5 messages).
 constexpr uint8_t MU_BUILD_CAPS_UPSTREAM_WARMUP = 0x80;
 // MU_BUILD fourth capability byte: takes and sends Together messages (NP_MSG_MU_MEDIA). Announced only while the Music &
@@ -430,6 +435,7 @@ class NetplayClient {
                        bool media = false;            // MU_BUILD_CAPS4_MEDIA: takes Together messages (a plugin)
                        bool chat = false;             // MU_BUILD_CAPS4_CHAT (NP_MSG_MU_CHAT)
                        bool lobby_rules = false;      // MU_BUILD_CAPS4_LOBBY_RULES
+                       bool voice = false;            // voice chat on and takes NP_MSG_MU_VOICE (MU_BUILD_CAPS3_VOICE)
                        int8_t port_colour[2] = {-1, -1}; };   // their port colour choices (1.0.2 on), -1 none
   // Warm-up (slippi_warmup.h): tell every opponent whose build takes it that this player is warming up
   // in Training (true) or on the character select (false), and the character picked there (Slippi's
@@ -614,6 +620,9 @@ class NetplayClient {
   std::atomic<int8_t> remote_warmup_[REMOTE_PLAYER_MAX] = {-1, -1, -1, -1, -1};   // NP_MSG_MU_WARMUP, by remote index
   std::atomic<bool> yougame_peer_{false};
   std::atomic<int32_t> remote_pick_[REMOTE_PLAYER_MAX] = {-1, -1, -1, -1, -1};    // and the pick it carried
+  std::atomic<bool> sent_voice_{false};     // this side's build said voice chat (MU_BUILD_CAPS4_VOICE)
+  std::atomic<bool> voice_session_{false};  // host::voice session started by this connection
+  void StartVoiceIfBoth();
   void SendBuild();
   // Pick previews. pick_mutex_ is a leaf: never held while taking another lock (SendAsync and
   // build_mutex_ included). It guards everything below it here.
