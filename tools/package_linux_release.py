@@ -440,6 +440,7 @@ def main():
     shutil.copy2(UDEV, folder / UDEV.name)
     staging = 'STAGING AGENT-TEST BUILD — NOT FOR PRODUCTION\n\n' if agent_hook else ''
     (folder / 'README.txt').write_text(staging + README.format(version=version), encoding='utf-8')
+    shutil.copy2(ROOT / 'recomplauncher.json', folder / 'recomplauncher.json')   # RecompLauncher's file, top level
     for src, dst in ((ROOT / 'LICENSE', 'COPYING.txt'), (ROOT / 'NOTICE', 'NOTICE.txt'),
                      (ROOT / 'port/third_party/dht/LICENCE', 'dht.txt'),
                      (ROOT / 'port/third_party/monocypher/LICENCE.md', 'monocypher.md'),

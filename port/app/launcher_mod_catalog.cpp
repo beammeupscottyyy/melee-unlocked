@@ -151,6 +151,9 @@ std::string play_engine(const Installed& m, const std::string& selected) {
   // its code, so a disc like SD Remix only half works there (player report 11-29; owner: "if it doesn't work on
   // source port it should auto open static recomp").
   if (m.kind == "code_mod") return "recomp";
+  // ACE: its character and stage select pages (the added fighters) are its own code, which only the Static Recomp
+  // runs; on the Source Port a page press changed the costume and the stage page buzzed (player report 11-30).
+  if (m.kind == "mex" && (m.id == "ace" || m.name == "ACE")) return "recomp";
 #endif
   return selected == "recomp" ? "recomp" : "source";
 }

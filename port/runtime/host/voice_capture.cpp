@@ -27,7 +27,7 @@ namespace host::voice {
 namespace {
 constexpr int kHoldOpenMic = 13;      // frames the gate stays open after the signal drops (260 ms)
 constexpr int kHoldPushToTalk = 8;    // frames after the button is released (160 ms): word ends are not cut
-constexpr int kBitrate = 24000;
+constexpr int kOldPeerKbps = 96;   // what a version 1 frame holds (255 bytes per 20 ms is 102 kbps)
 
 uint64_t now_ms() {
   return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -64,6 +64,7 @@ bool wanted() {
 
 struct Talker {
   OpusEncoder* encoder = nullptr;
+  int kbps = 0;                  // the bitrate the encoder was last given
   uint16_t sequence = 0, monitor_sequence = 0;
   int hold = 0, monitor_hold = 0;
   float meter = 0;
@@ -99,19 +100,22 @@ void process(Talker& t, float* frame, const Settings& cfg, bool test_talk) {
   if (t.monitor_hold > 0) --t.monitor_hold;
   st.sending.store(send, std::memory_order_relaxed);
   if (!send && !to_monitor) return;
+  const int kbps = big_frames() ? cfg.quality : std::min(cfg.quality, kOldPeerKbps);
   if (!t.encoder) {
     int error = 0;
-    t.encoder = opus_encoder_create(kSampleRate, 1, OPUS_APPLICATION_VOIP, &error);
+    t.encoder = opus_encoder_create(kSampleRate, 1, OPUS_APPLICATION_AUDIO, &error);
     if (!t.encoder) return;
-    opus_encoder_ctl(t.encoder, OPUS_SET_BITRATE(kBitrate));
     opus_encoder_ctl(t.encoder, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
-    opus_encoder_ctl(t.encoder, OPUS_SET_COMPLEXITY(6));
+    opus_encoder_ctl(t.encoder, OPUS_SET_COMPLEXITY(10));
+    t.kbps = 0;
     opus_encoder_ctl(t.encoder, OPUS_SET_INBAND_FEC(1));
     opus_encoder_ctl(t.encoder, OPUS_SET_PACKET_LOSS_PERC(10));
     opus_encoder_ctl(t.encoder, OPUS_SET_DTX(0));
   }
+  if (t.kbps != kbps) { t.kbps = kbps; opus_encoder_ctl(t.encoder, OPUS_SET_BITRATE(kbps * 1000)); opus_encoder_ctl(t.encoder, OPUS_SET_VBR(0)); }
   uint8_t packet[wire::kMaxOpus];
-  const int size = opus_encode_float(t.encoder, frame, kFrame, packet, (opus_int32)sizeof packet);
+  const opus_int32 room = big_frames() ? (opus_int32)wire::kMaxOpus : (opus_int32)wire::kMaxOpusV1;
+  const int size = opus_encode_float(t.encoder, frame, kFrame, packet, room);
   if (size <= 0) return;
   if (send) {
     std::lock_guard<std::mutex> lock(st.sink_mutex);   // session_end waits for this call (voice.h)
@@ -228,6 +232,7 @@ void session_end(const void* owner) {
 bool session_active() { return state().session.load(std::memory_order_relaxed); }
 void set_push_to_talk(bool held) { state().pad_talk.store(held, std::memory_order_relaxed); }
 bool sending() { return state().sending.load(std::memory_order_relaxed); }
+int local_player() { return state().session.load(std::memory_order_relaxed) ? state().local_player.load(std::memory_order_relaxed) : -1; }
 float mic_level() { return state().level.load(std::memory_order_relaxed); }
 void meter_keepalive() {
   state().meter_until.store(now_ms() + 1500, std::memory_order_relaxed);

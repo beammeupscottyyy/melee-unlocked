@@ -238,6 +238,7 @@ launcher::VanillaChoice g_vanilla;
 bool g_install_requested = false;
 bool g_warm_cache_on_play = false;
 bool g_dlss5_asked = false;   // launcher.ini dlss5asked=1: the DLSS 5 download was offered once already
+ULONGLONG g_start_pressed_until = 0;   // a Play press darkens the buttons until then (or until the game runs)
 bool g_launch_after_compat = false;   // a start waits for the build for this processor (compat_build_download)
 std::filesystem::path g_replay_after_compat;
 int g_replay_after_compat_place = 0, g_replay_after_compat_count = 0;
@@ -361,7 +362,12 @@ void load_ini() {
       if (line.rfind("cpubuild=", 0) == 0) {
         const int v = std::atoi(line.c_str() + 9);
         if (v >= CPU_AUTO && v <= CPU_COMPAT) g_cpu_build = v;
-      } else if (line.rfind("activeversion=", 0) == 0 && safe_version_folder(line.substr(14))) g_active_version = line.substr(14);
+      } else if (line.rfind("activeversion=", 0) == 0 && safe_version_folder(line.substr(14))) {
+        g_active_version = line.substr(14);
+        // 0.9.220 as the active copy only ever came from the YouGame panel removed in 1.0.48 (a stale tag, never
+        // the player's own pick): back to this install, which YouGame lists.
+        if (g_active_version.rfind("0.9.220", 0) == 0) g_active_version.clear();
+      }
       else if (line == "warmcache=1") g_warm_cache_on_play = true;
       else if (line == "autoupdate=1") g_auto_update = true;
       else if (line.rfind("notesseen=", 0) == 0) g_notes_seen = line.substr(10);
@@ -606,12 +612,22 @@ bool recomp_available() {
 }
 
 // A processor without AVX2 (or the compatibility build picked by hand) gets the _compat programs.
+std::string exe_version(const std::string& path);   // below
+// A compatibility build is used only when it is this release's: an older one left in the folder by an update that did
+// not ship one (owner 11-30, Bud: a 1.0.48 launcher's Settings came up without 1.0.48's Voice chat) is passed over for
+// this release's own program. A version picked under Versions runs its own folder's files as they are.
+bool compat_current(const std::string& path) {
+  if (!file_exists(path)) return false;
+  if (!g_active_version.empty() || std::string(MELEE_PORT_VERSION) == "dev") return true;
+  const std::string v = exe_version(path);
+  return v.empty() || v == MELEE_PORT_VERSION;
+}
 bool wants_compat_build() { return g_cpu_build == CPU_COMPAT || (g_cpu_build == CPU_AUTO && !cpu_has_avx2()); }
 // The Source Port program in `dir` for this processor: every start (Play, replays, mods) goes
 // through here. Replays started melee_source.exe on any processor, so a player without AVX2 still
 // got the AVX2 message there after Play was fixed (0.9.96 report).
 std::string source_exe_in(const std::string& dir) {
-  if (wants_compat_build() && file_exists(dir + "\\melee_source_compat.exe")) return dir + "\\melee_source_compat.exe";
+  if (wants_compat_build() && compat_current(dir + "\\melee_source_compat.exe")) return dir + "\\melee_source_compat.exe";
   return dir + "\\melee_source.exe";
 }
 
@@ -624,9 +640,9 @@ std::string game_exe() {
     // The Windows Source Port is AVX2 only: on an older processor it refuses to start with an
     // AVX2 message (an i7 3770K player, 0.9.86). Its compatibility build when one ships, else the
     // Static Recomp compatibility build below, which does run there.
-    if (!d.empty() && old_cpu && file_exists(d + "\\melee_source_compat.exe"))
+    if (!d.empty() && old_cpu && compat_current(d + "\\melee_source_compat.exe"))
       return d + "\\melee_source_compat.exe";
-    if (!d.empty() && !(old_cpu && file_exists(active_dir() + "\\melee_port_compat.exe")))
+    if (!d.empty() && !(old_cpu && compat_current(active_dir() + "\\melee_port_compat.exe")))
       return d + "\\melee_source.exe";
   }
 #ifdef MELEE_NO_SLIPPI
@@ -639,7 +655,7 @@ std::string game_exe() {
   const bool want_compat = old_cpu;
   const std::string stem = "melee_port";
   const std::string dir = active_dir();
-  if (want_compat && file_exists(dir + "\\" + stem + "_compat.exe"))
+  if (want_compat && compat_current(dir + "\\" + stem + "_compat.exe"))
     return dir + "\\" + stem + "_compat.exe";
   if (file_exists(dir + "\\" + stem + ".exe")) return dir + "\\" + stem + ".exe";
   if (!g_active_version.empty()) return dir + "\\" + stem + ".exe";
@@ -1489,8 +1505,9 @@ void paint_play(HDC dc) {
     version_status = host::updater::dlss5_model_message();
     status_bad = host::updater::dlss5_model_state(g_dir) == host::updater::ModelState::Failed;
   }
-  draw_text(dc, widen(version_status), LR(398, rows.buttons_y, 188, 32), g_font_small, status_bad ? C_BAD : C_DIM,
-            DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+  // Its own line under the buttons (owner 11-30: drawn in the buttons' row it showed through between them).
+  draw_text(dc, widen(version_status), LR(CX, rows.buttons_y + 38, CW, 18), g_font_small, status_bad ? C_BAD : C_DIM,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 }
 
 
@@ -1558,6 +1575,7 @@ void apply_look(int look) {
   else { launcher::skin::hide(); const int t = g_tab; g_tab = -1; select_tab(t < 0 ? 0 : t); if (t == 2) launcher::yglobby::open(); }
 }
 // The colour wheel's menu: the launcher's look, then its colour.
+void set_language(const std::string& code);
 void show_look_menu() {
   HMENU m = CreatePopupMenu();
   const int now = launcher::melee_look::look();
@@ -1584,11 +1602,18 @@ void show_look_menu() {
   }
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(m, MF_STRING, 4, launcher::lang::txw(L"Launcher color").c_str());
+  // The languages (owner 11-30: in the Look menu, where the profile's globe was), each named in itself.
+  HMENU langs = CreatePopupMenu();
+  const auto& list = launcher::lang::languages();
+  for (size_t i = 0; i < list.size(); ++i)
+    AppendMenuW(langs, MF_STRING | (list[i].code == launcher::lang::current() ? MF_CHECKED : 0), 100 + i, list[i].native);
+  AppendMenuW(m, MF_POPUP, (UINT_PTR)langs, launcher::lang::txw(L"Language").c_str());
   RECT b{}; GetWindowRect(GetDlgItem(g_main, ID_THEME), &b);
   UINT align = TPM_BOTTOMALIGN | TPM_RIGHTALIGN; POINT at{b.right, b.top};
   if (launcher::skin::shown()) { GetCursorPos(&at); at.y -= S(14); align = TPM_BOTTOMALIGN | TPM_LEFTALIGN; }   // above the palette tool
   const int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | align, at.x, at.y, 0, g_main, nullptr);
   DestroyMenu(m);
+  if (pick >= 100 && (size_t)(pick - 100) < list.size()) { set_language(list[pick - 100].code); return; }
   if (pick == 4) { open_theme_picker(); return; }
   if (pick >= 5 && pick <= 7) { launcher::melee_look::set_pointer(pick - 5, launcher::melee_look::pointer_left()); save_ini(); return; }
   if (pick == 8) { launcher::melee_look::set_pointer(launcher::melee_look::pointer(), !launcher::melee_look::pointer_left()); save_ini(); return; }
@@ -1825,8 +1850,13 @@ void pick_language() {
   if (launcher::skin::shown()) { GetCursorPos(&at); at.y -= S(10); align = TPM_BOTTOMALIGN | TPM_RIGHTALIGN; }
   const int pick = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | align, at.x, at.y, 0, g_main, nullptr);
   DestroyMenu(menu);
-  if (pick <= 0 || (size_t)pick > list.size() || list[pick - 1].code == launcher::lang::current()) return;
-  g_language = list[pick - 1].code;
+  if (pick <= 0 || (size_t)pick > list.size()) return;
+  set_language(list[pick - 1].code);
+}
+// Saves the language and restarts the launcher, so every page is built again in it.
+void set_language(const std::string& code) {
+  if (code == launcher::lang::current()) return;
+  g_language = code;
   save_ini();
   wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
   ShellExecuteW(nullptr, L"open", exe, nullptr, widen(g_dir).c_str(), SW_SHOWNORMAL);
@@ -2129,12 +2159,16 @@ void choose_rail_image() {
 // `tab` names the tab the window opens on ("mods" from the Mods page's "Choose skins"); empty keeps
 // the panel's own start. A window already waiting in standby cannot change its tab, so a tab request
 // starts a fresh one.
+bool game_exe_version_mismatch(const std::string& exe);   // below
 void open_settings(const std::string& tab) {
   if (g_playing) return;
   g_game_exe = game_exe();
   if (!file_exists(g_game_exe)) {
     select_tab(1); refresh_updater(); start_build(); return;
   }
+  // Settings from another release's program shows that release's pages (owner 11-30, Bud: no Voice chat on 1.0.48):
+  // said, as Play says it, instead of opened.
+  if (game_exe_version_mismatch(g_game_exe)) return;
   if (!tab.empty()) settings_standby_stop();
   if (g_settings_standby && WaitForSingleObject(g_settings_standby, 0) == WAIT_TIMEOUT && g_settings_standby_exe == g_game_exe) {
     AllowSetForegroundWindow(GetProcessId(g_settings_standby));
@@ -2291,15 +2325,23 @@ std::string exe_version(const std::string& path) {
 // A game program from another release beside this launcher (one report: a 0.8.63 melee_source.exe
 // left in a 0.8.97 folder) stops at once because its game library refuses it. Say which file and
 // what to do instead of starting it. A version picked under Versions runs its own folder's files.
+void test_action(const char* what);   // below
 bool game_exe_version_mismatch(const std::string& exe) {
   if (!g_active_version.empty() || std::string(MELEE_PORT_VERSION) == "dev") return false;
   const std::string found = exe_version(exe);
   if (found.empty() || found == MELEE_PORT_VERSION) return false;
   const std::string name = exe.substr(exe.find_last_of("\\/") + 1);
-  const std::string text = name + " in this folder is version " + found + ", but this launcher is version " MELEE_PORT_VERSION
-      ". An update did not replace it (the file was in use, or antivirus held it).\n\nClose the game and the launcher, then "
-      "extract the whole " MELEE_PORT_VERSION " release zip over this folder again.";
-  centered_box(g_main, widen(text).c_str(), L"Melee Unlocked Launcher", MB_OK | MB_ICONWARNING);
+  // Repaired, not just reported (owner 11-30, Bud: a 1.0.48 launcher ran an older game, so Settings had no Voice
+  // chat): this release is downloaded again and every file put back; settings, saves and replays stay.
+  log_line("repair: %s is version %s, this launcher %s; downloading this release again", name.c_str(), found.c_str(), MELEE_PORT_VERSION);
+  if (g_launcher_test) { test_action(("repair: " + name + " " + found).c_str()); return true; }
+  g_install_requested = true;   // refresh_updater installs it the moment the check finds it
+  host::updater::check(MELEE_PORT_VERSION, true);
+  refresh_updater();
+  const std::string text = name + " in this folder is version " + found + ", not " MELEE_PORT_VERSION
+      ". The launcher is downloading " MELEE_PORT_VERSION " again and puts every file back; your settings, saves and "
+      "replays stay. Press Play when it is done.";
+  centered_box(g_main, widen(text).c_str(), L"Melee Unlocked Launcher", MB_OK | MB_ICONINFORMATION);
   return true;
 }
 
@@ -2322,7 +2364,10 @@ void start_game() {
   // A press while a start is under way (the cache warm-up runs 15 to 30 s first, or the processor's build is still
   // coming) starts nothing more: each press used to start one more warm-up and each warm-up one more game (11-29
   // report: "I keep pressing it thinking nothing is happening and then I have like 4 games booted").
-  if (g_playing || g_building || g_launch_after_compat || g_iso.empty()) { log_line("play: a start is already under way, press ignored"); return; }
+  if (g_playing || g_building || g_launch_after_compat || g_iso.empty() || GetTickCount64() < g_start_pressed_until) { log_line("play: a start is already under way, press ignored"); return; }
+  // Dark from the press itself (owner 11-30: "pressed down and darkened"), not only once the game process exists: a
+  // YouGame start waits on its sign-in and ticket first. 20 s at most; a start that fails clears it at once.
+  g_start_pressed_until = GetTickCount64() + 20000; launcher::skin::repaint();
   if (yougame_sign_in_for_play()) return;   // the launcher's own sign-in first, once; the game starts when it closes
   if (const std::wstring problem = base_disc_problem(g_iso); !problem.empty()) {
     if (problem == kMexDiscProblem) {   // the mod disc goes where it plays, as a dropped one does
@@ -2368,7 +2413,7 @@ void start_game() {
 std::string static_recomp_exe() {
   const bool want_compat = g_cpu_build == CPU_COMPAT || (g_cpu_build == CPU_AUTO && !cpu_has_avx2());
   const std::string dir = active_dir();
-  if (want_compat && file_exists(dir + "\\melee_port_compat.exe")) return dir + "\\melee_port_compat.exe";
+  if (want_compat && compat_current(dir + "\\melee_port_compat.exe")) return dir + "\\melee_port_compat.exe";
   return dir + "\\melee_port.exe";
 }
 void launch_game_now() {
@@ -2522,6 +2567,7 @@ void launch_game_now() {
 #ifdef MELEE_NO_SLIPPI
     launcher::lobby::restart_after_match();   // no game took the lobby's port after all
 #endif
+    g_start_pressed_until = 0; launcher::skin::repaint();
     report_launch_error(error, exe, cwd);
     return;
   }
@@ -2635,6 +2681,8 @@ void offer_dlss5() {
 }
 
 void refresh_updater() {
+  { static bool dark = false; const bool now_dark = GetTickCount64() < g_start_pressed_until;   // the press's darkening ends
+    if (dark && !now_dark) launcher::skin::repaint(); dark = now_dark; }
   using host::updater::State;
   auto st = host::updater::state();
   if (!g_rollback_consumed && host::updater::rollback_state() == host::updater::RollbackState::Ready) {
@@ -2678,6 +2726,10 @@ void refresh_updater() {
   }
   std::string line = "Version " MELEE_PORT_VERSION ". " + host::updater::message() + " | " + launcher::lang::tx("What's new");
   if (st == State::Checking) line = "Version " MELEE_PORT_VERSION ". Checking for updates...";
+  // An older copy picked in Choose version is what Play and Settings start: said first, so "Up to date" is never
+  // read as the game's version (owner 11-30: 0.9.220 ran while this line said 1.0.47).
+  if (!g_active_version.empty())
+    line = "Playing " + g_active_version.substr(0, g_active_version.find('-')) + " (older copy). " + line;
   // A check that could not reach GitHub is not an error with this copy (it plays as it is): a faint dot, not red.
   COLORREF d = st == State::Checking ? C_FAINT : st == State::UpdateAvailable ? C_WARN
              : st == State::Failed ? (host::updater::check_failed() ? C_FAINT : C_BAD) : C_OK;
@@ -3001,6 +3053,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (line.empty() || line[0] == '#') continue;
             std::istringstream ss(line); std::string op; ss >> op; log("> " + line);
             if (op == "wait") { int ms = 0; ss >> ms; Sleep(ms); }
+            else if (op == "press" || op == "release") {   // a held press (marked 0x4000: held though no real button is down)
+              int x = 0, y = 0; ss >> x >> y; POINT p{}; HWND w = at(x, y, &p); const LPARAM xy = MAKELPARAM(p.x, p.y);
+              PostMessageW(w, WM_MOUSEMOVE, 0x4000, xy);
+              PostMessageW(w, op == "press" ? WM_LBUTTONDOWN : WM_LBUTTONUP, op == "press" ? (MK_LBUTTON | 0x4000) : 0, xy); Sleep(30);
+            }
             else if (op == "move" || op == "click") {
               int x = 0, y = 0; ss >> x >> y; POINT p{}; HWND w = at(x, y, &p); const LPARAM xy = MAKELPARAM(p.x, p.y);
               wchar_t cls[64] = {}; GetClassNameW(w, cls, 63); char c8[64] = {}; WideCharToMultiByte(CP_UTF8, 0, cls, -1, c8, 63, nullptr, nullptr); log(std::string("  at ") + c8);
@@ -3040,6 +3097,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
               for (int i = 0; i <= n; ++i) { PostMessageW(m, WM_KEYDOWN, VK_DOWN, 1); Sleep(40); }
               PostMessageW(m, WM_KEYDOWN, VK_RETURN, 1); Sleep(400);
             }
+            else if (op == "settings") { SendMessageW(g_main, WM_APP + 79, 0, 0); Sleep(300); }   // the Settings start's checks, logged
             else if (op == "quit") { PostMessageW(g_main, WM_CLOSE, 0, 0); break; }
           }
           log("done");
@@ -3105,6 +3163,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 41: place_play_children(); capture_test_client(hwnd, "launcher-capture.bmp"); return 0;
     case WM_APP + 73: { std::unique_ptr<std::string> name((std::string*)lp); capture_test_client(hwnd, name->c_str()); return 0; }   // script: capture
     case WM_APP + 74: apply_look((int)wp); return 0;   // script: look
+    case WM_APP + 79: {   // script: settings (which program it would open, and its version check)
+      g_game_exe = game_exe();
+      if (!game_exe_version_mismatch(g_game_exe)) test_action(("settings opens " + g_game_exe.substr(g_game_exe.find_last_of("\\/") + 1)).c_str());
+      return 0;
+    }
     case WM_APP + 90:   // the settings window left nothing in front: the launcher again (the controller drives it)
       if (!IsIconic(hwnd)) { SetForegroundWindow(hwnd); BringWindowToTop(hwnd); }
       return 0;
@@ -3403,7 +3466,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 #endif
     case WM_APP_GAME_DONE:
-      g_playing = false;
+      g_playing = false; g_start_pressed_until = 0;
       launcher::skin::repaint();
       guess_main_from_replays();   // the picture follows the character just played (until you pick your mains)
       if (g_yg_reopen && !launcher::yougame::account().signed_in) { g_yg_reopen = false; g_yg_again = true; yougame_connect(); g_yg_again = false; }
@@ -3798,7 +3861,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
       [hwnd] { PostMessageW(hwnd, WM_APP+57, 0, 0); },
       std::string(MELEE_PORT_VERSION), g_dir});
   launcher::skin::set_play_listed(play_yougame_on);   // YouGame has not listed this release: its button
-  launcher::skin::set_busy([] { return g_playing || g_building || g_launch_after_compat; });   // its Play buttons dark meanwhile
+  launcher::skin::set_busy([] { return g_playing || g_building || g_launch_after_compat || GetTickCount64() < g_start_pressed_until; });   // its Play buttons dark meanwhile
   launcher::yglobby::set_playing_probe(playing_now_character);   // "playing now" beside you in everyone's list
   launcher::yglobby::set_sign_in([] { yougame_connect(); });   // Add a friend while signed out: no browser
   launcher::yglobby::set_board_file(widen(active_dir() + "\\User\\lobby-board.txt"));   // the game writes it: the public lobbies board

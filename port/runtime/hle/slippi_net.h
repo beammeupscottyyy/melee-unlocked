@@ -436,6 +436,7 @@ class NetplayClient {
                        bool chat = false;             // MU_BUILD_CAPS4_CHAT (NP_MSG_MU_CHAT)
                        bool lobby_rules = false;      // MU_BUILD_CAPS4_LOBBY_RULES
                        bool voice = false;            // voice chat on and takes NP_MSG_MU_VOICE (MU_BUILD_CAPS3_VOICE)
+                       bool voice_big = false;        // said it takes version 2 voice frames (1.0.49 on: up to 320 kbps)
                        int8_t port_colour[2] = {-1, -1}; };   // their port colour choices (1.0.2 on), -1 none
   // Warm-up (slippi_warmup.h): tell every opponent whose build takes it that this player is warming up
   // in Training (true) or on the character select (false), and the character picked there (Slippi's
@@ -622,6 +623,9 @@ class NetplayClient {
   std::atomic<int32_t> remote_pick_[REMOTE_PLAYER_MAX] = {-1, -1, -1, -1, -1};    // and the pick it carried
   std::atomic<bool> sent_voice_{false};     // this side's build said voice chat (MU_BUILD_CAPS4_VOICE)
   std::atomic<bool> voice_session_{false};  // host::voice session started by this connection
+  uint64_t voice_hello_ms_[4] = {};          // when the version 2 hello last went to each player (one a second at most)
+  void VoiceHello(uint8_t pidx);
+  void VoiceBigUpdate();
   void StartVoiceIfBoth();
   void SendBuild();
   // Pick previews. pick_mutex_ is a leaf: never held while taking another lock (SendAsync and

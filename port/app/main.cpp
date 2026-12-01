@@ -37,6 +37,7 @@
 #include "slippi_online.h"
 #ifndef MELEE_NO_SLIPPI
 #include "slippi_arena.h"
+#include "render_dump.h"   // slp2mp4: --output-directory
 #include "native_practice.h"
 #include "yougame_friends.h"
 #endif
@@ -1884,6 +1885,7 @@ static int melee_main(int argc, char** argv) {
   std::string sysgen_user_dir, sysgen_data_dir;
   std::string card_self_test_dir;
   std::string replay_arg;   // Source engine --replay
+  std::string render_dump_dir;   // slp2mp4: --output-directory
 #if defined(MELEE_SOURCE_PORT) && !defined(MELEE_NO_SLIPPI)
 #if MU_SQUAD
   // Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026)
@@ -2124,7 +2126,7 @@ static int melee_main(int argc, char** argv) {
     // Two chains, not one: MSVC stops at about 128 nested blocks (C1061, "blocks nested too deeply"),
     // and every else-if arm is one more level. An option the first chain knows ends this iteration.
     bool known = true;
-    if (a == "--iso" || a == "-e") o.iso = next();   // -e: Dolphin's name for it (slp2mp4 and Slippi tools)
+    if (a == "--iso" || a == "-e" || a == "--exec") o.iso = next();   // -e: Dolphin's name for it (slp2mp4 and Slippi tools)
     else if (a == "--mod-base-iso") o.mod_base_iso = next();   // Static Recomp: --iso is a mod disc, this is the vanilla one
     else if (a == "--look-iso") o.look_iso = next();           // the standard game with this mod disc's looks
     else if (a == "--ram-translator") ram_translator = true;
@@ -2247,7 +2249,13 @@ static int melee_main(int argc, char** argv) {
     else if (a == "--log-file") o.log_file = next();
 #ifdef MELEE_SOURCE_PORT
     // the native game plays this .slp (loaded after the flags); -i is Dolphin's form, a communication file naming it
-    else if (a == "--replay" || a == "-i") replay_arg = playable_replay(a == "-i" ? comm_file_replay(next()) : std::string(next()));
+    else if (a == "--replay" || a == "-i" || a == "--slippi-input") replay_arg = playable_replay(a != "--replay" ? comm_file_replay(next()) : std::string(next()));
+    // slp2mp4 (GitHub #119) starts Slippi Dolphin with these: the dump folder, the frame lines on stdout, and three
+    // that mean nothing here (Dolphin's video backend, its seek bar, its user folder).
+    else if (a == "--output-directory") render_dump_dir = next();
+    else if (a == "--cout") render_dump::g_cout = true;
+    else if (a == "--video_backend" || a == "--user") (void)next();
+    else if (a == "--hide-seekbar") {}
 #else
     else if (a == "--replay") slippi::playback::set_replay(playable_replay(next()));   // playback build: play this .slp
 #endif
@@ -2391,7 +2399,7 @@ static int melee_main(int argc, char** argv) {
     else if (a == "--lcancel-indicator") lcancel::set_indicator(true);
     else if (a == "--lcancel-log") lcancel::set_log_path(next());
     // -b: Dolphin's "exit when the replay ends", which a replay here always does (h_replay_finished).
-    else if (a == "--load-settings" || a == "--lag-test" || a == "-b") {}   // handled before this loop
+    else if (a == "--load-settings" || a == "--lag-test" || a == "-b" || a == "--batch") {}   // handled before this loop
     else if (a == "--music-volume") slippi::jukebox::set_user_volume(std::atoi(next()));   // the Music slider, for scripted runs
     else if (a == "--profile-render") { g_profile = true; g_profiler.render_thread = true; }
     // Recognised in the pre-scan above; listed here so it is not rejected as unknown.
@@ -2689,6 +2697,15 @@ static int melee_main(int argc, char** argv) {
   if (yougame::embedded()) gfx.exclusive_fullscreen = false;
 #endif
   std::unique_ptr<gx::Backend> backend;
+  // slp2mp4: the replay as framedump0.avi and dspdump.wav in its folder, a frame saved for every one shown at 60.
+  if (!render_dump_dir.empty()) {
+    gfx.capture_path = (std::filesystem::u8path(render_dump_dir) / "fd").u8string();
+    gfx.capture_every = 1;
+    gfx.fps_cap = 60;
+    o.audio_dump = (std::filesystem::u8path(render_dump_dir) / "dspdump.wav").u8string();
+    render_dump::start(render_dump_dir);
+    std::atexit([] { render_dump::finish(); });
+  }
   bool window_made = false;
   auto make_window = [&] {
     window_made = true;
@@ -2972,7 +2989,7 @@ static int melee_main(int argc, char** argv) {
   // Both engines: the Source Port starts its game in the branch just below.
   if (!explicit_replay_dir) apply_launcher_replay_choice(o.replay_dir);
   // Not while watching a replay (a short session of its own) or on a run that records nothing.
-  if (std::none_of(argv + 1, argv + argc, [](const char* v) { return std::strcmp(v, "--replay") == 0 || std::strcmp(v, "-i") == 0; }))
+  if (std::none_of(argv + 1, argv + argc, [](const char* v) { return std::strcmp(v, "--replay") == 0 || std::strcmp(v, "-i") == 0 || std::strcmp(v, "--slippi-input") == 0; }))
     compress_earlier_replays(o.replay_dir);
 #ifdef _WIN32
   g_crash_settings_path = gfx.settings_path;

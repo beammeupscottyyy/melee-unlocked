@@ -471,7 +471,12 @@ void parse_players(const json& players, Data& d) {
     const std::string f = str(q, "friend"); x.friend_ = f == "friends";
     x.link = f == "friends" ? 1 : f == "requested" ? 2 : f == "incoming" ? 3 : 0;
     x.rating = q.count("rating") && q["rating"].is_number() ? (int)q["rating"].get<double>() : -1; x.build = build_of(q);
-    x.avatar = str(q, "avatar"); if (x.avatar.rfind("https://", 0) != 0) x.avatar.clear();
+    // YouGame's rank board names the picture avatar_url (owner 11-30: the online list showed only grey heads).
+    for (const char* key : {"avatar_url", "avatar", "image", "picture"}) {
+      x.avatar = str(q, key);
+      if (x.avatar.rfind("https://", 0) == 0) break;
+      x.avatar.clear();
+    }
     if (x.avatar.empty() && std::getenv("MELEE_LAUNCHER_TEST")) if (const char* t = std::getenv("MELEE_LAUNCHER_TEST_AVATAR_URL")) x.avatar = t;   // test runs only
     d.players.push_back(x);
   }

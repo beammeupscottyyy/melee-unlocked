@@ -3,6 +3,7 @@
 #include "yougame_agent_paths.h"
 #endif
 #include "exi_slippi.h"
+#include "../host/voice.h"
 #include "jukebox.h"
 #include "slippi_spectate.h"
 #include "slippi_playback.h"
@@ -144,6 +145,7 @@ const char* g_discard_reason = nullptr;   // why, for the log; null is the 20XX 
 void close_file() {
   if (!g_file) return;
   std::fclose(g_file); g_file = nullptr;
+  host::voice::replay::record_end(!g_discard_replay);   // its <replay>.voice goes with it
   if (g_discard_replay) {
     g_discard_replay = false;
     #ifdef YOUGAME_AGENT_TEST_HOOK
@@ -187,6 +189,7 @@ void create_file() {
   g_written = 0;
   g_char_usage.clear();
   g_last_frame = -123;
+  host::voice::replay::record_begin(g_replay_path);
 }
 
 // Diagnostic, off unless MELEE_DUMP_FIGHTERS=<first>:<last> (Slippi frame numbers) and
@@ -305,6 +308,7 @@ void write_to_file(const uint8_t* payload, uint32_t length, const char* option) 
   const bool file = g_file != nullptr;
   if (file && length > 0 && payload[0] == CMD_RECEIVE_POST_FRAME_UPDATE && length >= 8) {
     g_last_frame = (int32_t)be32(payload + 1);
+    host::voice::replay::record_frame(g_last_frame);
     g_char_usage[payload[5]][payload[7]] += 1;
     dump_fighter(payload);
   }

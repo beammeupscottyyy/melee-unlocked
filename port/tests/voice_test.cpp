@@ -62,12 +62,22 @@ static void test_wire() {
   CHECK(!wire::decode(buffer, n - sizeof opus + wire::kMaxOpus + 1, f));
   buffer[4] = 4; CHECK(!wire::decode(buffer, n, f)); buffer[4] = 2;
   buffer[7] = 2; CHECK(!wire::decode(buffer, n, f)); buffer[7] = 0;
-  buffer[3] = 2; CHECK(!wire::decode(buffer, n, f)); buffer[3] = 1;
+  buffer[3] = 3; CHECK(!wire::decode(buffer, n, f)); buffer[3] = 1;
   buffer[0] = 'X'; CHECK(!wire::decode(buffer, n, f));
   CHECK(wire::encode(buffer, sizeof buffer, 4, 0, 0, opus, 10) == 0);
   CHECK(wire::encode(buffer, sizeof buffer, 0, 0, 0, opus, 0) == 0);
   CHECK(wire::encode(buffer, sizeof buffer, 0, 0, 0, opus, wire::kMaxOpus + 1) == 0);
   CHECK(wire::encode(buffer, 10, 0, 0, 0, opus, 10) == 0);
+  // Version 1 (what 1.0.48 takes) stays at 255 bytes and has no hello; version 2 carries 320 kbps frames (800 bytes).
+  static uint8_t big[800], wide[wire::kHeader + 800];
+  CHECK(wire::encode(wide, sizeof wide, 1, 7, 0, big, sizeof big) == 0);
+  CHECK(wire::encode(buffer, sizeof buffer, 1, 7, wire::kFlagHello, opus, 1) == 0);
+  const size_t m = wire::encode(wide, sizeof wide, 1, 7, 0, big, sizeof big, true);
+  CHECK(m == sizeof wide && wire::decode(wide, m, f) && f.version == wire::kVersionBig && f.size == sizeof big);
+  wide[3] = wire::kVersion; CHECK(!wire::decode(wide, m, f));   // a version 1 frame that big is refused
+  const size_t h = wire::encode(buffer, sizeof buffer, 3, 0, wire::kFlagHello, opus, 1, true);
+  CHECK(h && wire::decode(buffer, h, f) && (f.flags & wire::kFlagHello) && f.version == wire::kVersionBig);
+  buffer[3] = wire::kVersion; CHECK(!wire::decode(buffer, h, f));   // the hello only in version 2
 }
 
 static void test_jitter() {

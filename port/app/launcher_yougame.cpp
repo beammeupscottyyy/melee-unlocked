@@ -1031,7 +1031,10 @@ void pool_refresh();
 void refresh_allowed(const std::string& current_version, const std::wstring& exe, const std::wstring& game_library) {
   pool_refresh();   // which pool this build's YouGame rows search
   std::vector<Allowed> allowed = allowed_builds();
-  if (allowed.empty()) allowed = allowed_from_releases();
+  // Not the public mirror's newest tag: it stopped at 0.9.220 while YouGame plays every release since, and the Play page
+  // said "YouGame has not added 1.0.47 yet ... plays on 0.9.220" (owner 11-30). With no list from YouGame itself,
+  // nothing is assumed: the panel shows only when YouGame names its builds, and goes when it lists this one.
+  (void)&allowed_from_releases;
   const std::string exe_hash = sha256_file(exe), game_hash = sha256_file(game_library);
   Allowed offer;
   bool current_ok = allowed.empty();   // nothing known: the search goes ahead as it is

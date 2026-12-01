@@ -64,6 +64,7 @@ std::string g_dir;                 // the folder the launcher and the game are i
 std::string g_iso;
 bool g_save_replays = true;
 bool g_compress_replays = false;  // launcher.ini compressreplays=1: the game keeps earlier replays as .slpz
+bool g_yg_extension = true;       // launcher.ini ygextension=0: start the game without the YouGame extension (TheeOP 11-30)
 std::string g_replay_folder;      // launcher.ini replaydir=: where replays are saved; empty = <g_dir>/Replays
 bool g_replay_as_played = false;
 int g_replay_sort = 0;
@@ -95,6 +96,7 @@ void load_ini() {
     if (launcher::yougame::load_line(line)) continue;
     if (line.rfind("iso=", 0) == 0) g_iso = line.substr(4);
     else if (line == "savereplays=0") g_save_replays = false;
+    else if (line == "ygextension=0") g_yg_extension = false;
     else if (line == "compressreplays=1") g_compress_replays = true;
     else if (line.rfind("replaydir=", 0) == 0) g_replay_folder = line.substr(10);
     else if (line == "replayasplayed=1") g_replay_as_played = true;
@@ -108,6 +110,7 @@ void save_ini() {
   std::ofstream f(ini_path(), std::ios::trunc);
   f << "iso=" << g_iso << "\n";
   if (!g_save_replays) f << "savereplays=0\n";
+  if (!g_yg_extension) f << "ygextension=0\n";
   if (g_compress_replays) f << "compressreplays=1\n";
   if (!g_replay_folder.empty()) f << "replaydir=" << g_replay_folder << "\n";
   if (g_replay_as_played) f << "replayasplayed=1\n";
@@ -249,7 +252,10 @@ bool start_process(const std::vector<std::string>& argv) {
   // launcher's own, when there is one.
   const launcher::yougame::Account yg_account = launcher::yougame::account();
   const bool own_sign_in = yg_account.signed_in && !yg_account.app;
-  if (!own_sign_in) {
+  if (!own_sign_in && !g_yg_extension) {
+    // The switch below the YouGame line is off: the game starts without YouGame (Slippi and the by-code lobby only).
+    std::fprintf(stderr, "yougame: extension off: the game starts without YouGame\n");
+  } else if (!own_sign_in) {
     env_store.push_back("MELEE_YOUGAME_EXTENSION=1");
     std::fprintf(stderr, "yougame: the game uses the YouGame app's channel (%s)\n",
                  yg_account.app ? "connected through the app" : "not connected yet");
@@ -686,6 +692,8 @@ void yougame_line() {
   }
   ImGui::SameLine();
   if (ImGui::SmallButton("Open YouGame")) open_path(launcher::yougame::game_page());
+  // As the Windows launcher's box (TheeOP 11-30: "please allow linux players to turn it off").
+  if (ImGui::Checkbox("Launch with YouGame extension", &g_yg_extension)) g_yg_save.store(true);
   {
     std::lock_guard<std::mutex> lock(g_yg_mutex);
     if (!g_yg_status.empty() && !a.signed_in) ImGui::TextWrapped("%s", g_yg_status.c_str());

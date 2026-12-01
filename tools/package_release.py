@@ -587,6 +587,9 @@ def main():
         (folder / "WatchReplay.bat").write_bytes(PLAYBACK_BAT.replace("\n", "\r\n").encode("utf-8"))
     (folder / "README.txt").write_text(
         readme_text(args.version, args.playback_exe, args.local_candidate), encoding="utf-8")
+    # RecompLauncher sets the game up from the player's disc, shows it and backs up its saves (its file, top level,
+    # next to the exe, in every release).
+    shutil.copy2(ROOT / "recomplauncher.json", folder / "recomplauncher.json")
     release_notes = ROOT / "release" / f"RELEASE_NOTES_{args.version}.md"
     if release_notes.is_file():
         shutil.copy2(release_notes, folder / "RELEASE_NOTES.md")

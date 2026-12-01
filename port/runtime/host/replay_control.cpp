@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "test_env.h"
 #include "replay_control.h"
+#include "voice.h"
 #include "replay_coach.h"
 #include "audio.h"
 #include "host.h"
@@ -599,6 +600,8 @@ void set_as_experienced(bool on) { g.as_experienced = on; }
 void set_replay_path(const std::string& path) { g.replay_path = path; }
 
 void begin(int32_t first_frame, int32_t last_frame, const Engine& engine) {
+  host::voice::replay::play_begin(g.replay_path);   // the match's saved voice chat, when there is one
+  if (host::voice::replay::playing()) host::log("voice: this replay plays its saved voice chat");
   if (!g.configured) {
     g.configured = true;
     g.base_fast = host::options.fast;
@@ -627,6 +630,8 @@ void begin(int32_t first_frame, int32_t last_frame, const Engine& engine) {
 }
 
 void end() {
+  if (host::voice::replay::playing()) host::log("voice: replay voice done, %llu voice frames heard", (unsigned long long)host::voice::detail::received_frames());
+  host::voice::replay::play_end();
   if (!g.active.exchange(false)) return;
   g.paused.store(false);
   g.seeking.store(false);
@@ -654,6 +659,7 @@ bool repaint_wanted() {
 Gate gate(int32_t frame) {
   if (!g.active.load(std::memory_order_relaxed)) return Gate::Run;
   g.frame.store(frame, std::memory_order_relaxed);
+  host::voice::replay::play_frame(frame);
   if (g.seeking.load()) {
     const int32_t target = g.seek_target.load();
     if (frame >= target - 1) g.skip_render.store(false);   // the frame before the target is shown again

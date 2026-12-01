@@ -5260,7 +5260,7 @@ static void draw_chat(RenderOptions& options) {
   f.game_y1 = f.game_y0 + gh;
   const auto scene = slippi::native_practice::snapshot();
   const bool friends_lobby = slippi::arena::css_friends_lobby() && slippi::online::friends_lobby_armed() && yougame::session();
-  f.css = scene.scene_major == 0x08 && scene.scene_minor == 0x00 && (slippi::online::in_online_menus() || friends_lobby);
+  f.css = scene.scene_major == 0x08 && scene.scene_minor == 0x00 && (slippi::online::in_online_menus() || friends_lobby || host::test_env::getenv("MELEE_TEST_CHAT_HINT"));   // the test switch: a blocked search still counts
   f.css_user_block = !yougame::session();
   f.many_doors = friends_lobby && !slippi::online::in_online_menus();
   if (!f.css_user_block && !f.many_doors) {
@@ -11123,6 +11123,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
           chat_changed |= settings_combo("Chat background", &cs.feed_bg, backs, 2);
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("In a match: Panel puts a soft dark panel behind the chat lines so they read on any stage.\nNone: the lines alone, over the stage.");
         }
+        if (chat::translator_available()) {   // Perfect Pivot is in Mods/Plugins
+          static const char* const langs[] = {"Off", "English", "Spanish"};
+          ImGui::SetNextItemWidth(220.0f);
+          chat_changed |= settings_combo("Translate chat (Perfect Pivot)", &cs.translate, langs, 3);
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("Other players' Spanish or English lines show in the language picked here.\nTranslated offline on this PC by Perfect Pivot (Firefox's translation engine): nothing is sent anywhere.");
+        }
         ImGui::SetNextItemWidth(220.0f);
         chat_changed |= settings_toggle("Show chat on the select", &cs.css_show);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: nothing of chat shows on the online select, and Y and U do nothing there.\nOn the select, Ctrl+H or a controller's Z + D-pad Down hides and shows it too.\nIn matches chat stays as set above. Chat Off (above) turns it off everywhere.");
@@ -12856,6 +12862,9 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     }
     g_settings_gd_list = nullptr;
     ImGui::PopTextWrapPos();
+    // A page that ends on a cursor move (spacing set with SetCursorPos) needs an item after it, or ImGui shows its
+    // "Code uses SetCursorPos() to extend window boundaries" error box over the page (player report: Hjalmar, 11-30).
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
     ImGui::EndChild();
     ImGui::PopStyleVar(3);
     if (clean_detail_theme || dashboard_detail_theme ||

@@ -1112,7 +1112,18 @@ void NetplayClient::OnData(Packet& packet, ENetPeer* peer) {
         std::lock_guard<std::mutex> lk(build_mutex_);
         if (!remote_build_[pidx].voice) break;
       }
+      // Version 2 (1.0.49 on): this player takes big frames, so ours can be the chosen quality. A version 1 frame:
+      // they do not know we take them yet, so we say so (once a second at most; 1.0.48 refuses the hello).
+      if (f.version == host::voice::wire::kVersionBig) {
+        bool changed = false;
+        { std::lock_guard<std::mutex> lk(build_mutex_); changed = !remote_build_[pidx].voice_big; remote_build_[pidx].voice_big = true; }
+        if (changed) VoiceBigUpdate();
+      } else {
+        VoiceHello(pidx);
+      }
+      if (f.flags & host::voice::wire::kFlagHello) break;   // nothing to play
       host::voice::receive(f.player, f.sequence, f.flags, f.opus, f.size);
+      host::voice::replay::record(f.player, f.sequence, f.flags, f.opus, f.size);
       break;
     }
     case NP_MSG_MU_EARLY_PAD: {
@@ -1878,6 +1889,33 @@ void NetplayClient::Disconnect() {
 
 // Voice chat starts once this side announced it and any peer did too (a YouGame match only). The microphone's
 // thread hands each frame to SendAsync, which the network thread sends.
+// The version 2 hello: one byte, never played. Network thread.
+void NetplayClient::VoiceHello(uint8_t pidx) {
+  if (pidx >= 4 || !voice_session_.load()) return;
+  const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (voice_hello_ms_[pidx] && now - voice_hello_ms_[pidx] < 1000) return;
+  voice_hello_ms_[pidx] = now;
+  const uint8_t one = 0;
+  uint8_t bytes[host::voice::wire::kHeader + 1];
+  const size_t n = host::voice::wire::encode(bytes, sizeof bytes, player_idx_, 0, host::voice::wire::kFlagHello, &one, 1, true);
+  if (!n) return;
+  auto p = std::make_unique<Packet>();
+  *p << (uint8_t)NP_MSG_MU_VOICE;
+  for (size_t i = 0; i < n; ++i) *p << bytes[i];
+  SendAsync(std::move(p));
+}
+// Big frames once every player with voice on has said it takes them.
+void NetplayClient::VoiceBigUpdate() {
+  bool all = true, any = false;
+  {
+    std::lock_guard<std::mutex> lk(build_mutex_);
+    for (int i = 0; i < remote_player_count_; ++i)
+      if (remote_build_[i].voice) { any = true; if (!remote_build_[i].voice_big) all = false; }
+  }
+  host::voice::set_big_frames(any && all);
+  if (any && all) host::log("voice: every player takes full quality frames (%d kbps)", host::voice::settings().quality);
+}
+
 void NetplayClient::StartVoiceIfBoth() {
   if (!yougame_peer_.load() || !sent_voice_.load() || voice_session_.load()) return;
   bool anyone = false;
@@ -1887,10 +1925,13 @@ void NetplayClient::StartVoiceIfBoth() {
   }
   if (!anyone || voice_session_.exchange(true)) return;
   const uint8_t me = player_idx_;
+  host::voice::set_big_frames(false);   // version 1 frames until every voice peer says it takes version 2
+  for (int i = 0; i < 4; ++i) { voice_hello_ms_[i] = 0; VoiceHello((uint8_t)i); }
   host::voice::session_begin(this, me, [this, me](uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size) {
     uint8_t bytes[host::voice::wire::kHeader + host::voice::wire::kMaxOpus];
-    const size_t n = host::voice::wire::encode(bytes, sizeof bytes, me, sequence, flags, opus, size);
+    const size_t n = host::voice::wire::encode(bytes, sizeof bytes, me, sequence, flags, opus, size, host::voice::big_frames());
     if (!n) return;
+    host::voice::replay::record(me, sequence, flags, opus, size);   // your own voice in the replay too
     auto p = std::make_unique<Packet>();
     *p << (uint8_t)NP_MSG_MU_VOICE;
     for (size_t i = 0; i < n; ++i) *p << bytes[i];

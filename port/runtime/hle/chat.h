@@ -40,8 +40,12 @@ struct Settings {
   int feed_bg = 1;           // in a match, behind the lines: 0 none, 1 a soft dark panel (owner 11-29: easier to read)
   int bubbles = 2;           // in a match, over the sender's fighter for 3 s: 0 off, 1 emoji and fighter
                              // icons only, 2 short lines (24 characters at most) and emoji
+  int translate = 0;         // Perfect Pivot (Mods/Plugins/PerfectPivot): other players' lines in 0 their own words,
+                             // 1 English, 2 Spanish (translated offline on this PC)
   std::vector<Muted> muted;
 };
+// Perfect Pivot's folder holds its DLL: then the translate setting is offered.
+bool translator_available();
 Settings settings();
 void set_settings(const Settings& s);
 // One "key value" line of the settings file; false when the key is not chat's.

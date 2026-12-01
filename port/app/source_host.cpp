@@ -7,6 +7,7 @@
 // What still differs from the recompiled build is listed where it happens: no memory card yet
 // (M10), Slippi's game side not present (M12).
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "render_dump.h"   // slp2mp4: the frame lines
 #include "controls.h"   // tap jump off and tilt stick (MuHostApi.control_flags)
 #include "../runtime/host/mu_plugin.h"
 #include "test_env.h"
@@ -1596,6 +1597,14 @@ std::unordered_set<uint64_t> g_squad_test_seen_swaps;
 void h_log(const char* text) {
   std::string line = text ? text : "";
   while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+  if (line.rfind("css-state: {", 0) == 0) {   // P1's fighter, for the chat line beside the Zelda/Sheik switch
+    int fighter = -1;
+    const size_t p1 = line.find("\"p1\":{");
+    const size_t end = p1 == std::string::npos ? p1 : line.find('}', p1);
+    const size_t at = p1 == std::string::npos ? p1 : line.find("\"fighter\":", p1);
+    if (at != std::string::npos && at < end) fighter = std::atoi(line.c_str() + at + 10);
+    host::g_css_p1_fighter.store(fighter, std::memory_order_relaxed);
+  }
 #if MU_SQUAD
   // Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026)
 #ifdef YOUGAME_AGENT_TEST_HOOK
@@ -5254,6 +5263,16 @@ bool map() {
 // everyone", "only for me, nobody can spoof my username"). Only the developer's own accounts, by the connect code
 // the matchmaking server's ticket names for that port (Slippi HERO#984, YouGame HERO#461): a display name, or
 // anything a peer says of itself, never counts. Tests: MELEE_TEST_DEV_TAG=<slot 0-3>.
+// Version 38: who is talking in voice chat, for the speaker above their tag (owner 11-29 voice spec, 1b). Tests:
+// MELEE_TEST_VOICE_TALKING=<slots, e.g. 0,2> shows it without a session.
+int32_t h_player_voice(int32_t slot) {
+  if (slot < 0 || slot > 3) return 0;
+  if (const char* t = host::test_env::getenv("MELEE_TEST_VOICE_TALKING"); t && *t)
+    return std::string(t).find(char('0' + slot)) != std::string::npos ? 1 : 0;
+  if (!host::voice::session_active()) return 0;
+  if (slot == host::voice::local_player()) return host::voice::sending() ? 1 : 0;
+  return host::voice::talking(slot) ? 1 : 0;
+}
 int32_t h_player_badge(int32_t slot) {
   if (slot < 0 || slot > 3) return 0;
   if (const char* t = host::test_env::getenv("MELEE_TEST_DEV_TAG"); t && *t) return std::atoi(t) == slot ? 1 : 0;
@@ -5353,6 +5372,13 @@ uint8_t replay_gate(int32_t frame, uint8_t phase) {
   if (!g_replay) return 0;
   if (phase == 0) {
     replay_hold_for_live_frame(frame);
+    // slp2mp4 (--cout): the last frame once, then each frame as it plays, as Slippi Dolphin prints them.
+    if (render_dump::g_cout.load()) {
+      static bool told_end = false;
+      if (!told_end && g_replay->IsProcessingComplete()) { told_end = true; std::printf("[GAME_END_FRAME] %d\n", (int)g_replay->GetLatestIndex()); }
+      std::printf("[CURRENT_FRAME] %d\n", (int)frame);
+      std::fflush(stdout);
+    }
     // A recording still being written plays as close to live as it can: a viewer that opened late
     // (an arena watcher's window starts after the game does) runs unpaced and unheard until it is
     // within a frame of the newest one, then plays at normal speed again.
@@ -5573,7 +5599,7 @@ void write_replay_recording(bool in_background) {
   std::strftime(name, sizeof name, "Game_%Y%m%dT%H%M%S.slp", &tm);
   // This recording is taken from here: a later call (the menu, quitting) does not write it again.
   g_replay_written = true;
-  auto write = [file = std::move(file), dir = host::options.replay_dir, name = std::string(name)]() {
+  auto write = [file = std::move(file), voice = host::voice::replay::record_take(), dir = host::options.replay_dir, name = std::string(name)]() {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     // Exclusive creation prevents quick successive matches (or two clients) from
@@ -5597,6 +5623,7 @@ void write_replay_recording(bool in_background) {
       host::log("replay: %s %s (%zu bytes, %.0f ms)", ok && closed ? "recording written to" : "write failed for",
                 out.string().c_str(), file.size(), ms);
       if (ok && closed) net_trace::replay_saved(out.string().c_str());
+      if (ok && closed) host::voice::replay::save(out.u8string(), voice);
     } else {
       host::log("replay: cannot write %s (error %lu)", out.string().c_str(), GetLastError());
     }
@@ -5834,8 +5861,10 @@ void h_replay_event(uint8_t command, const uint8_t* payload, uint32_t size) {
 #endif
       slippi::spectate::end_game();
     }
-    else if (online)
-      host::log("replay: recording online game %u", g_online_games);
+    else {
+      host::voice::replay::record_begin(std::string());   // the match's voice chat, saved beside the replay when it is written
+      if (online) host::log("replay: recording online game %u", g_online_games);
+    }
     return;
   }
   // Triples (5 or 6 players online) is not recorded yet: its Game End record comes alone, with six
@@ -5855,6 +5884,7 @@ void h_replay_event(uint8_t command, const uint8_t* payload, uint32_t size) {
   if (!g_replay && (!g_replay_stream.active() || g_replay_stream.ended())) return;
   if (!g_replay_stream.append(command, payload, size))
     host::log("replay: cannot record event %02X: %s", command, g_replay_stream.error().c_str());
+  host::voice::replay::record_frame(g_replay_stream.last_frame());
   if (!g_replay && command == 0x39) {
 #if MU_SQUAD
     // Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026)
@@ -5894,6 +5924,7 @@ void h_replay_finished() {
     h_replay_event(0x39, g_replay_game_end.data(), (uint32_t)g_replay_game_end.size());
   write_replay_recording();
   host::set_replay_viewing(false);   // played to its end: the launcher may start the next queued replay
+  render_dump::finish();   // slp2mp4: framedump0.avi complete (its index and counts) before the game exits
   host::request_exit(0);
 }
 #endif
@@ -5977,6 +6008,7 @@ MuHostApi make_host() {
   h.pad_read_extra = h_pad_read_extra;
   h.costume_visual = h_costume_visual; h.costume_visual_reset = h_costume_visual_reset;   // version 36: skins drawn online
   h.player_badge = h_player_badge;   // version 37: the developer's DEV tag
+  h.player_voice = h_player_voice;   // version 38: the speaker over a talking player's tag
   controls::set_engine_supported(true);   // the Source Port runs them (the Static Recomp never sets this)
   h.grid_color = h_grid_color;
   h.screen_shake_scale = h_screen_shake_scale;

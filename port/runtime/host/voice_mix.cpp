@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -89,6 +92,8 @@ bool decode_frame(Stream& s) {
   return true;
 }
 
+std::atomic<bool> g_replay_play{false};   // a replay's saved voice is playing: heard with voice chat off too
+
 Placement placement_of(int index) {
   if (index == kMonitor) return {};
   if (g_muted[index].load(std::memory_order_relaxed)) return {0, 0, 0, 1};
@@ -116,7 +121,7 @@ void mix_core(float* acc, size_t frames, uint32_t rate, double master) {
     const size_t need = (size_t)(s.position + frames * step) + 2;
     while (s.fifo.size() - s.read < need) if (!decode_frame(s)) break;
     const size_t available = s.fifo.size() - s.read;
-    const bool heard = is_monitor ? monitor : enabled && !g_muted_all.load(std::memory_order_relaxed);
+    const bool heard = is_monitor ? monitor : (enabled || g_replay_play.load(std::memory_order_relaxed)) && !g_muted_all.load(std::memory_order_relaxed);
     g_talking[index].store(available > 1 && heard, std::memory_order_relaxed);
     if (available < 2) { s.gain_left = s.gain_right = 0; s.position = 0; continue; }
     const Placement p = placement_of(index);
@@ -208,6 +213,7 @@ void configure(const Settings& in) {
   s.volume = std::clamp(s.volume, 0, 200);
   s.range = std::clamp(s.range, 60, 1000);
   s.placement = std::clamp(s.placement, 0, 1);
+  s.quality = std::clamp(s.quality, 16, 320);
   {
     std::lock_guard<std::mutex> lock(g_settings_mutex);
     g_settings = s;
@@ -237,6 +243,8 @@ bool load_setting(const std::string& key, const std::string& value) {
   else if (key == "voice_dpad_down") s.dpad_down = n != 0;
   else if (key == "voice_muted") s.muted = n != 0;
   else if (key == "voice_mute_key") s.mute_key = n;
+  else if (key == "voice_record_replays") s.record_replays = n != 0;
+  else if (key == "voice_quality") s.quality = n;
   else return true;   // a later build's key: ours, ignored
   configure(s);
   return true;
@@ -248,12 +256,13 @@ std::string saved_settings() {
          std::to_string(s.threshold) + "\nvoice_volume " + std::to_string(s.volume) + "\nvoice_range " +
          std::to_string(s.range) + "\nvoice_placement " + std::to_string(s.placement) + "\nvoice_key " +
          std::to_string(s.key) + "\nvoice_dpad_down " + std::to_string(s.dpad_down ? 1 : 0) +
-         "\nvoice_muted " + std::to_string(s.muted ? 1 : 0) + "\nvoice_mute_key " + std::to_string(s.mute_key);
+         "\nvoice_muted " + std::to_string(s.muted ? 1 : 0) + "\nvoice_mute_key " + std::to_string(s.mute_key) +
+         "\nvoice_record_replays " + std::to_string(s.record_replays ? 1 : 0) + "\nvoice_quality " + std::to_string(s.quality);
 }
 
 void receive(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size) {
   if (player < 0 || player >= kStreams || !opus || size == 0 || size > wire::kMaxOpus) return;
-  if (player == kMonitor ? !g_monitor.load() : !g_enabled.load()) return;
+  if (player == kMonitor ? !g_monitor.load() : !(g_enabled.load() || g_replay_play.load())) return;
   if (player != kMonitor) g_received.fetch_add(1, std::memory_order_relaxed);
   Stream& s = g_streams[player];
   std::lock_guard<std::mutex> lock(s.mutex);
@@ -271,6 +280,10 @@ void set_scene(bool in_match, const Vec2 positions[kPlayers], unsigned present, 
   g_local.store(local_player, std::memory_order_relaxed);
   g_in_match.store(in_match && positions, std::memory_order_relaxed);
 }
+
+namespace { std::atomic<bool> g_big_frames{false}; }
+void set_big_frames(bool on) { g_big_frames.store(on, std::memory_order_relaxed); }
+bool big_frames() { return g_big_frames.load(std::memory_order_relaxed); }
 
 namespace detail { uint64_t received_frames() { return g_received.load(std::memory_order_relaxed); } }
 
@@ -316,3 +329,120 @@ void mix(int16_t* out, size_t frames, uint32_t rate, double master) {
     out[i] = (int16_t)std::clamp((float)out[i] + acc[i] * 32767.0f, -32768.0f, 32767.0f);
 }
 }  // namespace host::voice
+
+// ---- voice in replays (voice.h)
+namespace host::voice::replay {
+namespace {
+// <replay>.voice: "MUVOICE1", then one record per voice frame: s32 replay frame, u8 player, u16 sequence, u8 flags,
+// u16 size, the Opus bytes (little endian).
+std::mutex g_rec_mutex;
+bool g_rec_on = false;
+std::string g_rec_path;                 // the replay's own file is known from the start (exi_slippi); else empty
+std::vector<uint8_t> g_rec_data;        // "MUVOICE1" and the records, kept until the replay is saved
+std::atomic<int32_t> g_rec_frame{0};
+constexpr size_t kRecCap = 64u << 20;   // 64 MB (about 3 hours of talk): past it, the rest is not kept
+
+struct Saved { int32_t frame; uint8_t player; uint16_t sequence; uint8_t flags; std::vector<uint8_t> opus; };
+std::mutex g_play_mutex;
+std::vector<Saved> g_play;
+size_t g_play_at = 0;
+int32_t g_play_last = INT32_MIN;
+
+std::string voice_path(const std::string& slp) {
+  const size_t dot = slp.find_last_of('.');
+  return (dot == std::string::npos ? slp : slp.substr(0, dot)) + ".voice";
+}
+FILE* open_utf8(const std::string& path, bool write) {
+#ifdef _WIN32
+  return _wfopen(std::filesystem::u8path(path).wstring().c_str(), write ? L"wb" : L"rb");
+#else
+  return std::fopen(path.c_str(), write ? "wb" : "rb");
+#endif
+}
+}  // namespace
+
+void record_begin(const std::string& slp_path) {
+  std::lock_guard<std::mutex> lock(g_rec_mutex);
+  g_rec_data.clear(); g_rec_frame.store(0);
+  g_rec_on = settings().record_replays;
+  g_rec_path = g_rec_on ? slp_path : std::string();
+}
+void record_frame(int32_t frame) { g_rec_frame.store(frame, std::memory_order_relaxed); }
+void record(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size) {
+  if (!opus || !size || size > 0xFFFF || player < 0 || player >= kPlayers) return;
+  std::lock_guard<std::mutex> lock(g_rec_mutex);
+  if (!g_rec_on || g_rec_data.size() + size + 10 > kRecCap) return;
+  if (g_rec_data.empty()) g_rec_data.insert(g_rec_data.end(), {'M', 'U', 'V', 'O', 'I', 'C', 'E', '1'});
+  uint8_t head[10];
+  const int32_t f = g_rec_frame.load(std::memory_order_relaxed);
+  const uint16_t n = (uint16_t)size;
+  std::memcpy(head, &f, 4); head[4] = (uint8_t)player; std::memcpy(head + 5, &sequence, 2); head[7] = flags;
+  std::memcpy(head + 8, &n, 2);
+  g_rec_data.insert(g_rec_data.end(), head, head + 10);
+  g_rec_data.insert(g_rec_data.end(), opus, opus + size);
+}
+std::vector<uint8_t> record_take() {
+  std::lock_guard<std::mutex> lock(g_rec_mutex);
+  std::vector<uint8_t> out;
+  out.swap(g_rec_data);
+  g_rec_on = false; g_rec_path.clear();
+  return out;
+}
+void save(const std::string& slp_path, const std::vector<uint8_t>& data) {
+  if (data.empty() || slp_path.empty()) return;   // nobody talked, or recording was off
+  const std::string path = voice_path(slp_path);
+  if (FILE* f = open_utf8(path, true)) {
+    const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    std::fclose(f);
+    (void)ok;
+  }
+}
+void record_end(bool keep) {
+  std::string path;
+  { std::lock_guard<std::mutex> lock(g_rec_mutex); path = g_rec_path; }
+  const std::vector<uint8_t> data = record_take();
+  if (keep) save(path, data);
+}
+
+void play_begin(const std::string& slp_path) {
+  std::vector<Saved> loaded;
+  if (FILE* f = slp_path.empty() ? nullptr : open_utf8(voice_path(slp_path), false)) {
+    char magic[8] = {};
+    if (std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "MUVOICE1", 8) == 0) {
+      uint8_t head[10];
+      while (std::fread(head, 1, 10, f) == 10) {
+        Saved v{};
+        uint16_t n = 0;
+        std::memcpy(&v.frame, head, 4); v.player = head[4]; std::memcpy(&v.sequence, head + 5, 2); v.flags = head[7];
+        std::memcpy(&n, head + 8, 2);
+        v.opus.resize(n);
+        if (n == 0 || std::fread(v.opus.data(), 1, n, f) != n) break;
+        loaded.push_back(std::move(v));
+      }
+    }
+    std::fclose(f);
+  }
+  std::lock_guard<std::mutex> lock(g_play_mutex);
+  g_play = std::move(loaded); g_play_at = 0; g_play_last = INT32_MIN;
+  g_replay_play.store(!g_play.empty());
+}
+void play_frame(int32_t frame) {
+  std::lock_guard<std::mutex> lock(g_play_mutex);
+  if (g_play.empty()) return;
+  if (frame < g_play_last) {   // a jump back: on from that frame again
+    g_play_at = 0;
+    while (g_play_at < g_play.size() && g_play[g_play_at].frame < frame) ++g_play_at;
+  }
+  g_play_last = frame;
+  for (; g_play_at < g_play.size() && g_play[g_play_at].frame <= frame; ++g_play_at) {
+    const Saved& v = g_play[g_play_at];
+    if (frame - v.frame <= 2) receive(v.player, v.sequence, v.flags, v.opus.data(), v.opus.size());   // a jump forward skips them
+  }
+}
+void play_end() {
+  std::lock_guard<std::mutex> lock(g_play_mutex);
+  g_play.clear(); g_play_at = 0; g_play_last = INT32_MIN;
+  g_replay_play.store(false);
+}
+bool playing() { return g_replay_play.load(); }
+}  // namespace host::voice::replay

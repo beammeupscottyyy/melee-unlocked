@@ -188,9 +188,13 @@ static int split_layout(void) { return !ranked_supported && (yg_flags & YG_SPLIT
  * running YouGame app (YG_FRIENDS_FLOW): its Friends row opens YouGame's friend flow, as the app's
  * Friends row does (the host holds a Friends room and opens YouGame's friend picker and the Friends
  * lobby). Otherwise (the old launcher bridge) it stays a search by connect code. */
+/* Owner 11-30: Friends is always the game's own lobby by code, the one that asks YouGame for 6 seats. The app's
+ * friend picker room stops at 4, its 20 s wait for the app could press the wrong row (Friends opened Doubles), and
+ * Linux could not turn it off ("we need the extension off to work"). The app's invite stays in the lobby (X). */
+#define MU_FRIENDS_VIA_APP 0
 static int split_friends(void)
 {
-    return split_layout() && !slippi_submenu && (yg_flags & YG_FRIENDS_FLOW) != 0;
+    return MU_FRIENDS_VIA_APP && split_layout() && !slippi_submenu && (yg_flags & YG_FRIENDS_FLOW) != 0;
 }
 /* The cursor is on the row that opens YouGame's friend flow: the app's Friends row, or the launcher's
  * under split_friends(). */
@@ -1440,7 +1444,7 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
         }
     } else if ((buttons & MenuInput_Confirm) && split_layout() && !pick_slippi() && !split_friends() &&
                selected_option == MU_SLP_OPT_FRIENDS && (yg_flags & YG_ROWS_OPEN) && !yg_friends_waited &&
-               yougame_query(0x4B, NULL, 0) == 1) {
+               MU_FRIENDS_VIA_APP && yougame_query(0x4B, NULL, 0) == 1) {
         /* Owner 11-21: Friends with "Launch with YouGame extension" opens YouGame's friend flow, not the connect-code
          * search, when the YouGame app is there. The launcher starts the app in the background; until its channel
          * is up, the row waits (at most 20 s), then goes on into the flow (or the code search if it never came). */

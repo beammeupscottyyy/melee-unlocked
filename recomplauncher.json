@@ -1,0 +1,44 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Melee Unlocked",
+  "repo": "Hero88go/melee-unlocked",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your Super Smash Bros. Melee disc image, NTSC 1.02 (USA): .iso, .rvz, .ciso or .gcz.",
+      "dumps": [
+        {
+          "name": "Super Smash Bros. Melee (USA) (Rev 2)",
+          "size": 1459978240,
+          "crc32": "5365c84b"
+        }
+      ],
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "rvz",
+            "ciso",
+            "gcz"
+          ]
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "melee_source.exe",
+      "melee_source"
+    ],
+    "args": [
+      "--iso",
+      "{input:game}"
+    ]
+  },
+  "saves": [
+    "{install}/User/GC"
+  ]
+}

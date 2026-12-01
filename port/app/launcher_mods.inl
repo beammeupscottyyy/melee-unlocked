@@ -44,7 +44,7 @@ bool offered_here(const CatalogMod& m) {
 }
 // Game plugins (kind "plugin", runtime/host/mu_plugin.h): built in, never in the published list, which launchers
 // from before this kind would refuse whole. A published list replaces the rest; these stay. Get needs the
-// pinned SHA-256 of the release zip (a plugin is code the game runs): SHFFL 1.0.1, published 11-28 (1.0.0: a null in a service answer stopped the game).
+// pinned SHA-256 of the release zip (a plugin is code the game runs): Perfect Pivot 1.0.0 (11-30), SHFFL 1.0.2 (11-30: controller buttons), 1.0.1, published 11-28 (1.0.0: a null in a service answer stopped the game).
 std::vector<CatalogMod> plugin_catalog() {
   std::vector<CatalogMod> mods; std::string error;
   catalog_core::parse(R"plugins({
@@ -57,15 +57,32 @@ std::vector<CatalogMod> plugin_catalog() {
       "license": "GPL-2.0-or-later",
       "page": "https://github.com/Hero88go/melee-unlocked-shffl",
       "repo": "Hero88go/melee-unlocked-shffl",
-      "tag": "v1.0.1",
+      "tag": "v1.0.2",
       "asset_pattern": "SHFFL.zip",
       "kind": "plugin",
       "folder": "SHFFL",
       "one_click": true,
       "policy": "licensed",
-      "version": "1.0.1",
-      "url": "https://github.com/Hero88go/melee-unlocked-shffl/releases/download/v1.0.1/SHFFL.zip",
-      "sha256": "2fa39104a93abab9d2439c0cb4caaabf0d7a4cd5193c8cf06c96c7b9ba941d80"
+      "version": "1.0.2",
+      "url": "https://github.com/Hero88go/melee-unlocked-shffl/releases/download/v1.0.2/SHFFL.zip",
+      "sha256": "33704da4012635232f0fc4dc48ee1126a60f6bbd464b76e6cf4956cddc35608a"
+    },
+    {
+      "id": "perfect-pivot",
+      "name": "Perfect Pivot",
+      "credits": "Translates chat between Spanish and English, offline on this PC.",
+      "license": "MPL-2.0",
+      "page": "https://github.com/Hero88go/perfect-pivot",
+      "repo": "Hero88go/perfect-pivot",
+      "tag": "v1.0.0",
+      "asset_pattern": "PerfectPivot.zip",
+      "kind": "plugin",
+      "folder": "PerfectPivot",
+      "one_click": true,
+      "policy": "licensed",
+      "version": "1.0.0",
+      "url": "https://github.com/Hero88go/perfect-pivot/releases/download/v1.0.0/PerfectPivot.zip",
+      "sha256": "057b2186e0935bdf2366a82a77ee48479e987fb80092c7d28958add46cc6263b"
     }
   ]
 })plugins", &mods, &error);
@@ -1017,7 +1034,9 @@ void set_label(HWND h, const std::wstring& text) {
   if (text != now) SetWindowTextW(h, text.c_str());
 }
 void set_shown(HWND h, bool shown) {
-  if ((IsWindowVisible(h) != FALSE) != shown) ShowWindow(h, shown ? SW_SHOWNA : SW_HIDE);
+  // The button's own flag: IsWindowVisible also asks the parent, which WM_SETREDRAW FALSE hides while the page is laid
+  // out, so a scrolled-off row's buttons read as hidden, stayed shown, and sat over the next cards (owner 11-30).
+  if (((GetWindowLongW(h, GWL_STYLE) & WS_VISIBLE) != 0) != shown) ShowWindow(h, shown ? SW_SHOWNA : SW_HIDE);
 }
 
 // What one row's five buttons are to show: where, the label, on or off, the look, shown or not.
@@ -1283,7 +1302,7 @@ void paint_page(HDC dc) {
     std::string line; COLORREF line_color = C_DIM;
     if (is_plugin(row)) {
       if (status.count(m.id)) { line = tx(status[m.id]); line_color = C_TEXT; }
-      else if (row.found) line = tx(f.enabled ? "In the game: F3, or Esc > SHFFL." : "Off: the game starts without it.");
+      else if (row.found) line = tx(f.enabled ? (m.id == "perfect-pivot" ? "In the game: Settings > Chat > Translate chat." : "In the game: F3, or Esc > SHFFL.") : "Off: the game starts without it.");
     } else if (builtin) {
       line = g_engine == ENGINE_SOURCE ? tx("The same switch as Settings, Controls. Online every player must agree; never Ranked or Slippi.")
                                        : tx("Plays on the Source Port.");
@@ -1437,7 +1456,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
       // Test runs: each shown card's mod and its button labels, as the controls hold them now.
       if (FILE* out = _wfopen((launcher_dir() / "mods-buttons.txt").wstring().c_str(), L"w")) {
         for (size_t i = 0; i < g_rows.size() && i < g_buttons.size(); ++i) {
-          if (!IsWindowVisible(g_buttons[i])) continue;
+          if (!(GetWindowLongW(g_buttons[i], GWL_STYLE) & WS_VISIBLE)) continue;
           wchar_t a[128]{}, b[128]{}; GetWindowTextW(g_buttons[i], a, 128); GetWindowTextW(g_updates[i], b, 128);
           fprintf(out, "%s | %ls (%s) | %ls (%s)\n", g_rows[i].catalog.id.c_str(), a, IsWindowEnabled(g_buttons[i]) ? "on" : "off",
                   b, IsWindowEnabled(g_updates[i]) ? "on" : "off");

@@ -618,6 +618,13 @@ std::string releases_from_feed_for_test(const std::string& feed) { return releas
 void check(const std::string& current_version, bool install_experimental) {
   join();
   g_current = current_version;
+  // Started by RecompLauncher (recomplauncher.json): it installs and updates releases itself, so this copy never
+  // updates or offers an update on its own (RecompLauncher's rule: every self-update off when RECOMPLAUNCHER=1).
+  if (const char* rl = std::getenv("RECOMPLAUNCHER"); rl && std::string(rl) == "1") {
+    set_message("Updates come from RecompLauncher");
+    g_state = State::UpToDate;
+    return;
+  }
   // The launcher's own check (not the Retry after a failed one) asks again quietly before it reports a failure
   // (updater_check_retry.h): on a fresh install its first ask can come before the network or GitHub answers.
   const bool quiet = g_state.load() != State::Failed;

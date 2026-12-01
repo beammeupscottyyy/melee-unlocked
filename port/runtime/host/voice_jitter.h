@@ -43,7 +43,7 @@ class Jitter {
     }
     Slot& s = slots_[sequence & (kSlots - 1)];
     if (!s.used) ++queued_;
-    s.used = true; s.sequence = sequence; s.flags = flags; s.size = (uint8_t)size;
+    s.used = true; s.sequence = sequence; s.flags = flags; s.size = (uint16_t)size;
     std::memcpy(s.data, data, size);
     if (queued_ == 1 || (int16_t)(sequence - newest_) > 0) newest_ = sequence;
   }
@@ -90,7 +90,7 @@ class Jitter {
   }
 
  private:
-  struct Slot { bool used = false; uint16_t sequence = 0; uint8_t flags = 0, size = 0; uint8_t data[wire::kMaxOpus]; };
+  struct Slot { bool used = false; uint16_t sequence = 0; uint8_t flags = 0; uint16_t size = 0; uint8_t data[wire::kMaxOpus]; };
   void release(uint16_t sequence) {
     Slot& s = slots_[sequence & (kSlots - 1)];
     if (s.used && s.sequence == sequence) { s.used = false; --queued_; }

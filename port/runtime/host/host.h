@@ -469,6 +469,9 @@ int game_language_override();
 // "20XX CPUs" (Game tab, both engines): CPUs play with the 20XX Hack Pack's AI, offline only. On the
 // Static Recomp hackpack_ai.cpp reads this at each match start (MELEE_TEST_20XX_AI=1 forces it on).
 extern std::atomic<bool> g_cpu_20xx;
+// P1's fighter on the character select (CSS id, -1 none), from the game's css-state line: Zelda (18) and Sheik (19)
+// bring the game's Zelda/Sheik switch beside the card, and the chat line steps above it (owner 11-30, Furby).
+extern std::atomic<int> g_css_p1_fighter;
 // "Freeze Final Destination" (Game tab, both engines): Final Destination's background stays on its
 // first form. On the Static Recomp apply_freeze_final_destination() reads this once per frame.
 extern std::atomic<bool> g_freeze_fd;

@@ -12,6 +12,7 @@
 int mu_nametag_position(int slot, float* x, float* y);        /* if/ifnametag.c: the tag, 640x480 units */
 int mu_pro_tag_icon(int slot, float* dx, float* width);       /* if/ifnametag.c: the room left for the robot */
 int mu_player_badge(int slot);                                /* shim/mu_entry.c: 1 the developer's account */
+int mu_player_voice(int slot);                                /* shim/mu_entry.c: 1 that player is heard now */
 
 #define ROBOT_SIZE 64            /* texels a side */
 #define ROBOT_SPAN 12.0f         /* the picture's side in robot units; the robot is 11.2 wide */
@@ -186,6 +187,87 @@ static void dev_tag_draw(HSD_Text* text, float x, float y, float dx, float width
     }
 }
 
+/* Voice chat (owner 11-29, spec 1b): a speaker over a talking player's tag, in the player's colour with a thin dark
+ * edge and a dark shadow down and right, as the tag's letters have; centred on the tag's arrow. */
+static unsigned char speaker_image[ROBOT_SIZE * ROBOT_SIZE * 4];
+static int speaker_built;
+
+static int speaker_inner(float x, float y)
+{
+    float d, h;
+    if (x >= -5.6f && x <= -3.0f && y >= -1.9f && y <= 1.9f) return 1;                 /* the box */
+    h = 1.9f + (x + 3.0f) * (4.7f - 1.9f) / 3.2f;                                      /* the cone */
+    if (x >= -3.0f && x <= 0.2f && y >= -h && y <= h) return 1;
+    if (x > 0.9f) {                                                                    /* two waves */
+        d = __builtin_sqrtf((x - 0.2f) * (x - 0.2f) + y * y);
+        if ((y < 0 ? -y : y) < (x - 0.2f) * 1.15f && ((d >= 2.2f && d <= 3.3f) || (d >= 4.3f && d <= 5.4f))) return 1;
+    }
+    return 0;
+}
+
+/* 0 nothing, 1 the colour, 2 the dark edge or shadow. */
+static int speaker_at(float x, float y)
+{
+    if (speaker_inner(x, y)) return 1;
+    if (speaker_inner(x - 0.6f, y) || speaker_inner(x + 0.6f, y) || speaker_inner(x, y - 0.6f) || speaker_inner(x, y + 0.6f) ||
+        speaker_inner(x - 0.9f, y - 0.9f)) return 2;
+    return 0;
+}
+
+static void speaker_build(void)
+{
+    int px, py, sx, sy;
+    for (py = 0; py < ROBOT_SIZE; py++) {
+        for (px = 0; px < ROBOT_SIZE; px++) {
+            int lit = 0, dark = 0;
+            unsigned char* tile = speaker_image + ((py / 4) * (ROBOT_SIZE / 4) + px / 4) * 64;
+            const int at = (py % 4) * 4 + px % 4;
+            unsigned c = 255;
+            for (sy = 0; sy < 4; sy++) {
+                for (sx = 0; sx < 4; sx++) {
+                    const float x = ((float) px + ((float) sx + 0.5f) / 4.0f) / ROBOT_SIZE * ROBOT_SPAN - ROBOT_SPAN / 2;
+                    const float y = ((float) py + ((float) sy + 0.5f) / 4.0f) / ROBOT_SIZE * ROBOT_SPAN - ROBOT_SPAN / 2;
+                    const int v = speaker_at(x, y);
+                    if (v == 1) lit++;
+                    else if (v == 2) dark++;
+                }
+            }
+            if (lit + dark > 0) c = (unsigned) (255 * lit + 16 * dark) / (unsigned) (lit + dark);
+            tile[at * 2] = (unsigned char) ((lit + dark) * 255 / 16);
+            tile[at * 2 + 1] = (unsigned char) c;
+            tile[32 + at * 2] = (unsigned char) c;
+            tile[32 + at * 2 + 1] = (unsigned char) c;
+        }
+    }
+    speaker_built = 1;
+}
+
+static void speaker_draw(HSD_Text* text, int slot, float x, float y)
+{
+    static const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    static const GXColor port_colour[4] = { { 240, 60, 60, 255 }, { 70, 120, 255, 255 }, { 255, 215, 40, 255 }, { 60, 205, 80, 255 } };
+    const float ws = mu_widescreen() ? 0.26952344f / 0.4f : 1.0f;
+    const float side = 17.0f;                                  /* 480 units */
+    const float cx = x, cy = y + ROBOT_DY - ROBOT_HEIGHT * 0.5f - 3.0f - side * 0.5f;   /* over the letters */
+    GXTexObj tex;
+    int i;
+    if (!speaker_built) speaker_build();
+    GXInitTexObj(&tex, (void*) speaker_image, ROBOT_SIZE, ROBOT_SIZE, GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_FALSE);
+    GXInitTexObjLOD(&tex, GX_LINEAR, GX_LINEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
+    GXLoadTexObj(&tex, GX_TEXMAP0);
+    GXSetTevColor(GX_TEVREG0, port_colour[slot & 3]);
+    GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_TEXC, GX_CC_C0, GX_CC_ZERO);
+    GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_TEXA, GX_CA_A0, GX_CA_ZERO);
+    GXSetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
+    GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
+    GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+    for (i = 0; i < 4; i++) {
+        GXPosition3f32(cx + (uv[i][0] * 2 - 1) * side * 0.5f * ws, -(cy + (uv[i][1] * 2 - 1) * side * 0.5f), text->pos_z);
+        GXTexCoord2f32(uv[i][0], uv[i][1]);
+    }
+    GXEnd();
+}
+
 /* The name tag text's render callback: SIS has set its camera, vertex layout (position and one
  * texture coordinate, direct) and blending, and sets the letters' own state again after this. */
 void mu_pro_tag_robot_draw(void* object)
@@ -201,6 +283,10 @@ void mu_pro_tag_robot_draw(void* object)
         float x = 0.0f, y = 0.0f, dx = 0.0f, width = 0.0f, u, half, cx, cy;
         float ws;
         if (Player_GetPlayerSlotType(slot) == Gm_PKind_NA) continue;
+        if (mu_player_voice(slot) && mu_nametag_position(slot, &x, &y)) {   /* talking: the speaker over the tag */
+            speaker_draw(text, slot, x, y);
+            state_set = 0;
+        }
         if (!mu_nametag_position(slot, &x, &y) || !mu_pro_tag_icon(slot, &dx, &width) || width <= 0.0f) continue;
         if (mu_player_badge(slot) == 1) {   /* the developer: DEV, no robot */
             dev_tag_draw(text, x, y, dx, width);
@@ -244,6 +330,8 @@ void mu_pro_tag_robot_draw(void* object)
 MU_EXCLUSIONS(pro_tag_robot,
               MU_EXCLUDE(robot_image),
               MU_EXCLUDE(robot_built),
+              MU_EXCLUDE(speaker_image),
+              MU_EXCLUDE(speaker_built),
               MU_EXCLUDE(dev_image),
               MU_EXCLUDE(dev_built),
               MU_EXCLUDE(dev_frame))

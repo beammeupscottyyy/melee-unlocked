@@ -15,6 +15,12 @@
 #include <map>
 #include <mutex>
 #include <set>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <sstream>
 
 namespace chat {
@@ -31,6 +37,8 @@ struct Entry {
   std::string name, key, text;
   int colour = -1, team_colour = -1, port = -1, fighter = -1;
   bool team = false, system = false, self = false, blocked = false;
+  uint32_t id = 0;            // for a translation that comes back later
+  std::string original;       // the sender's own words, once translated
 };
 
 std::mutex g_mu;
@@ -108,8 +116,60 @@ void note_sender(const std::string& key, const std::string& name) {
   if (g_recent.size() > kRecent) g_recent.resize(kRecent);
 }
 
+// ---- Perfect Pivot (Mods/Plugins/PerfectPivot/perfect_pivot.dll): offline Spanish <-> English ----
+// Loaded at the first line that would use it. Each received line goes to its worker thread; the translation
+// replaces the line's text when it comes back (the sender's words stay in `original`).
+uint32_t g_next_id = 1;
+struct Pivot {
+  bool tried = false, ok = false;
+  void (*translate)(const char*, int, void (*)(void*, const char*), void*) = nullptr;
+} g_pivot;
+#ifdef _WIN32
+std::wstring pivot_dir() {
+  wchar_t exe[MAX_PATH]{};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  std::wstring d = exe;
+  d.resize(d.find_last_of(L"\\/"));
+  return d + L"\\Mods\\Plugins\\PerfectPivot";
+}
+#endif
+void pivot_log(const char* line) { host::log("%s", line ? line : ""); }
+bool pivot_load() {
+  if (g_pivot.tried) return g_pivot.ok;
+  g_pivot.tried = true;
+#ifdef _WIN32
+  const std::wstring dir = pivot_dir(), dll = dir + L"\\perfect_pivot.dll";
+  if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+  HMODULE m = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+  if (!m) { host::log("chat: Perfect Pivot did not load (error %lu)", (unsigned long)GetLastError()); return false; }
+  const auto* api = (const uint32_t*)GetProcAddress(m, "pp_api_version");
+  const auto init = (int (*)(const wchar_t*, void (*)(const char*)))(void*)GetProcAddress(m, "pp_init");
+  g_pivot.translate = (decltype(g_pivot.translate))(void*)GetProcAddress(m, "pp_translate");
+  if (!api || *api != 1 || !init || !g_pivot.translate || !init(dir.c_str(), pivot_log)) {
+    host::log("chat: Perfect Pivot is another version: not used");
+    return false;
+  }
+  g_pivot.ok = true;
+#endif
+  return g_pivot.ok;
+}
+void pivot_done(void* ctx, const char* text) {
+  if (!text || !*text) return;
+  const uint32_t id = (uint32_t)(uintptr_t)ctx;
+  std::lock_guard<std::mutex> lk(g_mu);
+  for (auto& e : g_lines) if (e.id == id) {
+    e.original = e.text;
+    e.text = wire::sanitize(text, 200);
+    host::log("chat: translated: %s", e.text.c_str());
+    break;
+  }
+}
+
 void add_line(Entry e, const char* via) {
   e.ms = now_ms();
+  e.id = g_next_id++;
+  if (!e.self && !e.system && !e.blocked && g_settings.translate != 0 && !e.text.empty() && pivot_load())
+    g_pivot.translate(e.text.c_str(), g_settings.translate, pivot_done, (void*)(uintptr_t)e.id);
   e.wall = std::time(nullptr);
   host::log("chat: %s%s%s [%s] %s: %s", via, e.team ? " team" : "", e.self ? " sent" : e.system ? " note" : "",
             g_in_match ? "match" : "menus", e.name.empty() ? "-" : e.name.c_str(), e.text.c_str());
@@ -280,6 +340,14 @@ void read_steps() {
 
 // ---- settings ----
 Settings settings() { std::lock_guard<std::mutex> lk(g_mu); return g_settings; }
+bool translator_available() {
+#ifdef _WIN32
+  static const bool here = GetFileAttributesW((pivot_dir() + L"\\perfect_pivot.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+  return here;
+#else
+  return false;
+#endif
+}
 void set_settings(const Settings& s) {
   std::lock_guard<std::mutex> lk(g_mu);
   g_settings = s;
@@ -290,6 +358,7 @@ void set_settings(const Settings& s) {
   g_settings.css_place = std::clamp(g_settings.css_place, 0, 2);
   g_settings.pad_layout = std::clamp(g_settings.pad_layout, 0, 1);
   g_settings.bubbles = std::clamp(g_settings.bubbles, 0, 2);
+  g_settings.translate = std::clamp(g_settings.translate, 0, 2);
 }
 bool settings_read(const std::string& key, const std::string& value) {
   if (key.rfind("chat_", 0) != 0) return false;
@@ -306,6 +375,7 @@ bool settings_read(const std::string& key, const std::string& value) {
   else if (key == "chat_css_place") g_settings.css_place = std::clamp(n, 0, 2);
   else if (key == "chat_css_show") g_settings.css_show = n != 0;
   else if (key == "chat_bubbles") g_settings.bubbles = std::clamp(n, 0, 2);
+  else if (key == "chat_translate") g_settings.translate = std::clamp(n, 0, 2);
   else if (key == "chat_pad_layout") g_settings.pad_layout = std::clamp(n, 0, 1);
   else if (key == "chat_mute") {
     const size_t bar = value.find('|');
@@ -322,7 +392,7 @@ std::string settings_lines() {
                     "\nchat_pad_layout " + std::to_string(g_settings.pad_layout) + "\nchat_css_place " +
                     std::to_string(g_settings.css_place) + "\nchat_css_show " + std::to_string(g_settings.css_show ? 1 : 0) +
                     "\nchat_bubbles " + std::to_string(g_settings.bubbles) + "\nchat_feed_bg " + std::to_string(g_settings.feed_bg) + "\nchat_feed_x " + std::to_string(g_settings.feed_x) +
-                    "\nchat_feed_y " + std::to_string(g_settings.feed_y) + "\n";
+                    "\nchat_feed_y " + std::to_string(g_settings.feed_y) + "\nchat_translate " + std::to_string(g_settings.translate) + "\n";
   for (const auto& m : g_settings.muted) {
     std::string key = m.key;
     key.erase(std::remove_if(key.begin(), key.end(), [](char c) { return c == '|' || c == '\n' || c == '\r'; }), key.end());

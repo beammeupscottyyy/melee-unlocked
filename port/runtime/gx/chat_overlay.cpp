@@ -16,6 +16,7 @@
 #include "imgui.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -625,6 +626,7 @@ struct Block {
   size_t most = 6;
   bool panel = false;          // a soft dark panel under the lines (a match, chat_feed_bg 1)
   float rest_drop = 0;          // nobody typing: the lines this much lower (the select: their bottom on the card's)
+  float input_dx = 0;           // the input line this much right of the lines (the select: clear of YouGame's party box)
 };
 
 // Where the lines were drawn last frame (the panel's box): the mouse grabs the chat there.
@@ -636,12 +638,12 @@ void draw_block(const chat::View& v, const Block& b, float u, float px, double t
   const bool open = t != nullptr;
   float bottom = b.bottom + (open || b.always_plate ? 0.0f : b.rest_drop);
   if (open || b.always_plate) {
-    input_line(b.x0, b.bottom - b.plate_h, b.x1, b.bottom, u, px, t, time, t && t->pad);
+    input_line(b.x0 + b.input_dx, b.bottom - b.plate_h, b.x1 + b.input_dx, b.bottom, u, px, t, time, t && t->pad);
     bottom = b.bottom - b.plate_h - 8 * u;
   }
   // Other controllers typing at the same time: their own input lines above.
   for (size_t i = 1; i < v.typers.size(); ++i) {
-    input_line(b.x0, bottom - b.plate_h, b.x1, bottom, u, px, &v.typers[i], time, true);
+    input_line(b.x0 + b.input_dx, bottom - b.plate_h, b.x1 + b.input_dx, bottom, u, px, &v.typers[i], time, true);
     bottom -= b.plate_h + 8 * u;
   }
   if (t && t->pad) bottom = pad_keyboard(v, *t, b.x0, b.x1, bottom, u, px) - 8 * u;
@@ -754,32 +756,30 @@ void bubbles(const chat::View& v, const Frame& f, float u, float px) {
 
 }  // namespace
 
+
+// Melee's own Zelda/Sheik switch sits right of P1's card, where the chat line is, while P1 has Zelda (18) or Sheik
+// (19) (owner 11-30, Furby's report): the line keeps its place across and stands just above the switch instead.
+float sheik_lift(const Frame& f) {
+  const int p1 = host::g_css_p1_fighter.load(std::memory_order_relaxed);
+  return f.css && (p1 == 18 || p1 == 19) ? 81.0f : 0.0f;
+}
+
 void frame(const Frame& f) {
+  if (host::test_env::getenv("MELEE_TEST_CHAT_HINT")) { static bool once = false; if (!once) { once = true; host::log("chat hint check: frame reached (%.0fx%.0f)", f.game_x1 - f.game_x0, f.game_y1 - f.game_y0); } }
   const chat::View v = chat::view();
   const float gw = f.game_x1 - f.game_x0, gh = f.game_y1 - f.game_y0;
   if (gw < 100 || gh < 100) return;
   const float u = gh / 1080.0f;
   // The select's "User <name>" block is the game's own on YouGame selects too (1.0.40 on): never drawn here.
+  if (host::test_env::getenv("MELEE_TEST_CHAT_HINT")) {
+    static int last = -1;
+    const int now = (f.css ? 1 : 0) | (v.available ? 2 : 0) | (f.many_doors ? 4 : 0) | (v.settings.mode == chat::kOff ? 8 : 0) | (yougame::menu_service() == 1 ? 16 : 0);
+    if (now != last) { last = now; host::log("chat hint check: css %d available %d many_doors %d off %d yougame %d", now & 1, !!(now & 2), !!(now & 4), !!(now & 8), !!(now & 16)); }
+  }
   if (f.css && !v.settings.css_show) return;   // the player hid chat on the select
   if (v.settings.mode == chat::kOff) return;
-  if (!v.available && v.typers.empty()) {
-    // The online select with nobody connected yet (searching alone): the input line's place stays, saying when
-    // it opens (owner 11-29: "why don't I see chat?"). Nothing to type into until a match or a room.
-    if (!f.css || f.many_doors) return;
-    // Only a YouGame search (owner 11-29): Slippi's and Both Unranked can pair with Slippi Dolphin, which has no
-    // chat, so no promise of one there.
-    if (yougame::menu_service() != 1) return;
-    practice_menu::font_ensure();
-    const float u = gh / 1080.0f;
-    // True 16:9 widens the select around its middle, its pieces where they were from the middle at the height's
-    // scale (owner 11-29: Grizzly's wide screen had this line ~100 px left, on the name plate's frame).
-    const auto X = [&](float x) { return f.wide ? f.game_x0 + gw * 0.5f + (x - 720.0f) * u : f.game_x0 + (x - 63.0f) * gw / 1314.0f; };
-    const float x0 = X(508), x1 = X(835), y0 = f.game_y0 + 961.0f * u, y1 = f.game_y0 + 1008.0f * u;
-    const float px = 19.0f * u;
-    name_plate(x0, y0, x1, y1, u);
-    practice_menu::text(dl(), x0 + 12.0f * u, y0 + (y1 - y0 - px) * 0.5f, px, kGrey, "Chat opens when you're matched", 0.0f, true);
-    return;
-  }
+  // No chat yet (nobody connected): nothing at all (owner 11-30: no "Chat opens when you're matched" line).
+  if (!v.available && v.typers.empty()) return;
   practice_menu::font_ensure();
   const float size_k = v.settings.feed_size == 0 ? 0.86f : v.settings.feed_size == 2 ? 1.22f : 1.0f;
   const float px = 19.0f * u * size_k;
@@ -808,7 +808,7 @@ void frame(const Frame& f) {
       b.x0 = f.wide ? f.game_x0 + gw * 0.5f + (508.0f - 720.0f) * u : X(508);
       b.x1 = f.wide ? f.game_x0 + gw * 0.5f + (835.0f - 720.0f) * u : X(835);
       b.top = Y(f.ranked ? 852 : 690);
-      b.bottom = Y(1008);
+      b.bottom = Y(1008 - sheik_lift(f));
       b.plate_h = Y(1008) - Y(961);
       b.most = 8;
       b.rest_drop = 18.0f * u;   // the last line's letters end on the card's bottom edge (owner 11-29, measured)

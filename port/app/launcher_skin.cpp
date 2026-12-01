@@ -190,6 +190,47 @@ void mt(HDC dc, const std::wstring& s0, double x, double y, double n, COLORREF c
 }
 void hit(RECT r, int act, int arg = 0) { g_hits.push_back({r, act, arg}); }
 bool is_hot(int act, int arg) { return g_hot >= 0 && g_hot_act == act && g_hot_arg == arg; }   // any order: the list is rebuilt while painting
+// The press (owner 11-30: every button goes down when pressed, lifelike): the pressed item's pixels sink and
+// darken in 60 ms, stay down while the button is held, and spring back in 140 ms after it is let go.
+constexpr UINT_PTR kPressTimer = 8;
+int g_press_act = -1, g_press_arg = 0; bool g_press_held = false;
+ULONGLONG g_press_t0 = 0, g_release_t0 = 0; double g_release_from = 0;
+double press_depth() {
+  if (g_press_act < 0) return 0;
+  const ULONGLONG now = GetTickCount64();
+  if (g_press_held) return std::min(1.0, (now - g_press_t0) / 60.0);
+  const double k = (now - g_release_t0) / 140.0;
+  if (k >= 1) return 0;
+  const double e = 1 - (1 - k) * (1 - k);   // ease out
+  return g_release_from * (1 - e);
+}
+void press_release() {
+  if (g_press_act < 0 || !g_press_held) return;
+  g_release_from = std::min(1.0, (GetTickCount64() - g_press_t0) / 60.0);
+  if (g_release_from < 0.6) g_release_from = 0.6;   // a quick click still shows
+  g_press_held = false; g_release_t0 = GetTickCount64();
+}
+// Applied last, on the finished frame: the item's own rectangle moves down and darkens.
+void press_effect(HDC dc) {
+  const double d = press_depth();
+  if (d <= 0) { if (g_press_act >= 0 && !g_press_held) g_press_act = -1; return; }
+  SetTimer(g_window, kPressTimer, 15, nullptr);
+  const Hit* h = nullptr;
+  for (const auto& x : g_hits) if (x.act == g_press_act && x.arg == g_press_arg) h = &x;
+  if (!h) return;
+  const RECT r = h->r; const int w = r.right - r.left, ht = r.bottom - r.top;
+  if (w <= 0 || ht <= 2) return;
+  const int s = std::max(0, (int)std::lround(2.0 * d * g_fit_dpi / 96));
+  if (s > 0) {
+    BitBlt(dc, r.left, r.top + s, w, ht - s, dc, r.left, r.top, SRCCOPY);
+    if (r.top > 0) StretchBlt(dc, r.left, r.top, w, s, dc, r.left, r.top - 1, w, 1, SRCCOPY);
+  }
+  static HDC black = nullptr;
+  if (!black) { black = CreateCompatibleDC(nullptr); HBITMAP b = CreateCompatibleBitmap(GetDC(nullptr), 1, 1); SelectObject(black, b);
+    RECT one{0, 0, 1, 1}; FillRect(black, &one, (HBRUSH)GetStockObject(BLACK_BRUSH)); }
+  BLENDFUNCTION bf{AC_SRC_OVER, 0, (BYTE)(70 * d), 0};
+  AlphaBlend(dc, r.left, r.top + s, w, ht - s, black, 0, 0, 1, 1, bf);
+}
 // The framed accent button (Melee's frame, the accent gradient), label centered in Melee's font.
 COLORREF darker(COLORREF c, double k) { return RGB((int)(GetRValue(c) * k), (int)(GetGValue(c) * k), (int)(GetBValue(c) * k)); }
 // dark: a game is starting or running (as the Game page's PLAY greys out): drawn dim and not clickable.
@@ -292,7 +333,7 @@ void sidebar(HDC dc, const launcher::yglobby::Data& d, int H, double sw = 216) {
     }
     hit(R(12, my, 191 + o, 50.5), A_SIGN_IN);
   }
-  const int tools[4] = {I_GEAR, I_PALETTE, I_BUG, I_GLOBE}; double tx_[4];
+  const int tools[4] = {I_GEAR, I_PALETTE, I_BUG, I_DISCORD}; double tx_[4];   // the language is in the Look menu (owner 11-30)
   for (int i = 0; i < 4; ++i) tx_[i] = 12 + (i + 0.5) * (191 + o) / 4 - 9;   // spaced around, as the mockup's row
   for (int i = 0; i < 4; ++i) {
     const double ty = my + 60.5;
@@ -594,8 +635,9 @@ void spectate_page(HDC dc, const launcher::yglobby::Data& d, double bottom) {
 RECT g_tag_rect{};   // where an animated tag was drawn this paint (the list it is in), else empty
 constexpr UINT_PTR kTagTimer = 7;
 bool tag_should_move() {
-  if (!g_window || !IsWindowVisible(g_window) || IsIconic(g_window)) return false;
-  HWND fg = GetForegroundWindow(); return fg && GetAncestor(fg, GA_ROOT) == GetAncestor(g_window, GA_ROOT);
+  // Moving whenever the launcher is on screen, focused or not (owner 11-30: it stuck after tabbing out and was slow to
+  // start again); stopped only while minimized or hidden.
+  return g_window && IsWindowVisible(g_window) && !IsIconic(GetAncestor(g_window, GA_ROOT));
 }
 void rail(HDC dc, const launcher::yglobby::Data& d, int W, int H) {
   const double L0 = W * 96.0 / dpi() - 272;   // 992 in a 1264 px window
@@ -741,6 +783,7 @@ void paint(HDC target) {
   const auto d = launcher::yglobby::current();
   if (g_compact) {
     sidebar(dc, d, H, W * 96.0 / dpi());
+    press_effect(dc);
     BitBlt(target, 0, 0, W, H, dc, 0, 0, SRCCOPY); SelectObject(dc, old); DeleteObject(bm); DeleteDC(dc); return;
   }
   const RECT page = RECT{X(216), 0, W - X(272), H};
@@ -758,6 +801,7 @@ void paint(HDC target) {
     const double tw = text_w(dc, g_f13, g_toast) * 96.0 / dpi() + 28, tl = 216 + (W * 96.0 / dpi() - 488 - tw) / 2, tt = bottom - (g_cb.status ? 92 : 60);   // above the status line
     box(dc, tl, tt, tw, 34, 8, &P.raised, &P.line_strong); tx(dc, g_toast, tl, tt + 8.5, g_f13, P.text, tw, DT_CENTER);
   }
+  press_effect(dc);
   BitBlt(target, 0, 0, W, H, dc, 0, 0, SRCCOPY);
   SelectObject(dc, old); DeleteObject(bm); DeleteDC(dc);
 }
@@ -779,7 +823,16 @@ void act(int a, int arg) {
     case A_CREATE: if (launcher::yglobby::repeat_press()) return; launcher::yglobby::create_room(true); return;
     case A_LEAVE_ROOM: launcher::room::leave(); toast(L"You left the room."); InvalidateRect(g_window, nullptr, FALSE); return;
     case A_JOIN_CODE: { wchar_t b[32] = {}; if (g_code) GetWindowTextW(g_code, b, 31); if (!b[0]) { toast(L"Type a room code first."); return; }
+      // A lobby code (a player's code, NAME#123): the game opens that player's lobby.
+      if (std::wstring typed(b); typed.find(L'#') != std::wstring::npos) {
+        if (launcher::yglobby::repeat_press()) return;
+        launcher::yglobby::join(typed); toast(fill(L"Opening {}'s lobby...", typed)); return;
+      }
       const std::wstring code = launcher::yglobby::room_code(b);
+      // Only a room that is listed (owner 11-30: a made-up code opened a room of its own, flashed and kept rejoining).
+      if (!code.empty() && std::none_of(d.rooms.begin(), d.rooms.end(), [&](const auto& r) { return launcher::yglobby::room_code(r.code) == code; })) {
+        toast(fill(L"No room with code {}. A player's lobby code looks like NAME#123.", code)); return;
+      }
       if (code.empty()) { toast(L"A room code is 6 to 12 letters or numbers."); return; }
       if (launcher::yglobby::repeat_press()) return;
       launcher::yglobby::join(code); toast(fill(L"Opening room {} in YouGame...", code)); return; }
@@ -845,7 +898,8 @@ void act(int a, int arg) {
       if (arg == 0 && g_cb.settings) g_cb.settings();
       if (arg == 1 && g_cb.look_menu) g_cb.look_menu();
       if (arg == 2 && g_cb.send_logs) g_cb.send_logs();
-      if (arg == 3 && g_cb.language) g_cb.language();
+      // The community Discord (owner 11-30, as the Brawl Online look has it, without its bell).
+      if (arg == 3) ShellExecuteW(nullptr, L"open", L"https://discord.gg/nw9h5uj4K9", nullptr, nullptr, SW_SHOWNORMAL);
       return;
   }
   InvalidateRect(g_window, nullptr, FALSE);
@@ -862,7 +916,11 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         POINT o{}; GetViewportOrgEx((HDC)wp, &o); SetViewportOrgEx((HDC)wp, o.x + r.left, o.y + r.top, nullptr);
         SendMessageW(e, WM_PRINT, wp, PRF_CLIENT | PRF_ERASEBKGND); RestoreDC((HDC)wp, s); }
       return 0;
+    case WM_ACTIVATEAPP: case WM_SHOWWINDOW:   // back on screen: the tag moves again at once
+      if (!IsRectEmpty(&g_tag_rect) && launcher::yglobby::tag_animating() && tag_should_move()) { SetTimer(w, kTagTimer, 50, nullptr); InvalidateRect(w, &g_tag_rect, FALSE); }
+      break;
     case WM_TIMER:
+      if (wp == kPressTimer) { if (press_depth() <= 0) KillTimer(w, wp); InvalidateRect(w, nullptr, FALSE); return 0; }
       if (wp == kTagTimer) { if (tag_should_move()) InvalidateRect(w, &g_tag_rect, FALSE); else KillTimer(w, wp); return 0; }
       KillTimer(w, wp); InvalidateRect(w, nullptr, FALSE); return 0;
     case WM_APP + 1: InvalidateRect(w, nullptr, FALSE); return 0;   // the lobby's worker learned something
@@ -896,9 +954,19 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       break;
     case WM_LBUTTONDOWN: {
       POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
-      for (int i = (int)g_hits.size() - 1; i >= 0; --i) if (PtInRect(&g_hits[i].r, p)) { act(g_hits[i].act, g_hits[i].arg); break; }
+      for (int i = (int)g_hits.size() - 1; i >= 0; --i) if (PtInRect(&g_hits[i].r, p)) {
+        const int pa = g_hits[i].act, pg = g_hits[i].arg;
+        g_press_act = pa; g_press_arg = pg; g_press_held = true; g_press_t0 = GetTickCount64();
+        SetCapture(w); InvalidateRect(w, nullptr, FALSE); UpdateWindow(w);   // it shows going down before what it opens
+        act(pa, pg);
+        if (!(wp & 0x4000) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) { press_release(); if (GetCapture() == w) ReleaseCapture(); }   // a menu took the release
+        InvalidateRect(w, nullptr, FALSE);
+        break;
+      }
       return 0;
     }
+    case WM_LBUTTONUP: press_release(); if (GetCapture() == w) ReleaseCapture(); InvalidateRect(w, nullptr, FALSE); return 0;
+    case WM_CAPTURECHANGED: press_release(); InvalidateRect(w, nullptr, FALSE); return 0;
     case WM_CTLCOLOREDIT: { HDC dc = (HDC)wp; SetTextColor(dc, P.text); SetBkColor(dc, P.page); static HBRUSH b1 = nullptr; static COLORREF c1 = 0;
       if (!b1 || c1 != P.page) { if (b1) DeleteObject(b1); b1 = CreateSolidBrush(P.page); c1 = P.page; }
       return (LRESULT)b1; }

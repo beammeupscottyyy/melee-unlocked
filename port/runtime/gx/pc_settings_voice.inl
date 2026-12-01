@@ -144,6 +144,21 @@ static bool settings_voice_chat() {
                       "to blast zone is silent. Menus are always full volume.");
   const char* placements[] = {"2D: left/right and distance", "3D (beta): adds height, distance tone and echo"};
   if (settings_combo("Placement", &v.placement, placements, 2)) changed = true;
+  {
+    // Voice quality (owner 11-30): near lossless by default, then down for slower connections.
+    static const int kKbps[] = {320, 256, 192, 128, 96, 64, 32};
+    static const char* kNames[] = {"320 kbps (best)", "256 kbps", "192 kbps", "128 kbps", "96 kbps", "64 kbps", "32 kbps (least data)"};
+    int pick = 0;
+    for (int i = 0; i < 7; ++i) if (v.quality >= kKbps[i]) { pick = i; break; } else pick = i;
+    if (settings_combo("Voice quality", &pick, kNames, 7)) { v.quality = kKbps[std::clamp(pick, 0, 6)]; changed = true; }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("How clear your voice is sent. 320 kbps is near lossless; lower uses less of your connection.\n"
+                        "Players on 1.0.48 or older get at most 96 kbps from you.");
+  }
+  if (settings_toggle("Save voice chat in replays", &v.record_replays)) changed = true;
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Your replays keep the match's voice chat (a .voice file beside the replay), and it plays\n"
+                      "with the replay. Only on your PC; delete the .voice file to remove it.");
 
   // The players of this match, each with a mute switch.
   const auto names = slippi::online::player_names_for_overlay();

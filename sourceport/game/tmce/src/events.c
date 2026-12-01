@@ -1881,6 +1881,14 @@ void Message_Manager(GOBJ *mngr_gobj)
         {
             GOBJ *this_msg_gobj = msg_queue[j];
 
+            // A slot whose message was removed elsewhere (its data gone) is let go instead of read: crash report
+            // B-1669, Training on 1.0.48, melee_game.dll+0xEAB6 reading 0x14 of a NULL MsgData.
+            if (this_msg_gobj && !this_msg_gobj->userdata)
+            {
+                msg_queue[j] = 0;
+                this_msg_gobj = 0;
+            }
+
             // if message exists
             if (this_msg_gobj)
             {
@@ -2050,15 +2058,16 @@ void Message_Manager(GOBJ *mngr_gobj)
 void Message_Destroy(GOBJ **msg_queue, int msg_num)
 {
     GOBJ *msg_gobj = msg_queue[msg_num];
-    MsgData *msg_data = msg_gobj->userdata;
+    MsgData *msg_data = msg_gobj ? msg_gobj->userdata : 0;
 
-    // Destroy text
-    Text *text = msg_data->text;
-    if (text)
-        Text_Destroy(text);
-
-    // Destroy GOBJ
-    GObj_Destroy(msg_gobj);
+    // Destroy text and GOBJ (B-1669: a slot whose message is already gone only leaves the queue)
+    if (msg_data)
+    {
+        Text *text = msg_data->text;
+        if (text)
+            Text_Destroy(text);
+        GObj_Destroy(msg_gobj);
+    }
 
     // shift others
     for (int i = msg_num; i < MSGQUEUE_SIZE - 1; i++)
@@ -2067,7 +2076,7 @@ void Message_Destroy(GOBJ **msg_queue, int msg_num)
 
         // update its prev pos
         GOBJ *this_msg_gobj = msg_queue[i];
-        if (this_msg_gobj)
+        if (this_msg_gobj && this_msg_gobj->userdata)   // B-1669: a dead slot
         {
             MsgData *this_msg_data = this_msg_gobj->userdata;
             this_msg_data->prev_index = i + 1; // prev position
@@ -2095,7 +2104,7 @@ void Message_Add(GOBJ *msg_gobj, int queue_num)
             GOBJ *this_msg_gobj = msg_queue[i];
 
             // if it exists
-            if (this_msg_gobj)
+            if (this_msg_gobj && this_msg_gobj->userdata)   // B-1669: a dead slot
             {
                 MsgData *this_msg_data = this_msg_gobj->userdata;
 
@@ -2128,7 +2137,7 @@ void Message_Add(GOBJ *msg_gobj, int queue_num)
 
         // update its prev pos
         GOBJ *this_msg_gobj = msg_queue[i + 1];
-        if (this_msg_gobj)
+        if (this_msg_gobj && this_msg_gobj->userdata)   // B-1669: a dead slot
         {
             MsgData *this_msg_data = this_msg_gobj->userdata;
             this_msg_data->prev_index = i; // prev position

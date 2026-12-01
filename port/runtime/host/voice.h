@@ -33,6 +33,8 @@ struct Settings {
   bool dpad_down = true;       // D-pad Down is push to talk
   bool muted = false;          // the easy mute: nobody heard and the microphone not sent (saved)
   int mute_key = 0x74;         // the key that flips `muted` while the game has focus (VK_F5), 0 = none
+  bool record_replays = false; // save the match's voice chat beside its replay (<replay>.voice), played back with it
+  int quality = 320;           // kbps sent (owner 11-30: near lossless by default): 320 256 192 128 96 64 32
 };
 void configure(const Settings& settings);   // any thread
 Settings settings();
@@ -40,6 +42,28 @@ Settings settings();
 // says whether it was one of these; saved_settings is every line, each starting with "\n".
 bool load_setting(const std::string& key, const std::string& value);
 std::string saved_settings();
+
+// ---- voice in replays (owner 11-30, Bud's idea; Settings > Audio > Save voice chat in replays)
+// Recording: while a replay file is written (exi_slippi), every voice frame heard or sent goes to <replay>.voice
+// stamped with the replay frame. Playback: replay_control feeds them back at their frames, so the replay sounds as
+// the match did. Any thread; nothing is written unless record_replays is on and a voice frame came.
+// The quality actually sent: Settings::quality while every voice peer takes version 2 frames, else at most 96 kbps.
+void set_big_frames(bool every_peer_takes_them);   // network thread
+bool big_frames();
+
+namespace replay {
+void record_begin(const std::string& slp_path);
+void record_frame(int32_t frame);
+void record(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size);
+void record_end(bool keep);   // exi_slippi: its own file
+// The Source Port names its replay only when it writes it: the voice is taken at the match's end and saved beside it.
+std::vector<uint8_t> record_take();
+void save(const std::string& slp_path, const std::vector<uint8_t>& data);
+void play_begin(const std::string& slp_path);   // no <replay>.voice: nothing happens
+void play_frame(int32_t frame);
+void play_end();
+bool playing();
+}  // namespace replay
 
 // ---- the session (network thread)
 // payload: sequence (2 bytes, big endian), flags, one Opus frame (voice_wire.h builds the message).
@@ -63,6 +87,7 @@ void set_muted(int player, bool muted);
 bool muted(int player);
 bool talking(int player);                    // their voice is playing now
 bool sending();                              // this player's microphone is going out now
+int local_player();                          // this game's port in the voice session, -1 with none
 void toggle_mute();                          // the easy mute (F5 by default): flips Settings::muted and saves through the panel
 bool mute_changed_since(unsigned* seen);     // the panel's cue to save after the key flipped it
 
