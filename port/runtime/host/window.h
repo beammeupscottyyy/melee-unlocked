@@ -42,6 +42,9 @@ using DpiCallback = std::function<void(int)>;
 void window_set_dpi_callback(DpiCallback cb);
 void window_pump();
 void window_set_fullscreen(bool enabled);
+// A match was found: when the game is not in front its taskbar button flashes until it is, and (g_match_to_front) the
+// window is brought to the front. Nothing when it is already in front.
+void window_match_alert();
 bool window_is_fullscreen();
 // Before the game window is made: it opens where it was last closed (Windows; window-place.ini in the
 // settings file's folder). Only a visible game window uses it, never a hidden test window.

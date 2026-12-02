@@ -21,7 +21,8 @@ namespace launcher::yglobby {
 struct Player { std::wstring name, code; int main = -1; bool in_match = false, friend_ = false; int rating = -1; int build = 0; std::string avatar;
                 int link = 0;      // 0 not friends, 1 friends, 2 you asked them, 3 they asked you
                 bool you = false;
-                std::wstring party; };   // the host code of the public lobby they host (the board), or empty   // this player's own row (owner 11-27: see yourself online, game open or not)
+                std::wstring party;      // the host code of the public lobby they host (the board), or empty
+                std::wstring searching; };   // "Ranked" etc. while they search (search:<user>), empty otherwise
 struct Room { std::wstring name, host, rules; std::vector<int> members; int mode = 0; int players = 1, size = 2; bool in_game = false; int viewers = 0; int build = 0; std::wstring code; };
 struct Side { int main; std::wstring name; };
 struct Live { std::vector<Side> a, b; int kind = 0; std::wstring what, game; int viewers = 0; int build = 0; std::wstring code; };
@@ -67,6 +68,7 @@ void settings_changed();
 enum class CodeSignIn { kOff, kStarting, kWaiting, kSignedIn, kFailed };
 CodeSignIn code_sign_in(std::wstring* user_code_or_reason);   // the code to show while waiting; why, when it failed
 void start_code_sign_in();    // a new code; yougame.co/link opens with it filled in
+std::string code_access_token(bool force);   // the code sign-in's access token, "" when none (launcher_yougame's token session)
 void open_code_link();        // the link again (the code already shown)
 void sign_out_code();
 // A friend request (or accepting theirs) sent to YouGame with the sign-in by code; `done` gets what to tell the
@@ -80,12 +82,22 @@ void set_seen_mains(std::map<std::string, int> seen);   // other players' last c
 // as playing:<username> in the player-mains world, so everyone's list shows it beside you while you are in a match.
 void set_playing_probe(std::function<int()> probe);
 std::string take_join_lobby();
+// Challenge on a player (owner 12-01: "make a real room and invite the person I'm challenging"): their code from the names
+// the launchers share, then the game starts with this player's lobby open and that player invited (play(7)). False when
+// their code is not known (the lobby still opens; they type its code). take_challenge: the code for play(7).
+bool challenge(const std::string& username, std::wstring* say);
+std::string take_challenge();
+// This player's lobby in the game (User/lobby-now.json, written by the game): the same lobby both launcher looks show.
+struct GameLobby { bool active = false, hosting = false; std::string name, code, short_code, inviting, status; std::vector<std::string> members; };
+GameLobby game_lobby();
 int take_public_want();   // play(6): Create room's kind (1 2v2, 2 3v3, 3 FFA; 0 a private lobby)   // play(5): the host code of the board lobby to join
 void set_sign_in(std::function<void()> f);
 void set_board_file(const std::wstring& path);   // the game User/lobby-board.txt: the key of the public lobbies board
 void set_my_main(int character, bool picked = false);   // main=N in launcher.ini when picked (-1: none); else a guess from your replays
 bool main_picked();
 int my_main();
+// A typed name, lobby short code or creator's name to a YouGame player code; "" when nothing matches.
+std::string resolve_name(const std::string& typed, bool* lobby = nullptr);   // lobby: a listed lobby's code or creator
 bool pick_main(HWND owner, POINT screen);   // the character menu; true when the pick changed
 
 // For another view of the same lobby (the Brawl Online skin): its data, how the YouGame source is doing
@@ -104,7 +116,7 @@ void draw_badge(HDC dc, int rating, int x, int y, int px);
 // Your own tier (0 Bronze to 5 Challenger, -1 none): YouGame's word for it when it sent one, else from the rating.
 int my_tier(const Data& d);
 void draw_tier_badge(HDC dc, int tier, int x, int y, int px);
-void draw_stock(HDC dc, int main, int x, int y, int px);
+void draw_stock(HDC dc, int main, int x, int y, int px, const std::wstring& name = std::wstring());   // no main: the name's letter
 bool draw_avatar(HDC dc, const std::string& url, int x, int y, int px);   // a round profile picture, once it has loaded
 int tier_of_rating(int rating);   // -1 unranked, 0 bronze .. 5 challenger
 bool is_dev(const Player& p);   // Melee Unlocked's developer account (by YouGame's unique username): a DEV tag beside the name

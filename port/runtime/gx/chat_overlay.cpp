@@ -765,17 +765,11 @@ float sheik_lift(const Frame& f) {
 }
 
 void frame(const Frame& f) {
-  if (host::test_env::getenv("MELEE_TEST_CHAT_HINT")) { static bool once = false; if (!once) { once = true; host::log("chat hint check: frame reached (%.0fx%.0f)", f.game_x1 - f.game_x0, f.game_y1 - f.game_y0); } }
   const chat::View v = chat::view();
   const float gw = f.game_x1 - f.game_x0, gh = f.game_y1 - f.game_y0;
   if (gw < 100 || gh < 100) return;
   const float u = gh / 1080.0f;
   // The select's "User <name>" block is the game's own on YouGame selects too (1.0.40 on): never drawn here.
-  if (host::test_env::getenv("MELEE_TEST_CHAT_HINT")) {
-    static int last = -1;
-    const int now = (f.css ? 1 : 0) | (v.available ? 2 : 0) | (f.many_doors ? 4 : 0) | (v.settings.mode == chat::kOff ? 8 : 0) | (yougame::menu_service() == 1 ? 16 : 0);
-    if (now != last) { last = now; host::log("chat hint check: css %d available %d many_doors %d off %d yougame %d", now & 1, !!(now & 2), !!(now & 4), !!(now & 8), !!(now & 16)); }
-  }
   if (f.css && !v.settings.css_show) return;   // the player hid chat on the select
   if (v.settings.mode == chat::kOff) return;
   // No chat yet (nobody connected): nothing at all (owner 11-30: no "Chat opens when you're matched" line).

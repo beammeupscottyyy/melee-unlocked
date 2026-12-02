@@ -1009,6 +1009,24 @@ void place_save() {
 }
 }
 
+#ifdef _WIN32
+void window_match_alert() {
+  // In the YouGame app's player box the app is the window: a game there never flashes or takes the front.
+  if (!g_hwnd || yougame::embedded() || window_focused(g_hwnd)) return;
+  FLASHWINFO fi{sizeof fi, g_hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
+  FlashWindowEx(&fi);   // until the window comes to the front
+  if (!g_match_to_front) { host::log("window: a match was found: the taskbar button flashes"); return; }
+  if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
+  // Windows lets a background program take the front only in some cases; an Alt press first is the usual way in.
+  INPUT alt[2]{};
+  alt[0].type = alt[1].type = INPUT_KEYBOARD;
+  alt[0].ki.wVk = alt[1].ki.wVk = VK_MENU;
+  alt[1].ki.dwFlags = KEYEVENTF_KEYUP;
+  SendInput(2, alt, sizeof(INPUT));
+  const bool ok = SetForegroundWindow(g_hwnd) != 0;
+  host::log("window: a match was found: brought to the front %s", ok ? "ok" : "refused by Windows (the taskbar button flashes)");
+}
+#endif
 void window_set_fullscreen(bool enabled) {
   static WINDOWPLACEMENT saved{sizeof(WINDOWPLACEMENT)};
   bool& fullscreen = g_fullscreen;
@@ -2529,7 +2547,16 @@ static void read_devices(PadState out[4], InputDebugSnapshot& debug, bool side_e
     if (side_effects) { g_extra_feeding[0] = feeding[0]; g_extra_feeding[1] = feeding[1]; }
   }
   // Background input off and another window in front: every port stays plugged in but neutral.
-  if (!focused && !g_background_input) {
+  // The arena's viewer in front: its presses are its own (GitHub #143: B on the viewer backed this game out of the
+  // lobby's select and on to the title screen, and the room kept waiting for the player).
+  bool viewer_front = false;
+  if (!focused) {
+    const unsigned long viewer = g_viewer_pid.load(std::memory_order_relaxed);
+    DWORD front_pid = 0;
+    if (viewer) { if (HWND front = GetForegroundWindow()) GetWindowThreadProcessId(front, &front_pid); }
+    viewer_front = viewer && front_pid == viewer;
+  }
+  if (!focused && (!g_background_input || viewer_front)) {
     for (int port = 0; port < 4; ++port)
       if (out[port].err == 0) { const auto err = out[port].err; out[port] = {}; out[port].err = err; debug.ports[port] = out[port]; }
     if (extra)
@@ -3015,6 +3042,8 @@ void input_script_peek(uint32_t retrace, PadState out[4]) {
 
 std::atomic<bool> g_rumble_enabled{true};
 bool g_background_input = true;
+bool g_match_to_front = true;
+std::atomic<unsigned long> g_viewer_pid{0};
 
 namespace {
 // Serialize motor commands with the all-off action. A motor-on request that began before

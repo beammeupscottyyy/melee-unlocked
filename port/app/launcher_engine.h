@@ -8,6 +8,11 @@
 
 namespace launcher {
 
+// A saved rollback must not hide an update. Explicit rollback remains available with auto-update off.
+inline bool reset_saved_version(const std::string& saved_launcher, const std::string& current_launcher, bool auto_update) {
+  return current_launcher != "dev" && (auto_update || saved_launcher != current_launcher);
+}
+
 enum Engine { ENGINE_LEGACY = 0, ENGINE_SOURCE = 1 };
 enum CpuBuild { CPU_AUTO = 0, CPU_STANDARD = 1, CPU_COMPAT = 2 };
 

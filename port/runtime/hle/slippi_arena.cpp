@@ -10,6 +10,7 @@
 #include "window.h"
 #include "test_env.h"
 #include "yougame_link.h"
+#include "lobby_code.h"
 #include "yougame_lobby_setup.h"
 #include "slippi_stage_pool.h"
 #include "../gx/render_options.h"
@@ -36,6 +37,8 @@
 
 namespace slippi::arena {
 namespace feed = slippi::arena_feed;
+void invite_on_open_tick();   // the launcher's Challenge (below, outside the unnamed namespace)
+void lobby_now_tick();        // User/lobby-now.json for the launcher
 void watch_feed(const uint8_t* data, size_t size);
 extern std::atomic<int> g_css_mode;
 
@@ -863,6 +866,7 @@ void close_viewer() {
   if (GetExitCodeProcess(g_viewer, &code) && code == STILL_ACTIVE) TerminateProcess(g_viewer, 0);   // the window we opened
   CloseHandle(g_viewer);
   g_viewer = nullptr;
+  host::g_viewer_pid.store(0);
 }
 
 // ---- the warm-up room's two windows (RenderOptions::live_warmup_watch) ----
@@ -1223,6 +1227,9 @@ void watch_feed(const uint8_t* data, size_t size) {
     std::snprintf(name, sizeof name, "live-%08X.slp", tag);
     const std::string path = (std::filesystem::u8path(online::config().user_dir) / "arena" / name).u8string();
     g_viewer = (HANDLE)g_launch_viewer(path);
+#ifdef _WIN32
+    host::g_viewer_pid.store(g_viewer ? GetProcessId(g_viewer) : 0);   // its window in front: this game's pads neutral (#143)
+#endif
     event(g_viewer ? "viewer opened on %s" : "viewer did not open on %s", name);
   }
   if (g_receiver.ended()) {
@@ -1743,6 +1750,7 @@ void lobby_set_kind(Ring kind) {
   if (!switch_offered(g_room, kind, &why)) {
     g_notice = why.empty() ? std::string("Not now") : why;
     g_notice_until = now_ms() + 4000;
+    event("the host's pick of %s was refused: %s", ring_name(kind), g_notice.c_str());
     return;
   }
   if (propose_switch(g_room, g_self, kind))
@@ -2124,6 +2132,8 @@ void lobby_tick() {
   test_public_hooks();
   fallback_tick();
   join_on_open_tick();
+  invite_on_open_tick();
+  lobby_now_tick();
   // A Lobby that wanted a format and now has it: the host sets it (two teams met, or the last player came in).
   if (g_hosting && g_lobby && g_want && !g_room.in_game && players(g_room) >= team_size(g_want)) {
     const Ring kind = g_want == 1 ? Ring::Doubles : g_want == 2 ? Ring::Teams : Ring::Ffa;
@@ -2248,6 +2258,27 @@ bool yg_act(const Pending& p) {
 struct DirectProAi { bool pending = false; uint8_t character = 2, pro = 3; uint64_t since = 0; } g_direct_ai;
 
 void do_act(const Pending& p) {
+  if (p.a == Act::AddCode && !p.text.empty() && p.text.find('#') == std::string::npos && !g_test.on) {
+    // A name, a lobby's 3-letter code or its creator's name (owner 12-01: "enter friend code or YG friend name"; "a
+    // lobby code could be 3 characters"): the launcher's names give the code. A listed lobby's is gone to as a
+    // lobby; anyone else's is added as a code is.
+    // Asked off the frame (the launcher answers over local HTTP); the answer comes back as an action. "\x01<typed>":
+    // nobody matched. Before the YouGame by-code path: that one would take "User1" as the code USER1 (1.0.50 test).
+    if (p.text[0] == '\x01') {
+      event("nobody found for %s", p.text.c_str() + 1);
+      g_notice = "No player or lobby called " + p.text.substr(1);
+      g_notice_until = now_ms() + 6000;
+      return;
+    }
+    event("looking up %s", p.text.c_str());
+    std::thread([typed = p.text] {
+      bool lobby = false;
+      const std::string code = yougame::resolve_typed(typed, &lobby);
+      if (code.find('#') == std::string::npos) act(Act::AddCode, 0, "\x01" + typed);   // never loops: a code has #
+      else act(lobby ? Act::GoCode : Act::AddCode, 0, code);
+    }).detach();
+    return;
+  }
   if (yougame::session() && !g_test.on) {
     if (yg_act(p)) return;
     if (!g_yg) return;   // a Slippi room never runs on a YouGame row (the app, or one picked under the launcher)
@@ -3032,7 +3063,28 @@ std::string watching_line() {
   return "Watching";
 }
 
+// The lobby's select left for the main menu, the title screen or its demos while in a room (GitHub #143: a member
+// backed out by presses meant for the viewer, and the room went on naming them for the next match): after 5 s
+// there the room is left, so the others move on. Not while warming up, fighting, or between two selects.
+void left_select_tick() {
+  static uint64_t since = 0;
+  if (!g_active || g_test.on || g_warming || now_ms() < g_open_on_arrival) { since = 0; return; }
+  uint32_t major = 0, minor = 0, frame = 0;
+  host::current_scene(&major, &minor, &frame);
+  const bool away = (major == 0x00 || major == 0x01 || major == 0x18) && !online::in_online_menus() &&
+                    !online::arena_match_status().in_match;
+  if (!away) { since = 0; return; }
+  if (!since) { since = now_ms(); return; }
+  if (now_ms() - since < 5000) return;
+  since = 0;
+  event("the lobby's select was left (scene %02X): leaving the room", (unsigned)major);
+  leave_room();
+}
+
 void steer_match() {
+  // No room, no next match (GitHub #143: after the room closed the host searched for the missing member again and
+  // again, into its Slippi rows too).
+  if (!g_active) return;
   if (g_self == kNone || g_room.in_game || g_wait_room || now_ms() < g_next_match_ms) return;
   if (people(g_room) < 2 && !g_test.on) {
     // Alone in the room (bots count for nothing: a person and their own bots have no second machine to
@@ -3214,6 +3266,10 @@ void steer_match() {
   if (g_mesh.on) mesh_reset();
   std::string error;
   const bool locked = g_test.on && !test_press_start();
+  if (t.code.empty()) {   // a seat with nobody's code behind it: never searched for (#143)
+    g_next_match_ms = now_ms() + 2000;
+    return;
+  }
   bool started;
   if (g_yg) {
     // The arena's room carries the game: its fighters are found by their YouGame ids, in ring order.
@@ -3859,6 +3915,7 @@ void tick() {
   run_test_plan();
   guest_test_switch();
   broadcast_room();
+  left_select_tick();
   steer_match();
   pip_tick();
   view_tick();
@@ -4152,6 +4209,65 @@ void join_on_open_tick() {
   { std::lock_guard<std::mutex> lk(g_browse_mutex); g_join_on_open.clear(); }
   event("the Lobbies page's pick: going to %s's lobby", code.c_str());
   act(Act::GoCode, 0, code);
+}
+
+// The launcher's Challenge (owner 12-01: "make sure the challenge makes a real room and invites the person I'm
+// challenging"): the game opens on YouGame Friends with this player's lobby, and once it is open the challenged
+// player is invited to it, as the Join page's X does.
+std::string g_invite_on_open;
+void invite_when_open(const std::string& code) { std::lock_guard<std::mutex> lk(g_browse_mutex); g_invite_on_open = upper(code); }
+void invite_on_open_tick() {
+  std::string code;
+  { std::lock_guard<std::mutex> lk(g_browse_mutex); code = g_invite_on_open; }
+  if (code.empty()) return;
+  const bool on_select = online::in_online_menus() && !online::arena_match_status().in_match;
+  if (!g_active || !g_hosting || !g_lobby || !on_select) return;
+  { std::lock_guard<std::mutex> lk(g_browse_mutex); g_invite_on_open.clear(); }
+  event("the launcher's Challenge: inviting %s to this lobby", code.c_str());
+  act(Act::InviteCode, 0, code);
+}
+
+// This game's lobby for the launcher (owner 12-01: "the same lobby in the launcher with them invited, the same info
+// both places"): User/lobby-now.json, written when it changes, read by both launcher looks.
+void lobby_now_tick() {
+  static uint64_t next = 0;
+  static std::string last;
+  if (now_ms() < next) return;
+  next = now_ms() + 1000;
+  auto esc = [](const std::string& v) {
+    std::string o;
+    for (unsigned char c : v) { if (c == '"' || c == '\\') { o += '\\'; o += (char)c; } else if (c >= 0x20 && c < 0x7F) o += (char)c; }
+    return o;
+  };
+  std::string out = "{\"active\":" + std::string(g_active && g_lobby ? "true" : "false");
+  if (g_active && g_lobby) {
+    const Member* host_member = g_room.members.empty() ? nullptr : &g_room.members.front();
+    const std::string host_code = host_member && !host_member->code.empty() ? host_member->code : my_yg_code();
+    out += ",\"name\":\"" + esc((host_member && !host_member->name.empty() ? host_member->name : std::string("Your")) + "'s Lobby") + "\"";
+    out += ",\"code\":\"" + esc(host_code) + "\",\"short\":\"" + esc(lobby_code::short_code(host_code)) + "\"";
+    out += ",\"hosting\":" + std::string(g_hosting ? "true" : "false") + ",\"members\":[";
+    bool first = true;
+    for (const Member& m : g_room.members) {
+      if (is_bot(m)) continue;
+      out += (first ? "" : ",") + std::string("\"") + esc(m.name.empty() ? m.code : m.name) + "\"";
+      first = false;
+    }
+    out += "],\"inviting\":\"" + esc(now_ms() < g_msgr.until ? g_msgr.target : std::string()) + "\"";
+    out += ",\"status\":\"" + esc(g_status) + "\"";
+  }
+  out += "}\n";
+  static uint64_t written = 0;
+  // Rewritten every 3 s while a lobby is open: the launcher takes a file older than 10 s for a game that is gone.
+  if (out == last && !(g_active && g_lobby && now_ms() - written > 3000)) return;
+  last = out;
+  written = now_ms();
+  std::error_code ec;
+  std::filesystem::create_directories("User", ec);
+  if (FILE* f = std::fopen("User/lobby-now.json.tmp", "wb")) {
+    std::fwrite(out.data(), 1, out.size(), f);
+    std::fclose(f);
+    MoveFileExA("User/lobby-now.json.tmp", "User/lobby-now.json", MOVEFILE_REPLACE_EXISTING);
+  }
 }
 
 void public_2v2_fallback(bool pair) {

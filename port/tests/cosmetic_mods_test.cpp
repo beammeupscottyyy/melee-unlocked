@@ -1903,6 +1903,14 @@ int main(int argc, char** argv) {
     host::cosmetics::apply_to_fst(game_fst.data(), (uint32_t)game_fst.size());
     check(host::cosmetics::applied_asset(retail_at).empty(), "an unselected disc stage overrides nothing");
     check(host::cosmetics::set_random_stage_skins(true, &error), "random stage skins can be turned on with only disc stages");
+    // A pack starts out of the random pick (owner 12-01: "they shouldn't be checked in the first place").
+    {
+      const auto packs = host::cosmetics::stage_packs();
+      check(packs.size() == 1 && !packs[0].random, "a new stage pack starts out of the random pick");
+      auto off_pick = host::cosmetics::plan_stage_skin(game_fst.data(), (uint32_t)game_fst.size(), "GrNBa.dat", 6);
+      check(off_pick.ok && host::cosmetics::applied_asset(retail_at).empty(), "a pack nobody ticked leaves the standard stage");
+      check(!packs.empty() && host::cosmetics::set_stage_pack_random(packs[0].key, true, &error), "ticking the pack puts it in the random pick");
+    }
     auto pick = host::cosmetics::plan_stage_skin(game_fst.data(), (uint32_t)game_fst.size(), "GrNBa.dat", 7);
     std::vector<uint8_t> served(alternate_stage.size());
     check(pick.ok && host::cosmetics::applied_asset(retail_at) == stage_skin &&
@@ -1918,7 +1926,7 @@ int main(int argc, char** argv) {
     auto stage_packs = host::cosmetics::stage_packs();
     check(stage_packs.size() == 1 && stage_packs[0].name == "Stage Pack" && stage_packs[0].skins == 1 &&
               stage_packs[0].stages == 1 && stage_packs[0].random,
-          "the disc is one stage pack, in the random pick until switched off");
+          "the disc is one stage pack, in the random pick once ticked");
     const std::string stage_pack = stage_packs.empty() ? std::string() : stage_packs[0].key;
     check(host::cosmetics::set_stage_pack_random(stage_pack, false, &error), "the pack can be taken out of the random pick");
     pick = host::cosmetics::plan_stage_skin(game_fst.data(), (uint32_t)game_fst.size(), "GrNBa.dat", 9);

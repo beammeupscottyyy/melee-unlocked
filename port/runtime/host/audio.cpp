@@ -137,6 +137,29 @@ std::atomic<uint32_t> g_target_ms{40}, g_device_queue_ms{0}, g_engine_period_us{
 AudioBufferPolicy g_buffer_policy;
 std::string g_requested_device;          // endpoint id (UTF-8); empty = the Windows default device
 std::string g_open_device_id;            // the endpoint actually opened
+// B-1688 (12-01): the Windows default output changed after the game started (speakers to a headset). Windows
+// tells this listener; the next block the game queues moves the stream to the new default (only while the
+// player's choice is the default device). A device that vanishes mid-play is reopened the same way.
+std::atomic<bool> g_default_moved{false}, g_device_lost{false};
+class DefaultWatch final : public IMMNotificationClient {
+ public:
+  ULONG STDMETHODCALLTYPE AddRef() override { return 1; }    // one static object for the process' life
+  ULONG STDMETHODCALLTYPE Release() override { return 1; }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+    if (iid == __uuidof(IUnknown) || iid == __uuidof(IMMNotificationClient)) { *out = this; return S_OK; }
+    *out = nullptr; return E_NOINTERFACE;
+  }
+  HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR) override {
+    if (flow == eRender && role == eConsole) g_default_moved.store(true);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+};
+DefaultWatch g_default_watch;
+IMMDeviceEnumerator* g_watch_enumerator = nullptr;   // kept for the process' life once registered
 // Auto memory key: the endpoint id, plus the period when it was raised above the driver's minimum
 // (0.9.211): the 2 ms period's dropouts had grown Auto to about 95 ms on those devices, and that
 // would take a quarter hour of clean play to settle. A raised period starts fresh at the floor.
@@ -342,7 +365,10 @@ void wasapi_thread() {
     // ring until 09-30). Other wake-ups have nothing to do in this mode.
     // Exclusive push is not event driven: its padding is the real queue, as in shared mode.
     if (g_exclusive && !g_excl_push) { if (!engine) continue; }
-    else if (FAILED(g_client->GetCurrentPadding(&padding))) continue;
+    else if (const HRESULT pad = g_client->GetCurrentPadding(&padding); FAILED(pad)) {
+      if (pad == AUDCLNT_E_DEVICE_INVALIDATED) g_device_lost.store(true);   // unplugged: reopened from the push side
+      continue;
+    }
     const UINT32 fill_to = g_device_target ? std::min(g_device_target, g_buffer_frames) : g_buffer_frames;
     // Two-stage path: top the device up to its queue target at each engine event.
     const UINT32 top_up = fill_to > padding ? fill_to - padding : 0;
@@ -714,6 +740,10 @@ bool wasapi_open() {
     if (FAILED(hr)) log("audio: chosen output device not found (%08X); using the Windows default", (unsigned)hr);
   }
   if (FAILED(hr)) hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+  if (!g_watch_enumerator && SUCCEEDED(enumerator->RegisterEndpointNotificationCallback(&g_default_watch))) {
+    g_watch_enumerator = enumerator; enumerator->AddRef();   // B-1688: follow the Windows default as it changes
+  }
+  g_default_moved.store(false); g_device_lost.store(false);
   enumerator->Release();
   if (FAILED(hr)) { log("audio: no default render device (%08X)", (unsigned)hr); return false; }
   {
@@ -1500,6 +1530,20 @@ void audio_close() {
 static void audio_push_ordered(const uint8_t* samples, size_t bytes,
                                bool little_endian) {
   if (!g_open) return;
+  // B-1688: the stream follows a new Windows default (or a vanished device) here, on the game's own thread, as
+  // audio_reset_stream does; the ring keeps what is queued and primes again on the new device.
+  if ((g_default_moved.load(std::memory_order_relaxed) || g_device_lost.load(std::memory_order_relaxed)) && g_client &&
+      !g_asio_running.load() && !g_device_dump) {
+    const bool lost = g_device_lost.exchange(false), moved = g_default_moved.exchange(false);
+    if (lost || (moved && g_requested_device.empty())) {
+      const std::string before = g_open_device_id;
+      wasapi_close();
+      if (wasapi_open()) {
+        if (moved && !lost && g_open_device_id == before) log("audio: the Windows default changed back; stream reopened");
+        else log("audio: %s; now playing on the new device", lost ? "the output device went away" : "the Windows default output device changed");
+      } else if (!winmm_open()) { g_open = false; log("audio: no output device after the change"); return; }
+    }
+  }
   // A replay viewer that is paused, seeking or not at normal speed: the output runs dry and holds
   // silence, as it does through any gap, and resumes with the first block queued afterwards.
   if (g_muted.load(std::memory_order_relaxed)) return;

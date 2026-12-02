@@ -3392,6 +3392,11 @@ void start() {
   catch (...) {} // A host without resources for hints still starts the game.
   try { game_state_worker().start(game_state_epoch, yg_game_state); }
   catch (...) {} // Without it the button keeps its old fade; the game still starts.
+  // The launcher's bridge alone (extension off): sign in shortly after start, as the app's channel does when it is
+  // up. Only the Source Port's online menu asked before, so Static Recomp under the launcher never signed in and
+  // showed no YouGame rows (owner 12-01: "it needs to work on Static Recomp too"). 3 s: the log file is open by then.
+  if (!g_stdio && !g_channel_allowed && !g_bridge_url.empty() && !g_bridge_token.empty())
+    std::thread([] { std::this_thread::sleep_for(std::chrono::seconds(3)); fetch_identity_now(); }).detach();
 }
 
 void online_match_state(bool open) {
@@ -4434,6 +4439,21 @@ void refresh_identity() {
   std::thread(run_identity_asks).detach();
 }
 
+std::string resolve_typed(const std::string& typed, bool* lobby) {
+  if (lobby) *lobby = false;
+  if (typed.find('#') != std::string::npos) return typed;
+  try {
+    const json answer = bridge(json{{"type", "muResolve"}, {"text", typed}}, 5000);
+    const json r = answer.is_object() && answer.count("code") ? answer : answer.value("result", json::object());
+    const std::string code = r.is_object() ? r.value("code", std::string()) : std::string();
+    if (lobby && r.is_object()) *lobby = r.value("lobby", false);
+    host::log("yougame: \"%s\" %s%s", typed.c_str(), code.empty() ? "matched nobody" : "is ", code.c_str());
+    return code;
+  } catch (const std::exception& e) {
+    host::log("yougame: \"%s\" could not be looked up (%.80s)", typed.c_str(), e.what());
+    return {};
+  }
+}
 Identity identity() {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -4942,7 +4962,13 @@ bool prepare_slippi_match(const std::function<bool()>& cancelled, uint64_t epoch
   return true;
 }
 
-Match find_match(const Search& search, const std::function<bool()>& cancel_requested) {
+Match find_match(const Search& search_in, const std::function<bool()>& cancel_requested) {
+  Search search = search_in;
+  // A name or a lobby's short code typed for Direct (owner 12-01: "enter friend code or YG friend name"): its code.
+  if (!search.friends_lobby && search.mode == 2 && !search.direct_code.empty() && search.direct_code.find('#') == std::string::npos) {
+    const std::string code = resolve_typed(search.direct_code);
+    if (!code.empty()) search.direct_code = code;
+  }
   // Reserve before blocking, or use the generation reserved before the helper was launched.
   if (cancel_requested()) { Match out; out.error = "Cancelled"; return out; }
   const uint64_t epoch = search.epoch ? search.epoch : begin_search(search.friends_lobby);

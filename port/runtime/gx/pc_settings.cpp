@@ -2184,9 +2184,9 @@ static void draw_lcancel_overlays() {
       std::string lower = mode;
       for (char& c : lower) c = (char)std::tolower((unsigned char)c);
       const OverlayBounds bounds = overlay_bounds();
-      // Left of center: the top-center band holds Ranked setup's game boxes, the top-left corner the
-      // FPS counter and the top-right the YouGame menu hint.
-      ImGui::SetNextWindowPos(ImVec2(bounds.left + (bounds.right - bounds.left) * 0.28f, bounds.top + 10), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+      // Centred (owner 12-01), under the top-centre band (the search bar, Ranked setup's game boxes).
+      ImGui::SetNextWindowPos(ImVec2((bounds.left + bounds.right) * 0.5f, bounds.top + (bounds.bottom - bounds.top) * 0.085f),
+                              ImGuiCond_Always, ImVec2(0.5f, 0.0f));
       ImGui::SetNextWindowBgAlpha(0.75f);
       ImGui::Begin("LCancelModeNotice", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
@@ -2627,7 +2627,10 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       else if (key == "lowspec_look") lowspec_look = value == "1";
       else if (key == "lightweight") { int n = std::atoi(value.c_str()); if (n >= 0 && n < kLightweightLevels) options.lightweight = n; }
       else if (key == "inputoverlay") options.input_overlay = value == "1";
-      else if (key == "clean_replays") options.clean_replays = value == "1";
+      else if (key == "clean_replays" || key == "replay_hide_names") {   // one branch: the chain is at MSVC's nesting limit
+        if (key == "clean_replays") options.clean_replays = value == "1";
+        else host::g_replay_hide_names.store(value == "1", std::memory_order_relaxed);
+      }
       else if (key == "labview") options.lab_view = value == "1";
       else if (key == "labskipscene") options.lab_skip_scene = value != "0";
       // Settings saved before the overlay could show several ports name a single port number.
@@ -2670,6 +2673,7 @@ void load_pc_settings(RenderOptions& options, int& volume) {
       else if (key == "swpro_gc_picture") g_swpro_gc_picture = value == "1";
       else if (key == "rumble") host::g_rumble_enabled.store(value != "0", std::memory_order_relaxed);
       else if (key == "backgroundinput") host::g_background_input = value != "0";
+      else if (key == "match_to_front") host::g_match_to_front = value != "0";
       else if (key == "gamelanguage") host::g_game_language.store(value == "1" ? 1 : value == "2" ? 2 : 0);
       else if (key == "cpu_20xx") options.cpu_20xx = value == "1";
       else if (key == "freeze_fd") options.freeze_fd = value == "1";
@@ -3758,6 +3762,18 @@ void settings_context_create(void* window, bool open_at_startup) {
   auto& io = ImGui::GetIO(); io.IniFilename = nullptr;
   // The duplicate-ID tooltip offers a debugger break; without a debugger that click crashed the game.
   io.ConfigDebugHighlightIdConflicts = false; io.ConfigDebugHighlightIdConflictsShowItemPicker = false;
+  // ImGui recovers from a mismatched push/pop by itself; its red "MESSAGE FROM DEAR IMGUI" box (with an "Enable
+  // Asserts" button that turns the next one into a crash) is a developer aid, never for players (1.0.51: a player's
+  // search for "player" in PC settings showed one). The message goes to melee_port.log instead, once each.
+  io.ConfigErrorRecoveryEnableTooltip = false;
+  io.ConfigErrorRecoveryEnableAssert = false;
+  GImGui->ErrorCallback = [](ImGuiContext*, void*, const char* msg) {
+    static std::vector<std::string> told;
+    if (!msg || told.size() >= 32 || std::find(told.begin(), told.end(), msg) != told.end()) return;
+    told.emplace_back(msg);
+    ImGuiWindow* w = GImGui ? GImGui->CurrentWindow : nullptr;
+    host::log("settings: ImGui recovered from \"%s\" in window '%s'", msg, w ? w->Name : "none");
+  };
   g_settings_old_font = io.Fonts->AddFontDefault();
 #ifdef _WIN32
   if (GetFileAttributesW(L"C:\\Windows\\Fonts\\segoeui.ttf") != INVALID_FILE_ATTRIBUTES)
@@ -5260,7 +5276,7 @@ static void draw_chat(RenderOptions& options) {
   f.game_y1 = f.game_y0 + gh;
   const auto scene = slippi::native_practice::snapshot();
   const bool friends_lobby = slippi::arena::css_friends_lobby() && slippi::online::friends_lobby_armed() && yougame::session();
-  f.css = scene.scene_major == 0x08 && scene.scene_minor == 0x00 && (slippi::online::in_online_menus() || friends_lobby || host::test_env::getenv("MELEE_TEST_CHAT_HINT"));   // the test switch: a blocked search still counts
+  f.css = scene.scene_major == 0x08 && scene.scene_minor == 0x00 && (slippi::online::in_online_menus() || friends_lobby);
   f.css_user_block = !yougame::session();
   f.many_doors = friends_lobby && !slippi::online::in_online_menus();
   if (!f.css_user_block && !f.many_doors) {
@@ -5438,6 +5454,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << "\nmatchmakinghint " << (options.matchmaking_hint ? 1 : 0) << "\npracticestyle " << options.practice_style << "\npracticechord " << std::hex << options.practice_chord << std::dec << "\npracticeopens " << options.practice_opens
        << "\ninputoverlay " << options.input_overlay << "\ninputoverlayports " << options.input_overlay_ports
        << "\nclean_replays " << (options.clean_replays ? 1 : 0)
+       << "\nreplay_hide_names " << (host::g_replay_hide_names.load(std::memory_order_relaxed) ? 1 : 0)
        << "\nlabview " << options.lab_view << "\nlabskipscene " << options.lab_skip_scene
        << "\ninputoverlayhideborder " << options.input_overlay_hide_border
        << "\ninputoverlayvalues " << options.input_overlay_values
@@ -5502,6 +5519,7 @@ static bool write_settings_file_impl(const SettingsState& state, const RenderOpt
        << family_options_text()
        << "\nrumble " << (host::g_rumble_enabled.load(std::memory_order_relaxed) ? 1 : 0)
        << "\nbackgroundinput " << (host::g_background_input ? 1 : 0)
+       << "\nmatch_to_front " << (host::g_match_to_front ? 1 : 0)
        << "\ngamelanguage " << host::g_game_language.load()
        << "\ncpu_20xx " << (options.cpu_20xx ? 1 : 0)
        << "\nfreeze_fd " << (options.freeze_fd ? 1 : 0)
@@ -9408,7 +9426,13 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     if (host::audio_running()) g_volume = host::audio_volume();
     // Moving only this slider did not mark the settings as changed, so the new volume was not saved
     // and the next start came back at the old one.
-    if (settings_slider("Volume", &g_volume, 0, 100, "%d%%")) { host::audio_set_volume(g_volume); changed = true; }
+    if (settings_slider("Game volume (fighters and effects)", &g_volume, 0, 100, "%d%%")) { host::audio_set_volume(g_volume); changed = true; }
+    {
+      // Voice chat's own volume beside the game's (owner 11-30: "independent slider for fighter volume and voice
+      // chat"): the same setting as Voice chat > Voices volume below; neither moves the other.
+      host::voice::Settings vs = host::voice::settings();
+      if (settings_slider("Voice chat volume", &vs.volume, 0, 200, "%d%%")) { host::voice::configure(vs); changed = true; }
+    }
     state.volume = g_volume;
     if (media_plugin) {   // the SHFFL plugin's own rows (host/mu_plugin.h)
       ImGui::Spacing();
@@ -10238,8 +10262,14 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Choose an installed skin for the stage being played, starting next match.\n"
                             "Online uses only skins with matching gameplay data. Your fixed choices are saved.");
-        // One row per mod disc that brought stage skins: in the random pick, or left out of it.
-        for (const auto& pack : host::cosmetics::stage_packs()) {
+        // One row per mod disc that brought stage skins: in the random pick, or left out of it. Only while the random
+        // pick is on (owner 12-01: with it off they still showed, all ticked, each twice), under it, and read once a
+        // second rather than every frame (the menu lagged: every asset walked under the cosmetics lock each frame).
+        static std::vector<host::cosmetics::StagePackInfo> packs_cache;
+        static double packs_at = -10.0;
+        if (ImGui::GetTime() - packs_at > 1.0) { packs_cache = host::cosmetics::stage_packs(); packs_at = ImGui::GetTime(); }
+        if (random_stage_skins && !packs_cache.empty()) ImGui::Indent();
+        for (const auto& pack : random_stage_skins ? packs_cache : std::vector<host::cosmetics::StagePackInfo>{}) {
           ImGui::PushID(pack.key.c_str());
           bool in_pick = pack.random;
           const std::string label = pack.name + ": " + std::to_string(pack.skins) +
@@ -10251,9 +10281,11 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
             std::string error;
             mod_message = host::cosmetics::set_stage_pack_random(pack.key, in_pick, &error) ?
                 host::cosmetics::last_message() : error;
+            packs_at = -10.0;   // shown as it is now on the next frame
           }
           ImGui::PopID();
         }
+        if (random_stage_skins && !packs_cache.empty()) ImGui::Unindent();
         ImGui::TextWrapped("Imports use one shared native profile. Stage DATs that fail the exact-ISO "
                            "visual check use the clean disc resource online. Changes take effect after restart.");
         ImGui::TextWrapped(options.native_source ?
@@ -10858,6 +10890,9 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     // ---- Input ----
     settings_section("Input");
     if (settings_toggle("Background input", &host::g_background_input)) changed = true;
+    if (settings_toggle("Bring the game to the front when a match is found", &host::g_match_to_front)) changed = true;
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Off: only the taskbar button flashes when a match is found while another window is in front.");
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("On: controllers keep playing while another window is in front\n"
                         "(a stream, Discord, a second monitor).\n"
@@ -11131,6 +11166,14 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         }
         ImGui::SetNextItemWidth(220.0f);
         chat_changed |= settings_toggle("Show chat on the select", &cs.css_show);
+        {
+          static const char* const opens[] = {"Z + D-pad Up", "L + Z + D-pad Up", "Off"};
+          ImGui::SetNextItemWidth(220.0f);
+          chat_changed |= settings_combo("Controller opens chat", &cs.pad_open, opens, 3);
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The buttons that open a controller's chat keyboard. In a match they are held for half a second.\n"
+                              "Off: a controller never opens it (the PC keyboard still does).");
+        }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: nothing of chat shows on the online select, and Y and U do nothing there.\nOn the select, Ctrl+H or a controller's Z + D-pad Down hides and shows it too.\nIn matches chat stays as set above. Chat Off (above) turns it off everywhere.");
         ImGui::SetNextItemWidth(220.0f);
         chat_changed |= settings_combo("Chat on the select", &cs.css_place, css_places, 3);
@@ -12490,6 +12533,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       ImGui::SetTooltip("While a replay plays, nothing is drawn over the game: no controller or input display,\n"
                         "frame rate, graphs, notices, hitboxes or combo counter, and the replay bar starts hidden\n"
                         "(H shows it; every key still works). For tournament VODs and clips.");
+    {
+      bool hide = host::g_replay_hide_names.load(std::memory_order_relaxed);
+      if (settings_toggle("Hide player names in replays", &hide)) { host::g_replay_hide_names.store(hide, std::memory_order_relaxed); changed = true; }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Replays play with no player names or name tags under the damage. Applies from the next replay.");
+    }
     changed |= settings_toggle("Show player nicknames above fighters", &options.show_player_nicknames);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shows each online player's name at Melee's player-tag anchor. Local display only.");
     changed |= settings_toggle("Show the \"Settings: F1\" reminder in menus", &options.settings_hint);

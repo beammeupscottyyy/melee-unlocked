@@ -250,14 +250,19 @@ void prepare_game_info(const uint8_t*, std::vector<uint8_t>& q) {
   }
   for (int i = 0; i < Slippi::GAME_INFO_HEADER_SIZE; ++i) append_u32(q, header[i]);
   for (int i = 0; i < Slippi::UCF_TOGGLE_SIZE; ++i) append_u32(q, settings->ucfToggles[i]);
-  for (int i = 0; i < 4; ++i) { auto player = settings->players[(uint8_t)i]; for (int j = 0; j < Slippi::NAMETAG_SIZE; ++j) append_u16(q, player.nametag[j]); }
+  // Hide player names in replays (owner 11-30): the names and name tags go in empty, so the game shows none.
+  const bool hide_names = host::g_replay_hide_names.load(std::memory_order_relaxed);
+  for (int i = 0; i < 4; ++i) { auto player = settings->players[(uint8_t)i]; for (int j = 0; j < Slippi::NAMETAG_SIZE; ++j) append_u16(q, hide_names ? 0 : player.nametag[j]); }
   q.push_back(settings->isPAL);
   auto version = g_game->GetVersion();
   bool preload_ps = version[0] > 1 || (version[0] == 1 && version[1] > 2);
   q.push_back(preload_ps ? 1 : 0);
   q.push_back(settings->isFrozenPS);
   q.push_back(0);   // shouldResync
-  for (int i = 0; i < 4; ++i) { auto& name = settings->players[(uint8_t)i].displayName; q.insert(q.end(), name.begin(), name.end()); }
+  for (int i = 0; i < 4; ++i) {
+    auto& name = settings->players[(uint8_t)i].displayName;
+    if (hide_names) q.insert(q.end(), name.size(), (uint8_t)0); else q.insert(q.end(), name.begin(), name.end());
+  }
   prepare_gecko_list();
   append_u32(q, (uint32_t)g_gecko_list.size());
   g_current_frame = Slippi::GAME_FIRST_FRAME;

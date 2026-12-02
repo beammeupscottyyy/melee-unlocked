@@ -37,6 +37,8 @@ struct Settings {
                              // this PC), 1 side bar, 2 bottom drawer
   bool css_show = true;      // chat on the online select (owner 11-28: on by default, players can hide it there)
   int pad_layout = 0;        // the controller keyboard that opens first: 0 wheel, 1 grid
+  int pad_open = 0;          // what opens a controller's keyboard: 0 Z + D-pad Up, 1 L + Z + D-pad Up, 2 off
+                             // (1.0.51, a player: taunt spam with Z opened it mid-fight)
   int feed_bg = 1;           // in a match, behind the lines: 0 none, 1 a soft dark panel (owner 11-29: easier to read)
   int bubbles = 2;           // in a match, over the sender's fighter for 3 s: 0 off, 1 emoji and fighter
                              // icons only, 2 short lines (24 characters at most) and emoji

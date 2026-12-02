@@ -533,6 +533,8 @@ void* window_create(int w, int h, const wchar_t* title, bool visible) {
   return g_hwnd;
 }
 
+void window_match_alert() {}   // a match was found: no taskbar flash in the SDL window yet
+
 void window_set_fullscreen(bool enabled) {
 #ifdef MELEE_LINUX_X11_EMBED
   if (g_x11_embed) return;

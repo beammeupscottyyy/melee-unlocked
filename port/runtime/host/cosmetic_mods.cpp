@@ -116,7 +116,9 @@ constexpr const char* kDiscChanged = "disc file missing or changed";
 struct Profile {
   bool enabled = true;
   bool random_stage_skins = false;
-  std::map<std::string, bool> stage_packs_off;   // packs whose stage skins stay out of the random pick
+  // Packs whose stage skins are in the random pick (owner 12-01: "they shouldn't be checked in the first place"):
+  // a pack is out until the player ticks it. Saved as stage_packs_on; an older profile's stage_packs_off is dropped.
+  std::map<std::string, bool> stage_packs_on;
   uint64_t generation = 1;
   std::map<std::string, std::string> selections;
 };
@@ -553,11 +555,11 @@ json catalog_json_locked() {
   return root;
 }
 
-// Optional in the file: a profile written before the switch existed has every pack in the pick.
+// Optional in the file: no list means no pack in the pick.
 void load_stage_packs_off(const json& profile, Profile* out) {
-  const auto off = profile.find("stage_packs_off");
-  if (off == profile.end() || !off->is_array()) return;
-  for (const auto& pack : *off) if (pack.is_string()) out->stage_packs_off[pack.get<std::string>()] = true;
+  const auto on = profile.find("stage_packs_on");
+  if (on == profile.end() || !on->is_array()) return;
+  for (const auto& pack : *on) if (pack.is_string()) out->stage_packs_on[pack.get<std::string>()] = true;
 }
 
 json profile_json_locked() {
@@ -566,9 +568,9 @@ json profile_json_locked() {
   root["name"] = "Default";
   root["enabled"] = g_profile.enabled;
   root["random_stage_skins"] = g_profile.random_stage_skins;
-  if (!g_profile.stage_packs_off.empty()) {
-    root["stage_packs_off"] = json::array();
-    for (const auto& pack : g_profile.stage_packs_off) root["stage_packs_off"].push_back(pack.first);
+  if (!g_profile.stage_packs_on.empty()) {
+    root["stage_packs_on"] = json::array();
+    for (const auto& pack : g_profile.stage_packs_on) root["stage_packs_on"].push_back(pack.first);
   }
   root["generation"] = g_profile.generation;
   root["selections"] = json::object();
@@ -5785,7 +5787,7 @@ static size_t stage_extent_locked(const std::string& target, const std::vector<F
   for (const auto& original : originals) extent = std::max(extent, original.size());
   for (const auto& asset : g_assets) {
     if (!asset.info.available || asset.info.kind != "stage_visual" || selection_key(asset) != target) continue;
-    if (asset.source_kind == kDiscSource && g_profile.stage_packs_off.count(asset.source_id)) continue;
+    if (asset.source_kind == kDiscSource && !g_profile.stage_packs_on.count(asset.source_id)) continue;
     std::string error;
     const auto bytes = load_runtime_asset_locked(asset, &error);
     if (bytes.empty()) continue;
@@ -6255,7 +6257,7 @@ static void publish_locked(uint8_t* fst, uint32_t fst_size, const std::string* o
     std::map<std::string, bool> stages;
     for (const auto& asset : g_assets)
       if (asset.info.available && asset.info.kind == "stage_visual" &&
-          (g_profile.random_stage_skins ? !(asset.source_kind == kDiscSource && g_profile.stage_packs_off.count(asset.source_id))
+          (g_profile.random_stage_skins ? !(asset.source_kind == kDiscSource && !g_profile.stage_packs_on.count(asset.source_id))
                                         : session_stage_record(asset)))
         stages[selection_key(asset)] = true;
     for (const auto& stage : stages) {
@@ -7270,16 +7272,20 @@ std::vector<StagePackInfo> stage_packs() {
   std::map<std::string, std::map<std::string, bool>> stages;   // pack key -> stages it has a skin for
   for (const auto& asset : g_assets) {
     if (asset.info.kind != "stage_visual" || asset.source_kind != kDiscSource) continue;
-    auto at = index.find(asset.source_id);
+    // One row per pack name: the same disc imported twice (two source ids) is one pack (owner 12-01: each was listed
+    // twice). The row's key is the first id; its switch sets every id of that name (set_stage_pack_random).
+    const std::string by_name = lower(asset.source_name);
+    auto at = index.find(by_name);
     if (at == index.end()) {
       StagePackInfo pack;
       pack.key = asset.source_id; pack.name = asset.source_name;
-      pack.random = !g_profile.stage_packs_off.count(pack.key);
+      pack.random = g_profile.stage_packs_on.count(pack.key) != 0;
       out.push_back(std::move(pack));
-      at = index.emplace(asset.source_id, out.size() - 1).first;
+      at = index.emplace(by_name, out.size() - 1).first;
     }
+    if (g_profile.stage_packs_on.count(asset.source_id)) out[at->second].random = true;
     ++out[at->second].skins;
-    stages[asset.source_id][asset.info.target_path] = true;
+    stages[out[at->second].key][asset.info.target_path] = true;
   }
   for (auto& pack : out) pack.stages = (uint32_t)stages[pack.key].size();
   std::stable_sort(out.begin(), out.end(), [](const StagePackInfo& a, const StagePackInfo& b) {
@@ -7293,11 +7299,18 @@ bool set_stage_pack_random(const std::string& pack_key, bool enabled, std::strin
   if (!error) error = &local;
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!mutable_profile_locked(error)) return false;
-  if (enabled == !g_profile.stage_packs_off.count(pack_key)) return true;
-  const auto previous = g_profile.stage_packs_off;
-  if (enabled) g_profile.stage_packs_off.erase(pack_key);
-  else g_profile.stage_packs_off[pack_key] = true;
-  if (!save_profile_locked(error)) { g_profile.stage_packs_off = previous; return false; }
+  // Every source of the same name (stage_packs shows them as one row).
+  std::string name;
+  for (const auto& asset : g_assets) if (asset.source_id == pack_key) { name = lower(asset.source_name); break; }
+  std::vector<std::string> keys{pack_key};
+  if (!name.empty())
+    for (const auto& asset : g_assets)
+      if (asset.source_kind == kDiscSource && lower(asset.source_name) == name &&
+          std::find(keys.begin(), keys.end(), asset.source_id) == keys.end()) keys.push_back(asset.source_id);
+  const auto previous = g_profile.stage_packs_on;
+  for (const auto& key : keys) { if (enabled) g_profile.stage_packs_on[key] = true; else g_profile.stage_packs_on.erase(key); }
+  if (g_profile.stage_packs_on == previous) return true;
+  if (!save_profile_locked(error)) { g_profile.stage_packs_on = previous; return false; }
   g_message = enabled ? "That pack's stage skins are in the random pick from the next match." :
                         "That pack's stage skins stay out of the random pick from the next match.";
   return true;
@@ -7354,7 +7367,7 @@ RepublishResult plan_stage_skin(uint8_t* fst, uint32_t fst_size, const std::stri
     for (const auto& asset : g_assets) {
       if (!asset.info.available || asset.info.kind != "stage_visual" || selection_key(asset) != target) continue;
       if (session ? !session_stage_record(asset)
-                  : asset.source_kind == kDiscSource && g_profile.stage_packs_off.count(asset.source_id) != 0) continue;
+                  : asset.source_kind == kDiscSource && g_profile.stage_packs_on.count(asset.source_id) == 0) continue;
       std::string error;
       const auto bytes = load_runtime_asset_locked(asset, &error);
       if (bytes.empty()) continue;

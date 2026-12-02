@@ -25,6 +25,7 @@ uint64_t replays_written();
 const std::string& replay_directory();
 const std::string& last_replay_path();   // the .slp most recently written (for the game report upload)
 bool recording();                        // a .slp is open and taking this game's events (Static Recomp)
+int live_stocks(int player);            // stocks left in the running game (post-frame events), -1 unknown
 // Widescreen 16:9 (Slippi's optional code, compiled in both ways). request_* is thread-safe and
 // takes effect on the simulation thread at the next retrace; the initial value comes from the
 // command line / settings before the game loads the code table.

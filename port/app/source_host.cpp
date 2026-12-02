@@ -1857,9 +1857,18 @@ static_assert(gx::kArcadeHitboxes == MU_DISPLAY_OPTION_HITBOXES &&
               gx::kArcadeHitboxesBehind == MU_DISPLAY_OPTION_HITBOXES_BEHIND && gx::kArcadeGrid == MU_DISPLAY_OPTION_GRID,
               "Arcade look bits");
 // "Show Training mode's HUD" off. MELEE_TEST_TRAINING_HUD=0|1 (tests) overrides the setting.
+// A Pro AI played a frame lately (CMD_GHOST_AI): Training's panels are put away while it fights (owner 12-01:
+// "make training HUD hide when fighting Pro AI").
+std::atomic<uint64_t> g_pro_ai_frame_ms{0};
+bool pro_ai_fighting() {
+  const uint64_t pro = g_pro_ai_frame_ms.load(std::memory_order_relaxed);
+  return pro && GetTickCount64() - pro < 750;
+}
 bool training_hud_hidden() {
   static const int env = [] { const char* v = host::test_env::getenv("MELEE_TEST_TRAINING_HUD"); return v && *v ? (*v == '0' ? 0 : 1) : -1; }();
-  return env >= 0 ? env == 0 : !gx::RenderOptions::live_training_hud();
+  if (env >= 0) return env == 0;
+  if (pro_ai_fighting()) return true;
+  return !gx::RenderOptions::live_training_hud();
 }
 // Display-only options (MU_DISPLAY_OPTION_*), read live by the native game's draw code. Never part
 // of a replay or of the match the opponent plays: the viewer's own, as the HUD sizes are.
@@ -1868,7 +1877,8 @@ uint32_t h_display_options() {
   return (gx::low_poly_fighters_active() ? MU_DISPLAY_OPTION_LOW_POLY : 0u) |
          (training_hud_hidden() ? MU_DISPLAY_OPTION_NO_TRAINING_HUD : 0u) |
          (slippi::online::port_colour_bits() & MU_DISPLAY_OPTION_PORT_COLOURS) |   // online 1v1 port colours
-         (gx::player_tags_always_active() ? MU_DISPLAY_OPTION_PLAYER_TAGS : 0u) |
+         // A Pro AI's tag (its name and robot) stays up the whole fight (owner 12-01: "hidden most of the time").
+         (gx::player_tags_always_active() || pro_ai_fighting() ? MU_DISPLAY_OPTION_PLAYER_TAGS : 0u) |
          (gx::fod_reflections_active() ? MU_DISPLAY_OPTION_FOD_REFLECTIONS : 0u) |
          (gx::css_background_free_active() ? MU_DISPLAY_OPTION_CSS_BACKGROUND_FREE : 0u) |
          (gx::RenderOptions::live_freeze_fd() ? MU_DISPLAY_OPTION_FREEZE_FD : 0u) |
@@ -3130,6 +3140,7 @@ int32_t h_slippi_command(uint8_t command, const uint8_t* payload, uint32_t paylo
           MuGhostObs obs;
           std::memcpy(&obs, p, sizeof obs);
           MuGhostAct act;
+          g_pro_ai_frame_ms.store(GetTickCount64(), std::memory_order_relaxed);
           if (ghost_ai::act(obs, act)) {
             const auto* bytes = reinterpret_cast<const uint8_t*>(&act);
             reply.assign(bytes, bytes + sizeof act);
@@ -5383,22 +5394,41 @@ uint8_t replay_gate(int32_t frame, uint8_t phase) {
     // (an arena watcher's window starts after the game does) runs unpaced and unheard until it is
     // within a frame of the newest one, then plays at normal speed again.
     static bool catching_up = false;
+    static const void* joined_replay = nullptr;   // the recording this window has joined live (#142)
+    static bool nudging = false;                   // a little faster, to stay within a few frames of live
     if (!g_replay->IsProcessingComplete() && !replay_control::status().seeking) {
       const int32_t behind = g_replay->GetLatestIndex() - frame;
       // On the clock the players' games log their frames with ("online frame N wall T"): a test
       // compares the two to see how far behind the match a watcher's window shows it.
       if (frame % 30 == 0 && !catching_up) host::log("replay: live frame %d wall %.3f s", frame, host::now_seconds());
+      // The live feed comes in bursts (GitHub #142: the watcher's screen flashed "Joining the match live..." several
+      // times a second). The card, the silence and the unpaced run are for joining: the first catch-up of this
+      // recording, or falling more than a second behind. Short of that the window keeps a few frames in hand and
+      // only plays a little faster, seen and heard, above 12 frames behind until it is within 4.
+      const bool joined = joined_replay == g_replay.get();
       const bool was = catching_up;
-      if (behind > 3) catching_up = true;
-      else if (behind <= 1) catching_up = false;
+      if (!joined || behind > 60) {
+        if (behind > 3) catching_up = true;
+        else if (behind <= 1) catching_up = false;
+      } else if (catching_up && behind <= 1) {
+        catching_up = false;
+      }
       if (catching_up != was) {
         host::options.fast = catching_up;
         host::audio_set_muted(catching_up);
         replay_control::set_catching_up(catching_up);   // the way there is not drawn: the window joins live
-        if (!catching_up) host::log("replay: caught up with the live game at frame %d", frame);
+        if (!catching_up) { host::log("replay: caught up with the live game at frame %d", frame); joined_replay = g_replay.get(); nudging = false; }
       }
+      if (!catching_up && joined) {
+        const bool want = nudging ? behind > 4 : behind > 12;
+        if (want != nudging) { nudging = want; host::options.fast = want; if (!want) host::log("replay: back within 4 frames of live at frame %d", frame); }
+      }
+    } else if (nudging && !catching_up) {
+      nudging = false;
+      host::options.fast = false;
     } else if (catching_up) {
       catching_up = false;
+      nudging = false;
       host::options.fast = false;
       host::audio_set_muted(false);
       replay_control::set_catching_up(false);

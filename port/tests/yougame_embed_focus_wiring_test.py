@@ -12,6 +12,22 @@ def case(body, label):
     return body[start:end if end >= 0 else len(body)]
 
 
+def without_match_alert(window):
+    """window.cpp without window_match_alert (1.0.50): the one place that may bring the game's own top-level window to
+    the front when a match is found, and only when it is not in the YouGame app's player box (checked below)."""
+    start = window.index("void window_match_alert() {")
+    end = window.index("\n}\n", start) + 3
+    return window[:start] + window[end:]
+
+
+def match_alert_skips_the_player_box(test, window):
+    start = window.index("void window_match_alert() {")
+    body = window[start:window.index("\n}\n", start)]
+    guard = "if (!g_hwnd || yougame::embedded() || window_focused(g_hwnd)) return;"
+    test.assertIn(guard, body)
+    test.assertLess(body.index(guard), body.index("FlashWindowEx("))
+
+
 class EmbedFocusWiringTest(unittest.TestCase):
     def setUp(self):
         self.window = (ROOT / "port/runtime/host/window.cpp").read_text(encoding="utf-8-sig")
@@ -34,7 +50,8 @@ class EmbedFocusWiringTest(unittest.TestCase):
 
     def test_nothing_activates_the_embedded_window(self):
         for call in ("SetForegroundWindow(", "SetActiveWindow(", "BringWindowToTop(", "AttachThreadInput("):
-            self.assertIsNone(re.search(r"\b" + re.escape(call), self.window), call)
+            self.assertIsNone(re.search(r"\b" + re.escape(call), without_match_alert(self.window)), call)
+        match_alert_skips_the_player_box(self, self.window)
 
 
 if __name__ == "__main__":

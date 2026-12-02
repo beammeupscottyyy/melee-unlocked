@@ -193,6 +193,7 @@ bool is_hot(int act, int arg) { return g_hot >= 0 && g_hot_act == act && g_hot_a
 // The press (owner 11-30: every button goes down when pressed, lifelike): the pressed item's pixels sink and
 // darken in 60 ms, stay down while the button is held, and spring back in 140 ms after it is let go.
 constexpr UINT_PTR kPressTimer = 8;
+bool g_press_script = false;   // a test script's held press (no real button is down)
 int g_press_act = -1, g_press_arg = 0; bool g_press_held = false;
 ULONGLONG g_press_t0 = 0, g_release_t0 = 0; double g_release_from = 0;
 double press_depth() {
@@ -251,9 +252,10 @@ void outline_button(HDC dc, double x, double y, double w, double h, const std::w
   tx(dc, label, cx + (eye ? 19 : 0), y + (h - 17) / 2, g_f13, c);
 }
 // A player's picture: their main's stock icon, else their profile picture, else a plain avatar.
-void avatar(HDC dc, int main, double x, double y, double px, const std::string& pic = std::string()) {
+void avatar(HDC dc, int main, double x, double y, double px, const std::string& pic = std::string(), const std::wstring& name = std::wstring()) {
   if (main >= 0) { launcher::yglobby::draw_stock(dc, main, X(x), X(y), X(px)); return; }
   if (launcher::yglobby::draw_avatar(dc, pic, X(x), X(y), X(px))) return;
+  if (!name.empty()) { launcher::yglobby::draw_stock(dc, -1, X(x), X(y), X(px), name); return; }   // the name's letter (owner 11-30)
   dot(dc, x + px / 2, y + px / 2, px, P.raised);
   icon(dc, I_PERSON, x + px * 0.2, y + px * 0.2, px * 0.6, P.dim);
 }
@@ -314,7 +316,7 @@ void sidebar(HDC dc, const launcher::yglobby::Data& d, int H, double sw = 216) {
     tx(dc, L"your YouGame account", 61, my + 26.5, g_f12, P.dim, 110 + o);
   } else if (d.me_known) {
     hit(R(12, my, 191 + o, 50.5), A_ME);   // the card: your YouGame page; the picture on it: your mains
-    avatar(dc, d.me.main, 22, my + 10.2, 30, d.me.avatar); hit(R(22, my + 10.2, 30, 30), A_MY_MAIN);
+    avatar(dc, d.me.main, 22, my + 10.2, 30, d.me.avatar, d.me.name); hit(R(22, my + 10.2, 30, 30), A_MY_MAIN);
     mt(dc, d.me.name, 61, d.me.code.empty() ? my + (50.5 - 20 * 0.78) / 2 : my + 10.9, 20, RGB(255, 255, 255), 96 + o);
     tx(dc, d.me.code, 61, my + 26.5, g_f12, P.dim, 96 + o);
     launcher::yglobby::draw_tier_badge(dc, launcher::yglobby::my_tier(d), X(163 + o), X(my + 10.2), X(30));
@@ -455,6 +457,22 @@ void play_page(HDC dc, const launcher::yglobby::Data& d, double bottom) {
     tx(dc, L"Standard", sx, 247.5, g_f13, P.text2); icon(dc, I_RULES, sx - 5 - 17, 247.5, 17, P.text2); }
   hline(dc, 245, 285, 718, P.soft_page);
   double y = 286;
+  // Your lobby in the game, on top (owner 12-01: "the same lobby in the launcher with them invited, the same info
+  // both places"): its name and code, who is in, who is invited, what it is doing.
+  if (const auto lobby = launcher::yglobby::game_lobby(); lobby.active) {
+    auto w = [](const std::string& v) { return std::wstring(v.begin(), v.end()); };
+    mt(dc, w(lobby.name), 265, y + 10.8, 19, kOk, 380);
+    std::wstring sub = L"Code " + w(lobby.short_code) + L" (or " + w(lobby.code) + L")";
+    std::wstring who;
+    for (const auto& m : lobby.members) who += (who.empty() ? L"" : L", ") + w(m);
+    if (!who.empty()) sub += std::wstring(kDot) + who;
+    if (!lobby.inviting.empty()) sub += std::wstring(kDot) + L"Inviting " + w(lobby.inviting);
+    tx(dc, sub, 265, y + 29.6, g_f12, P.text2, 560);
+    tx(dc, std::to_wstring(lobby.members.size()) + L" in", 759, y + 18, g_f13, P.text2, 32, DT_RIGHT);
+    tx(dc, w(lobby.status.empty() ? std::string("In the game") : lobby.status).substr(0, 18), 803, y + 18, g_f13, kOk, 150);
+    y += 54;
+    hline(dc, 245, y - 1, 718, P.soft_page);
+  }
   if (!d.known || d.rooms.empty()) {
     RECT r = R(264, y + 30, 680, 60); HGDIOBJ o = SelectObject(dc, g_f13); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, P.dim);
     const std::wstring s = d.known ? L10(L"No public rooms right now. Create one!") : status_line(L"public rooms");
@@ -620,7 +638,7 @@ void spectate_page(HDC dc, const launcher::yglobby::Data& d, double bottom) {
     if (i > 1 + s.skip) hline(dc, 245, y - 1, 718, P.soft_page);
     double x = 261;
     auto side = [&](const std::vector<launcher::yglobby::Side>& s) {
-      for (const auto& q : s) { if (x > 600) return; avatar(dc, q.main, x, y + 15, 24); mt(dc, q.name, x + 30, y + 19.1, 19, RGB(240, 240, 240), std::min(140.0, 630 - x)); x += 30 + mw(dc, q.name, 19) * 96.0 / dpi() + 10; }
+      for (const auto& q : s) { if (x > 600) return; avatar(dc, q.main, x, y + 15, 24, std::string(), q.name); mt(dc, q.name, x + 30, y + 19.1, 19, RGB(240, 240, 240), std::min(140.0, 630 - x)); x += 30 + mw(dc, q.name, 19) * 96.0 / dpi() + 10; }
     };
     side(m.a); x += tx(dc, L"vs", x, y + 18.5, g_f12, P.dim) * 96.0 / dpi() + 10; side(m.b);
     tx(dc, m.what + (m.game.empty() ? L"" : kDot + m.game), 645, y + 18.5, g_f12, P.dim, 170);
@@ -681,7 +699,7 @@ void rail(HDC dc, const launcher::yglobby::Data& d, int W, int H) {
     if (!pl.you) hit(R(x0, y, 247, h), A_PLAYER_MENU, (int)(&pl - &d.players[0]));   // the player: friend menu (the eye, added later, wins)
     if (is_hot(A_PLAYER_MENU, (int)(&pl - &d.players[0]))) fill_box(dc, x0, y + 1, 247, h - 2, 7, P.raised);
     const double ay = y + (h - 33) / 2;
-    avatar(dc, pl.main, x0 + 6, ay, 30, pl.avatar);
+    avatar(dc, pl.main, x0 + 6, ay, 30, pl.avatar, pl.name);
     dot(dc, x0 + 33, ay + 30, 10, P.shell); dot(dc, x0 + 33, ay + 30, 6, pl.in_match ? kAmber : kOk);
     const double ty = y + 6 + (content - block) / 2;
     double nx = x0 + 42;
@@ -706,7 +724,8 @@ void rail(HDC dc, const launcher::yglobby::Data& d, int W, int H) {
     }
     const int t = launcher::yglobby::tier_of_rating(pl.rating);
     double sx = x0 + 42; const double sy = ty + 16.26;
-    sx += tx(dc, !pl.party.empty() ? L"In a party" : pl.in_match ? L"In match" : L"Online", sx, sy, g_f12, !pl.party.empty() ? kOk : pl.in_match ? kAmber : P.dim) * 96.0 / dpi();
+    sx += tx(dc, !pl.party.empty() ? L"In a party" : pl.in_match ? L"In match" : !pl.searching.empty() ? L"Searching " + pl.searching : L"Online", sx, sy, g_f12,
+             !pl.party.empty() ? kOk : pl.in_match ? kAmber : !pl.searching.empty() ? kOk : P.dim) * 96.0 / dpi();
     if (!g_elo || t < 0) { sx += tx(dc, kDot, sx, sy, g_f12, P.dim) * 96.0 / dpi(); tx(dc, t >= 0 ? kTierName[t] : L"No rank yet", sx, sy, g_f12, t >= 0 ? kTier[t] : P.dim); }   // no rating: "No rank yet" (owner 11-27: "Unranked" beside "In match" read as the queue), Elo on or off
     if (build) tx(dc, kBuild[pl.build], x0 + 42, sy + 16, g_f12, kBuildCol[pl.build], 135);
     if (!pl.party.empty() && !pl.you) {   // their party: ask to join (it opens their lobby in the game)
@@ -822,11 +841,21 @@ void act(int a, int arg) {
     case A_QUEUE: if (launcher::yglobby::repeat_press()) return; launcher::yglobby::play(arg); toast(L"Starting the game..."); return;
     case A_CREATE: if (launcher::yglobby::repeat_press()) return; launcher::yglobby::create_room(true); return;
     case A_LEAVE_ROOM: launcher::room::leave(); toast(L"You left the room."); InvalidateRect(g_window, nullptr, FALSE); return;
-    case A_JOIN_CODE: { wchar_t b[32] = {}; if (g_code) GetWindowTextW(g_code, b, 31); if (!b[0]) { toast(L"Type a room code first."); return; }
+    case A_JOIN_CODE: { wchar_t b[32] = {}; if (g_code) GetWindowTextW(g_code, b, 31); if (!b[0]) { toast(L"Type a lobby code or a name first."); return; }
       // A lobby code (a player's code, NAME#123): the game opens that player's lobby.
       if (std::wstring typed(b); typed.find(L'#') != std::wstring::npos) {
         if (launcher::yglobby::repeat_press()) return;
         launcher::yglobby::join(typed); toast(fill(L"Opening {}'s lobby...", typed)); return;
+      }
+      {   // A lobby's 3-letter code, its creator's or any member's name, a friend's name (owner 12-01), as the other look
+        std::string t8; for (const wchar_t* w = b; *w; ++w) t8 += *w < 128 ? (char)*w : '?';
+        const std::string host = launcher::yglobby::resolve_name(t8);
+        if (!host.empty()) {
+          if (launcher::yglobby::repeat_press()) return;
+          const std::wstring wh(host.begin(), host.end());
+          launcher::yglobby::join(wh); toast(fill(L"Opening {}'s lobby...", wh)); return;
+        }
+        if (t8.size() <= 5) { toast(fill(L"No lobby or player called {}.", std::wstring(b))); return; }
       }
       const std::wstring code = launcher::yglobby::room_code(b);
       // Only a room that is listed (owner 11-30: a made-up code opened a room of its own, flashed and kept rejoining).
@@ -869,9 +898,11 @@ void act(int a, int arg) {
           ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
           toast(fill(L"Opening {}'s YouGame page: press Message there.", pl.name));
         }
-        if (pick == 3) {
-          launcher::yglobby::create_room(false);
-          launcher::room::invite();
+        if (pick == 3 && !launcher::yglobby::repeat_press()) {
+          // Your lobby in the game with this player invited (owner 12-01), the same lobby the list shows on top.
+          std::wstring say;
+          launcher::yglobby::challenge(user, &say);
+          toast(say);
         }
         if ((pick == 1 || pick == 2) && !user.empty())
           launcher::yglobby::friend_action(user, pick == 2, [](const std::wstring& say) { if (g_window) PostMessageW(g_window, WM_APP + 3, 0, (LPARAM)new std::wstring(say)); });
@@ -920,7 +951,11 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       if (!IsRectEmpty(&g_tag_rect) && launcher::yglobby::tag_animating() && tag_should_move()) { SetTimer(w, kTagTimer, 50, nullptr); InvalidateRect(w, &g_tag_rect, FALSE); }
       break;
     case WM_TIMER:
-      if (wp == kPressTimer) { if (press_depth() <= 0) KillTimer(w, wp); InvalidateRect(w, nullptr, FALSE); return 0; }
+      if (wp == kPressTimer) {
+        if (g_press_held && !g_press_script && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) press_release();
+        if (!g_press_held && press_depth() <= 0) KillTimer(w, wp);
+        InvalidateRect(w, nullptr, FALSE); return 0;
+      }
       if (wp == kTagTimer) { if (tag_should_move()) InvalidateRect(w, &g_tag_rect, FALSE); else KillTimer(w, wp); return 0; }
       KillTimer(w, wp); InvalidateRect(w, nullptr, FALSE); return 0;
     case WM_APP + 1: InvalidateRect(w, nullptr, FALSE); return 0;   // the lobby's worker learned something
@@ -957,7 +992,11 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       for (int i = (int)g_hits.size() - 1; i >= 0; --i) if (PtInRect(&g_hits[i].r, p)) {
         const int pa = g_hits[i].act, pg = g_hits[i].arg;
         g_press_act = pa; g_press_arg = pg; g_press_held = true; g_press_t0 = GetTickCount64();
-        SetCapture(w); InvalidateRect(w, nullptr, FALSE); UpdateWindow(w);   // it shows going down before what it opens
+        // No mouse capture (player report 11-30: Create room did nothing): a menu the button opens needs the mouse.
+        // The press lets go on the button-up, or on its timer once the button is no longer down.
+        g_press_script = (wp & 0x4000) != 0;
+        SetTimer(w, kPressTimer, 15, nullptr);
+        InvalidateRect(w, nullptr, FALSE); UpdateWindow(w);   // it shows going down before what it opens
         act(pa, pg);
         if (!(wp & 0x4000) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) { press_release(); if (GetCapture() == w) ReleaseCapture(); }   // a menu took the release
         InvalidateRect(w, nullptr, FALSE);
@@ -994,7 +1033,7 @@ void show() {
     g_code = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, g_window, nullptr, GetModuleHandleW(nullptr), nullptr);
     g_search = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, g_window, nullptr, GetModuleHandleW(nullptr), nullptr);
     for (HWND e : {g_code, g_search}) SendMessageW(e, WM_SETFONT, (WPARAM)g_f13, FALSE);
-    SendMessageW(g_code, EM_SETCUEBANNER, TRUE, (LPARAM)L10(L"Room code").c_str()); SendMessageW(g_code, EM_LIMITTEXT, 16, 0);
+    SendMessageW(g_code, EM_SETCUEBANNER, TRUE, (LPARAM)L10(L"Code or name").c_str()); SendMessageW(g_code, EM_LIMITTEXT, 16, 0);
     SetWindowSubclass(g_code, [](HWND e, UINT m, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) -> LRESULT {
       // the launcher's dialog loop keeps Enter for itself unless the box asks for it
       if (m == WM_GETDLGCODE && lp && ((MSG*)lp)->message == WM_KEYDOWN && ((MSG*)lp)->wParam == VK_RETURN) return DLGC_WANTALLKEYS;

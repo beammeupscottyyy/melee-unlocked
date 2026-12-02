@@ -242,11 +242,28 @@ int main(int argc, char** argv) {
     CHECK(parse_request("garbage\r\n\r\n", r) == -1);
   }
   Fake f;
-  // An older launcher may refuse best-effort match hints. Neither edge consumes a ticket.
+  // Match hints are taken (an open match ends "Searching ..." on the player list, searching_now). Neither edge
+  // consumes a ticket.
   for (bool open : {true, false, true, false}) {
     const json hint = call(f, post(json{{"type", "matchState"}, {"open", open}}.dump()));
-    CHECK(hint["ok"] == false && hint["code"] == "unsupported");
+    CHECK(hint["ok"] == true);
     CHECK(f.last_ticket.empty());
+  }
+  // A queue's ticket says what this player searches; a room's ticket does not.
+  call(f, post(json{{"type", "mpTicket"}, {"ranked", true}, {"players", 2}}.dump()));
+  CHECK(searching_now() == "Ranked");
+  call(f, post(json{{"type", "matchState"}, {"open", true}}.dump()));
+  CHECK(searching_now().empty());
+  call(f, post(json{{"type", "mpTicket"}, {"players", 4}, {"mode", "teams"}}.dump()));
+  CHECK(searching_now() == "Doubles");
+  call(f, post(json{{"type", "matchState"}, {"open", true}}.dump()));
+  call(f, post(json{{"type", "mpTicket"}, {"room", "abcdefabcdef"}}.dump()));
+  CHECK(searching_now().empty());
+  f.last_ticket.clear();   // the checks below start from no ticket, as before
+  // muResolve: no resolver answers an empty code, never an error.
+  {
+    const json r = call(f, post(json{{"type", "muResolve"}, {"text", "GKP"}}.dump()));
+    CHECK(r["ok"] == true && r["result"]["code"] == "");
   }
   // Refusals: wrong token, browser origin, another host name, wrong path.
   {

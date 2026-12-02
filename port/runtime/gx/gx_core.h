@@ -657,7 +657,26 @@ inline bool lightweight_background(const LightweightFilter& e, const Frame& f, c
   if (d.stage_map == kStageMapGrid) return false;
   // Scenery the game itself names (Whispy, Fountain of Dreams' trees, Yoshi's Story's clouds): off
   // whatever its depth, which on those stages is the fighters' own.
-  if (e.backdrop_off && e.have_fighters && d.stage_map != 0xFF && (d.stage_map & 0x80) && lightweight_world_draw(e, d)) return true;
+  if (e.backdrop_off && e.have_fighters && d.stage_map != 0xFF && (d.stage_map & 0x80) && lightweight_world_draw(e, d)) {
+    // But a platform the game files with that scenery stays (1.0.51, a player: Fountain of Dreams' side platforms
+    // vanished at level 2): a flat, wide piece that reaches the fighters' depth. Trees and pillars are tall.
+    const Vertex* pv = d.first_vertex + (size_t)d.vertex_count <= f.vertices.size() ? f.vertices.data() + d.first_vertex : nullptr;
+    if (!pv || d.owner_player != 0xFF || d.skinned || d.vertex_count == 0 || d.vertex_count > 64) return true;
+    float plo[3] = {1e30f, 1e30f, 1e30f}, phi[3] = {-1e30f, -1e30f, -1e30f};
+    for (uint32_t i = 0; i < d.vertex_count; ++i) {
+      const int row = (int)(pv[i].posmtx & 0x3F);
+      if (row + 2 >= 64) return true;
+      const float* m = &d.posMatrices[row * 4];
+      for (int r = 0; r < 3; ++r) {
+        const float c = m[r * 4] * pv[i].pos[0] + m[r * 4 + 1] * pv[i].pos[1] + m[r * 4 + 2] * pv[i].pos[2] + m[r * 4 + 3];
+        if (!std::isfinite(c)) return true;
+        plo[r] = std::min(plo[r], c); phi[r] = std::max(phi[r], c);
+      }
+    }
+    const float wide = phi[0] - plo[0], tall = phi[1] - plo[1];
+    const bool on_plane = phi[2] >= e.fighter_far - 8.0f && plo[2] <= e.fighter_far + 30.0f;
+    return !(on_plane && wide >= 12.0f && tall <= wide * 0.5f && tall <= 20.0f);
+  }
   if (!e.backdrop_off || !e.have_fighters || d.owner_player != 0xFF || d.skinned || !lightweight_world_draw(e, d)) return false;
   // The frame's own vertices: a stage piece is rigid, so the sub-frame solver never rewrites them.
   const Vertex* v = d.first_vertex + (size_t)d.vertex_count <= f.vertices.size() ? f.vertices.data() + d.first_vertex : nullptr;

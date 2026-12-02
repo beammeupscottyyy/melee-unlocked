@@ -1209,7 +1209,7 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
         input[port][2] = gm_801A36C0((u8) port);
     }
     buttons = mn_80229624(4);
-    if (lobby_test_press()) buttons = MenuInput_Confirm;
+    if (lobby_test_press()) buttons = MenuInput_XButton;   /* X on Friends opens the Lobbies page */
     if (lobby_think(gp, buttons)) return;
     if (yg_wait_slot >= 0) {
         /* A YouGame row was picked before YouGame was connected: look again about once a second and

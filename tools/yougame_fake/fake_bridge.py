@@ -5,7 +5,7 @@ site only through its signed-in browser view, so a hidden run on this PC talks t
 
     py -3.12 tools/yougame_fake/fake_bridge.py --site http://127.0.0.1:PORT --players 6
 Prints one line per player, "BRIDGE <url> <token> <name> <code>", then serves until stdin closes.
-Answers: hello, mpCode, mpRank, mpRoom, mpTicket, mpFriend hold (the Friends lobby's room, "seats" passed on in
+Answers: hello, muResolve (the launcher's names: every stand-in player's name and short code), mpCode, mpRank, mpRoom, mpTicket, mpFriend hold (the Friends lobby's room, "seats" passed on in
 its lobby), matchState and gameState; anything else is refused as unsupported (the invite picker, directOpen).
 SPDX-License-Identifier: GPL-2.0-or-later
 """
@@ -19,6 +19,23 @@ import urllib.error
 import urllib.request
 
 ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'
+PLAYERS = []   # every stand-in player, for muResolve
+
+
+def fold(s):
+    return ''.join(c for c in s.upper() if c.isascii() and c.isalnum())
+
+
+def short_code(code):
+    """port/runtime/hle/lobby_code.h short_code: FNV-1a over the code's letters and digits, three of 32."""
+    a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    h, any_ = 2166136261, False
+    for c in fold(code):
+        h ^= ord(c); h = (h * 16777619) & 0xFFFFFFFF; any_ = True
+    if not any_: return ''
+    out = ''
+    for _ in range(3): out += a[h % 32]; h //= 32
+    return out
 
 
 def site_call(site, method, path, body=None, token=None):
@@ -61,6 +78,16 @@ class Player:
         base = {'slug': 'melee-unlocked', 'player_id': self.id, 'name': self.name, 'anonymous': False, 'links': False}
         if t == 'hello':
             return {'ok': True, 'result': {'player': {'id': self.id, 'name': self.name}, 'nameShared': True}}
+        if t == 'muResolve':
+            # launcher_yglobby resolve_name: a code as it is; a short code is a lobby (its creator's code); a name a player
+            typed = q.get('text', '')
+            if '#' in typed: return {'ok': True, 'result': {'code': typed, 'lobby': False}}
+            f = fold(typed)
+            for p in PLAYERS:
+                if len(f) == 3 and short_code(p.code) == f: return {'ok': True, 'result': {'code': p.code, 'lobby': True}}
+            for p in PLAYERS:
+                if fold(p.name) == f: return {'ok': True, 'result': {'code': p.code, 'lobby': False}}
+            return {'ok': True, 'result': {'code': '', 'lobby': False}}
         if t == 'mpCode':
             return {'ok': True, 'result': {'code': self.code, 'account': self.id}}
         if t == 'mpRank':
@@ -133,6 +160,7 @@ def main():
     a = ap.parse_args()
     for i in range(a.players):
         p = Player(a.site, f'user{i + 1}@example.test')
+        PLAYERS.append(p)
         print(f'BRIDGE {serve(p)} {p.token} {p.name} {p.code}', flush=True)
     sys.stdin.read()
 

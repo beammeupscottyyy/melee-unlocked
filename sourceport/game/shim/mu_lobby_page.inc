@@ -24,6 +24,7 @@ static void lobby_panel_unfold(void);
 static void r1_free(void);
 static void r1_frame(int row);
 static int lobby_style(void);
+static int lobby_party_focus = -1;   /* the party's "+" under the cursor (lobby_think), -1 on the list */
 
 const unsigned char* mu_lobby_page_art(int index)   /* mu_menu_label.c: rows 0-3, 4 the Create row */
 {
@@ -104,6 +105,7 @@ static void lobbies_page_close(void)
     }
     lobby_panel_unfold();
     lobby_page = 0;
+    lobby_party_focus = -1;
     lobby_flat_reset();
     lobby_n = 0;
     memset(lobby_name, 0, sizeof lobby_name);
@@ -114,9 +116,22 @@ static const char* lobby_row_words(int option)
 {
     if (!lobby_page) return NULL;
     if (option >= MU_SLP_OPT_LOBBY0 && option < MU_SLP_OPT_LOBBY0 + lobby_n)
-        return lobby_style() == 0 ? "A: Join with your party     X: Create a lobby" : lobby_line[option - MU_SLP_OPT_LOBBY0];
+        return lobby_style() == 0 ? "A: Join     X: Create a lobby     Right: Invite friends" : lobby_line[option - MU_SLP_OPT_LOBBY0];
+    if (option == MU_SLP_OPT_FRIENDS && lobby_style() == 0) return "A: Create a lobby     Right: Invite friends";
     if (option == MU_SLP_OPT_FRIENDS) return lobby_n ? "Make your own lobby." : "No lobbies yet. Make your own.";
     return NULL;
+}
+
+/* The party's open places ("+") take the cursor (owner 11-30: "select the party and + buttons to invite my friends"):
+ * Right from the list moves onto the first "+", Left and Right step between them, Left from the first or B goes back
+ * to the list, A invites: the Create path (the Friends lobby, whose YouGame picker invites them). -1: on the list. */
+static int r1_party_open(void);
+static void lobby_party_focus_set(int focus)
+{
+    extern int r1_dirty_mark(void);
+    lobby_party_focus = focus;
+    r1_dirty_mark();
+    OSReport("online menu: Lobbies page: party cursor %d\n", focus);
 }
 
 /* From the menu's input, before everything else; 1 when this frame was the page's. */
@@ -124,9 +139,59 @@ static int lobby_think(HSD_GObj* gp, u32 buttons)
 {
     const int row = mn_804A04F0.hovered_selection;
     int row_create = 0;
+    {   /* MELEE_TEST_LP_PRESS=<frames>:<keys> (hidden runs): after the page has shown that many frames, one key a
+         * frame: R right, L left, A confirm, B back, U up, D down. */
+        static int test_at = -1, test_frames;
+        static const char* test_keys;
+        if (lobby_page && test_at != -2) {
+            if (test_at == -1) {
+                const char* v = mu_test_getenv("MELEE_TEST_LP_PRESS");
+                test_at = -2;
+                if (v != NULL) { test_at = 0; for (; *v >= '0' && *v <= '9'; ++v) test_at = test_at * 10 + (*v - '0'); test_keys = *v == ':' ? v + 1 : ""; }
+            }
+            if (test_at >= 0 && ++test_frames >= test_at && (test_frames - test_at) % 20 == 0 && test_keys != NULL && *test_keys) {
+                const char k = *test_keys++;
+                buttons = k == 'R' ? MenuInput_Right : k == 'L' ? MenuInput_Left : k == 'A' ? MenuInput_Confirm :
+                          k == 'B' ? MenuInput_Back : k == 'U' ? MenuInput_Up : k == 'D' ? MenuInput_Down : 0;
+                OSReport("online menu: test: Lobbies page key %c\n", k);
+            }
+        }
+    }
+    if (lobby_page && lobby_party_focus >= 0 && mn_804A04F0.cur_menu == MENU_KIND_8) {
+        const int open = r1_party_open();
+        if (open <= 0) { lobby_party_focus_set(-1); return 1; }
+        if (lobby_party_focus >= open) lobby_party_focus_set(open - 1);
+        if ((buttons & MenuInput_Back) || ((buttons & MenuInput_Left) && lobby_party_focus == 0)) {
+            lobby_party_focus_set(-1);
+            sfxBack();
+            return 1;
+        }
+        if (buttons & MenuInput_Left) { lobby_party_focus_set(lobby_party_focus - 1); sfxMove(); return 1; }
+        if (buttons & MenuInput_Right) { if (lobby_party_focus + 1 < open) { lobby_party_focus_set(lobby_party_focus + 1); sfxMove(); } return 1; }
+        if ((buttons & MenuInput_Confirm) && mn_804D6BC8.cooldown == 0) {
+            /* The party's "+": the YouGame Friends select by code (host 0x6A), this player's lobby open on their code */
+            u8 op = 0x6A, ok = 0;
+            unsigned int got = 0;
+            OSReport("online menu: Lobbies page: invite from the party\n");
+            lobby_party_focus = -1;
+            mu_slippi_cmd(CMD_YOUGAME_MENU, &op, 1, &ok, 1, &got);
+            mn_804D6BC8.cooldown = 30;
+            if (got == 1 && ok) { sfxForward(); pages_notice_show("Opening your lobby..."); lobby_pick_frames = 1; }
+            else sfxBack();
+            return 1;
+        } else {
+            return 1;   /* up, down and the rest stay on the party */
+        }
+    } else if (lobby_page && (buttons & MenuInput_Right) && !(buttons & (MenuInput_Confirm | MenuInput_Back)) &&
+               mn_804A04F0.cur_menu == MENU_KIND_8 && lobby_style() == 0 && r1_party_open() > 0) {
+        lobby_party_focus_set(0);
+        sfxMove();
+        return 1;
+    }
     (void) gp;
     if (!lobby_page) {
-        if ((buttons & MenuInput_Confirm) && mn_804A04F0.cur_menu == MENU_KIND_8 && split_layout() && !slippi_submenu &&
+        /* X on the Friends row (owner 12-01: Friends is YouGame Friends again, as it was; the lobbies are their own page) */
+        if ((buttons & MenuInput_XButton) && mn_804A04F0.cur_menu == MENU_KIND_8 && split_layout() && !slippi_submenu &&
             mu_slippi_menu_option(row) == MU_SLP_OPT_FRIENDS && (yg_flags & YG_ROWS_OPEN) && !split_friends() &&
             mn_804D6BC8.cooldown == 0) {
             lobby_page = 1;
@@ -155,7 +220,7 @@ static int lobby_think(HSD_GObj* gp, u32 buttons)
         slp.force_clear = 1;
         return 1;
     }
-    if ((buttons & MenuInput_XButton) && mn_804D6BC8.cooldown == 0) buttons = MenuInput_Confirm, row_create = 1;
+    if (!row_create && (buttons & MenuInput_XButton) && mn_804D6BC8.cooldown == 0) buttons = MenuInput_Confirm, row_create = 1;
     if (buttons & MenuInput_Confirm) {
         const int option = row_create ? MU_SLP_OPT_FRIENDS : mu_slippi_menu_option(row);
         if (option >= MU_SLP_OPT_LOBBY0 && option < MU_SLP_OPT_LOBBY0 + lobby_n) {
@@ -280,9 +345,11 @@ static void lobby_desc_frame(MainMenuData* data, int row)
         card_frame(row);
     }
     lobby_rows_place(data);
-    if (lobby_desc_text != NULL && row == lobby_desc_row) return;
-    lobby_desc_free();
-    words = lobby_row_words(mu_slippi_menu_option(row));
+    if (lobby_desc_text != NULL && row + (lobby_party_focus + 1) * 256 == lobby_desc_row) return;
+    if (lobby_desc_row >= 0 && (lobby_desc_row & 255) != row) lobby_desc_free();   /* another row: as before */
+    if (lobby_desc_text != NULL) HSD_SisLib_803A5CC4(lobby_desc_text);
+    lobby_desc_text = NULL;
+    words = lobby_party_focus >= 0 ? "A: Invite friends     B: Back to the lobbies" : lobby_row_words(mu_slippi_menu_option(row));
     if (words == NULL) return;
     lobby_desc_text = HSD_SisLib_803A6754(0, mn_804D6BB4);
     if (lobby_desc_text == NULL) return;
@@ -314,7 +381,7 @@ static void lobby_desc_frame(MainMenuData* data, int row)
         lobby_desc_text->x34.y = v[4];
         HSD_SisLib_803A6B98(lobby_desc_text, v[1], v[2], words);
     }
-    lobby_desc_row = row;
+    lobby_desc_row = row + (lobby_party_focus + 1) * 256;
 }
 
 /* ---- the card (owner's pick R8): the hovered lobby on the online menu's own glass card, right of the plates. Its
@@ -512,11 +579,13 @@ enum { R1_FRIENDS = 8 };
 static struct {
     u8 host, seat_char[CARD_SEATS];
     int seats, have, size;
-    char mode[24];
+    char mode[24], code[4];   /* code: its short code (host 0x69), "" unknown */
 } r1_row[LOBBY_ROWS];
+static char r1_own_code[4];   /* this player's own lobby's short code */
 static struct { u8 who; char name[16], status[16]; } r1_friend[R1_FRIENDS];
 static int r1_friends, r1_party;
 static u8 r1_party_char[CARD_PARTY];
+static char r1_party_name[CARD_PARTY][16];
 static HSD_Text *r1_text, *r1_rtext;
 static int r1_row_shown = -2, r1_dirty = 1;
 /* <px per menu unit>, <picture centre x>, <centre y>, <letters' size>, <label margin texels>, <party x px>, <style> */
@@ -577,6 +646,8 @@ static float r1_friends_top(void)
     const int open = r1_party < CARD_PARTY ? (CARD_PARTY - r1_party < 2 ? CARD_PARTY - r1_party : 2) : 0;
     return flat_k[1] + (float) ((r1_party + open - 1) / 4) * 64.0f;
 }
+static int r1_party_open(void) { return r1_party < CARD_PARTY ? (CARD_PARTY - r1_party < 2 ? CARD_PARTY - r1_party : 2) : 0; }
+int r1_dirty_mark(void) { r1_dirty = 1; return 0; }
 static float r1_plate_left(void) { return flat_k[0] - 303.0f * flat_k[3]; }
 static float r1_plate_right(void) { return flat_k[0] + 303.0f * flat_k[3]; }
 
@@ -598,10 +669,23 @@ static void r1_fetch(void)
         /* the mode's first word ("Doubles  3 of 4  Friends" -> "Doubles") */
         for (m = card.mode, j = 0; *m && *m != ',' && !(m[0] == ' ' && m[1] == ' ') && j < 23; ++m) r1_row[i].mode[j++] = *m;
         r1_row[i].mode[j] = 0;
+        {
+            u8 ask[2] = { 0x69, (u8) i };
+            unsigned int n3 = 0;
+            memset(r1_row[i].code, 0, sizeof r1_row[i].code);
+            if (mu_slippi_cmd(CMD_YOUGAME_MENU, ask, 2, (u8*) r1_row[i].code, 3, &n3) != 0 || n3 != 3) r1_row[i].code[0] = 0;
+        }
+    }
+    {
+        u8 ask[2] = { 0x69, 0xFF };
+        unsigned int n3 = 0;
+        memset(r1_own_code, 0, sizeof r1_own_code);
+        if (mu_slippi_cmd(CMD_YOUGAME_MENU, ask, 2, (u8*) r1_own_code, 3, &n3) != 0 || n3 != 3) r1_own_code[0] = 0;
+        { static int told; if (told < 3) { ++told; OSReport("online menu: Lobbies page: own code %u bytes\n", n3); } }
     }
     card_fetch(0xFF);
     r1_party = card.party;
-    for (i = 0; i < card.party; ++i) r1_party_char[i] = card.party_char[i];
+    for (i = 0; i < card.party; ++i) { r1_party_char[i] = card.party_char[i]; memcpy(r1_party_name[i], card.party_name[i], 16); r1_party_name[i][15] = 0; }
     card_row = -1;
     if (card_text != NULL) { HSD_SisLib_803A5CC4(card_text); card_text = NULL; }
     r1_friends = 0;
@@ -676,7 +760,16 @@ static void r1_draw(void* object)
             r1_icon(r1_party_char[i], bx + 4.0f, by + 4.0f, side - 8.0f, z);
             r1_frame_box(bx, by, side, 3.0f, r1_port[i], z);
         }
-        for (i = 0; i < open; ++i) r1_frame_box(px + ((r1_party + i) % 4) * step, py + ((r1_party + i) / 4) * step, side, 2.0f, open_line, z);
+        for (i = 0; i < open; ++i) {
+            const float bx = px + ((r1_party + i) % 4) * step, by = py + ((r1_party + i) / 4) * step;
+            if (i == lobby_party_focus) {   /* the cursor: the menu's own gold, filled under the "+" */
+                const GXColor fill = { 255, 206, 60, 255 }, ring = { 255, 240, 170, 255 };
+                r1_fill(r1_x(bx), r1_y(by), side / r1_k[0], side / r1_k[0], fill, z);
+                r1_frame_box(bx - 3.0f, by - 3.0f, side + 6.0f, 3.0f, ring, z);
+            } else {
+                r1_frame_box(bx, by, side, 2.0f, open_line, z);
+            }
+        }
     }
     for (i = 0; i < r1_friends; ++i)
         r1_icon(r1_friend[i].who, r1_k[5] + 2.0f, r1_friends_top() + 82.0f + i * 52.0f, 36.0f, z);
@@ -773,6 +866,10 @@ static void r1_frame(int row)
         {
             int k = 0;
             const char* m = r1_row[i].mode;
+            if (r1_row[i].code[0]) {   /* its short code first (owner 12-01: the code people type to join) */
+                words[k++] = r1_row[i].code[0]; words[k++] = r1_row[i].code[1]; words[k++] = r1_row[i].code[2];
+                words[k++] = ' '; words[k++] = ' ';
+            }
             if (strcmp(r1_row[i].mode, lobby_name[i]) != 0) {   /* a lobby named for its mode says it once */
                 while (*m && k < 24) words[k++] = *m++;
                 words[k++] = ' ';
@@ -787,12 +884,23 @@ static void r1_frame(int row)
         const float px = r1_k[5], py = flat_k[1] - 46.0f;
         r1_count(words, "PARTY ", r1_party, CARD_PARTY);
         r1_put(r1_text, px, py - 52.0f, 1.5f, words, &gold);
+        if (r1_own_code[0]) {   /* your lobby's code, right of PARTY: what friends type to join you */
+            char own[16] = "CODE ";
+            own[5] = r1_own_code[0]; own[6] = r1_own_code[1]; own[7] = r1_own_code[2]; own[8] = 0;
+            r1_put(r1_rtext, px + 4 * 64.0f - 8.0f, py - 46.0f, 1.1f, own, &white);
+        }
         for (j = 0; j < r1_party; ++j)   /* a member with no fighter known yet (this player, before a game): their box says so */
-            if (r1_party_char[j] == 0xFF) r1_put(r1_text, px + (j % 4) * 64.0f + 12.0f, py + (j / 4) * 64.0f - 7.0f, 0.6f, "YOU", &white);
+            if (r1_party_char[j] == 0xFF) {
+                char who[5];
+                int k;
+                for (k = 0; k < 4 && r1_party_name[j][k]; ++k) who[k] = r1_party_name[j][k];
+                who[k] = 0;
+                r1_put(r1_text, px + (j % 4) * 64.0f + 12.0f, py + (j / 4) * 64.0f - 7.0f, 0.6f, r1_party == 1 || !who[0] ? "YOU" : who, &white);
+            }
         {
             static const char plus[] = { (char) 0x81, (char) 0x7B, 0 };
             const int open = r1_party < CARD_PARTY ? (CARD_PARTY - r1_party < 2 ? CARD_PARTY - r1_party : 2) : 0;
-            for (j = 0; j < open; ++j) r1_put(r1_text, px + ((r1_party + j) % 4) * 64.0f + 17.0f, py + ((r1_party + j) / 4) * 64.0f + 2.0f, 1.2f, plus, &white);
+            for (j = 0; j < open; ++j) r1_put(r1_text, px + ((r1_party + j) % 4) * 64.0f + 17.0f, py + ((r1_party + j) / 4) * 64.0f + 2.0f, 1.2f, plus, j == lobby_party_focus ? &ink_dark : &white);
         }
     }
     /* the friends */

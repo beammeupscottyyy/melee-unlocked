@@ -54,6 +54,8 @@ struct Session {
   // Signed in through the YouGame app (sign_in_app): who the app's player is, as the app said. The session
   // is the app's; this launcher can make no request with it (the game asks the app itself).
   bool app = false;
+  // Signed in by code (OAuth device code, owner 11-30): requests carry its token (token_site). Same route as web.
+  bool token = false;
   std::string user_id, name, code;
 };
 std::wstring g_web_base;   // the browser view's folder; each YouGame site has its own under it
@@ -75,6 +77,9 @@ Allowed g_listed_older;             // this build not listed: the newest listed 
 Allowed g_behind;                    // the release to offer, version empty when none
 std::function<std::string(const Allowed&, const std::string&)> g_restart_older;
 std::function<void()> g_open_connect;   // muOpenConnect (set_open_connect)
+std::function<std::string(const std::string&, bool*)> g_resolve;   // muResolve (set_resolve)
+std::string g_search_label;   // searching_now(): the queue of the last search ticket
+ULONGLONG g_search_at = 0;
 std::deque<std::string> g_tokens;   // newest first; a few, so a game still running keeps its own
 uint16_t g_port = 0;
 std::atomic<bool> g_bridge_up{false};
@@ -257,6 +262,195 @@ Reply web_site(const Env& e, const std::string& method, const std::string& path,
   return Reply{r.status, r.body};
 }
 
+// ---- sign-in by code (launcher_yougame.h)
+std::mutex g_token_mx;
+std::function<std::string(bool)> g_token_source;
+void set_token_source_impl(std::function<std::string(bool)> source) { std::lock_guard<std::mutex> lock(g_token_mx); g_token_source = std::move(source); }
+std::string current_token(bool force) {
+  std::function<std::string(bool)> f;
+  { std::lock_guard<std::mutex> lock(g_token_mx); f = g_token_source; }
+  return f ? f(force) : std::string();
+}
+// A request with the code sign-in's token. 401: the token is renewed once; still 401, the sign-in has ended.
+Reply token_site(const Env& e, const std::string& method, const std::string& path, const std::string& body) {
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const std::string t = current_token(attempt == 1);
+    if (t.empty()) break;
+    std::vector<std::string> h = {"Authorization: Bearer " + t, "Accept: application/json"};
+    if (!body.empty()) h.push_back("Content-Type: application/json");
+    const Reply r = http(method, e.site + path, h, body);
+    if (r.status == 0) throw std::runtime_error("|YouGame is not answering. Check your connection.");
+    if (r.status != 401) return r;
+  }
+  bool was;
+  { std::lock_guard<std::mutex> lock(g_mutex); was = g_session.token && !g_session.web; if (was) g_session = Session{}; }
+  if (was) { g_expired = true; changed(); }
+  throw std::runtime_error("signed_out|Connect YouGame in the launcher to play YouGame modes.");
+}
+
+bool resume_token_impl(std::string* why) {
+  std::string local;
+  if (!why) why = &local;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_session.web || g_session.token) { *why = "already connected"; return false; }
+  }
+  if (current_token(false).empty()) { *why = "no saved sign-in by code"; return false; }
+  Env e;
+  { std::lock_guard<std::mutex> lock(g_mutex); e = effective_env(g_env); }
+  Reply r;
+  try { r = token_site(e, "GET", "/api/multiplayer/code", ""); } catch (const std::exception& x) { *why = x.what(); return false; }
+  const json j = parse_or_empty(r.body);
+  if (r.status != 200 || !j.is_object() || !j.count("code") || !j["code"].is_string()) {
+    *why = "YouGame answered " + std::to_string(r.status) + " to the sign-in by code";
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_session.web || g_session.token) return true;
+    g_session = Session{};   // a code sign-in replaces an account only borrowed from the YouGame app
+    g_session.token = true;
+    g_session.code = j["code"];
+    g_session.user_id = j.value("account", std::string());
+    g_session.name = string_or_empty(j, "name");
+  }
+  changed();
+  return true;
+}
+
+// The portable code flow (Linux). The refresh token lives in a file only this user can read.
+namespace codeflow {
+std::mutex mx;
+std::string client, device_code, refresh, access;
+std::chrono::steady_clock::time_point access_until{}, code_until{};
+int interval_s = 5;
+bool loaded = false;
+std::string form_part(const std::string& v) {
+  static const char* hexd = "0123456789ABCDEF";
+  std::string o;
+  for (unsigned char c : v) {
+    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o += (char)c;
+    else { o += '%'; o += hexd[c >> 4]; o += hexd[c & 15]; }
+  }
+  return o;
+}
+std::filesystem::path file() {
+#ifdef _WIN32
+  return {};
+#else
+  const char* xdg = std::getenv("XDG_CONFIG_HOME");
+  const char* home = std::getenv("HOME");
+  std::filesystem::path base = xdg && *xdg ? std::filesystem::path(xdg) : std::filesystem::path(home ? home : ".") / ".config";
+  return base / "melee-unlocked" / "yougame-signin";
+#endif
+}
+void save(const std::string& r) {
+  const auto f = file();
+  if (f.empty()) return;
+  std::error_code ec;
+  if (r.empty()) { std::filesystem::remove(f, ec); return; }
+  std::filesystem::create_directories(f.parent_path(), ec);
+  { std::ofstream o(f, std::ios::binary | std::ios::trunc); o << r; }
+  std::filesystem::permissions(f, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace, ec);
+}
+std::string site_base() { Env e; { std::lock_guard<std::mutex> lock(g_mutex); e = effective_env(g_env); } return e.site; }
+Reply post(const std::string& path, const std::string& form) {
+  return http("POST", site_base() + path, {"Content-Type: application/x-www-form-urlencoded", "Accept: application/json"}, form);
+}
+std::string client_id() {
+  if (!client.empty()) return client;
+  const Reply r = http("GET", site_base() + "/oauth/game-client?game=melee-unlocked", {"Accept: application/json"}, "");
+  client = parse_or_empty(r.body).value("client_id", std::string());
+  return client;
+}
+void take(const json& t) {
+  const std::string a = t.value("access_token", std::string()), r = t.value("refresh_token", std::string());
+  if (!r.empty()) { refresh = r; save(r); }
+  access = a;
+  access_until = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(60, t.value("expires_in", 3600)) - 60);
+}
+std::string token(bool force) {
+  std::lock_guard<std::mutex> lock(mx);
+  if (!loaded) {
+    loaded = true;
+    std::ifstream in(file(), std::ios::binary);
+    std::getline(in, refresh);
+  }
+  if (!force && !access.empty() && std::chrono::steady_clock::now() < access_until) return access;
+  if (refresh.empty()) return {};
+  try {
+    const std::string id = client_id();
+    if (id.empty()) return {};
+    const Reply r = post("/oauth/token", "grant_type=refresh_token&refresh_token=" + form_part(refresh) + "&client_id=" + form_part(id));
+    const json t = parse_or_empty(r.body);
+    if (r.status == 200 && t.is_object() && t.count("access_token")) { take(t); return access; }
+    if (r.status == 400 && t.value("error", std::string()) == "invalid_grant") { refresh.clear(); access.clear(); save({}); }
+  } catch (...) {}
+  return {};
+}
+}  // namespace codeflow
+
+CodePrompt code_start_impl() {
+  CodePrompt p;
+  try {
+    std::lock_guard<std::mutex> lock(codeflow::mx);
+    const std::string id = codeflow::client_id();
+    if (id.empty()) { p.error = "YouGame did not answer (no game client)"; return p; }
+    const Reply r = codeflow::post("/oauth/device_authorization",
+        "client_id=" + codeflow::form_part(id) + "&scope=player&device_label=" + codeflow::form_part("Melee Unlocked launcher"));
+    const json a = parse_or_empty(r.body);
+    if (r.status != 200 || !a.is_object()) { p.error = "YouGame answered " + std::to_string(r.status); return p; }
+    codeflow::device_code = a.value("device_code", std::string());
+    codeflow::interval_s = std::max(2, a.value("interval", 5));
+    codeflow::code_until = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(60, a.value("expires_in", 600)));
+    p.user_code = a.value("user_code", std::string());
+    p.link = a.value("verification_uri_complete", a.value("verification_uri", std::string()));
+    p.ok = !codeflow::device_code.empty() && !p.user_code.empty();
+    if (!p.ok) p.error = "YouGame gave no code";
+  } catch (const std::exception& x) { p.error = x.what(); }
+  return p;
+}
+bool code_wait_impl(std::string* why) {
+  std::string local;
+  if (!why) why = &local;
+  for (;;) {
+    std::string dc, id;
+    int wait_s;
+    {
+      std::lock_guard<std::mutex> lock(codeflow::mx);
+      if (codeflow::device_code.empty()) { *why = "no code started"; return false; }
+      if (std::chrono::steady_clock::now() > codeflow::code_until) { *why = "the code ran out: start again"; codeflow::device_code.clear(); return false; }
+      dc = codeflow::device_code; id = codeflow::client; wait_s = codeflow::interval_s;
+    }
+    std::this_thread::sleep_for(std::chrono::seconds(wait_s));
+    Reply r;
+    try {
+      r = codeflow::post("/oauth/token", "grant_type=" + codeflow::form_part("urn:ietf:params:oauth:grant-type:device_code") +
+                                            "&device_code=" + codeflow::form_part(dc) + "&client_id=" + codeflow::form_part(id));
+    } catch (...) { continue; }
+    const json t = parse_or_empty(r.body);
+    if (r.status == 200 && t.is_object() && t.count("access_token")) {
+      { std::lock_guard<std::mutex> lock(codeflow::mx); codeflow::take(t); codeflow::device_code.clear(); codeflow::loaded = true; }
+      set_token_source_impl([](bool force) { return codeflow::token(force); });
+      return resume_token_impl(why) || [&] { std::lock_guard<std::mutex> lock(g_mutex); return g_session.token; }();
+    }
+    const std::string err = t.is_object() ? t.value("error", std::string()) : std::string();
+    if (err == "authorization_pending") continue;
+    if (err == "slow_down") { std::lock_guard<std::mutex> lock(codeflow::mx); codeflow::interval_s += 5; continue; }
+    *why = err.empty() ? "YouGame answered " + std::to_string(r.status) : "YouGame said " + err;
+    std::lock_guard<std::mutex> lock(codeflow::mx);
+    codeflow::device_code.clear();
+    return false;
+  }
+}
+void code_forget_impl() {
+  std::lock_guard<std::mutex> lock(codeflow::mx);
+  codeflow::refresh.clear(); codeflow::access.clear(); codeflow::save({});
+}
+// Linux: the code flow's saved sign-in is the token source from the start.
+void use_codeflow_source_impl() { set_token_source_impl([](bool force) { return codeflow::token(force); }); }
+
 Reply site(const std::string& method, const std::string& path, const std::string& body) {
   Session s;
   Env e;
@@ -265,6 +459,7 @@ Reply site(const std::string& method, const std::string& path, const std::string
     s = g_session;
     e = effective_env(g_env);
   }
+  if (s.token && !s.web) return token_site(e, method, path, body);
   if (!s.web) throw std::runtime_error("signed_out|Connect YouGame in the launcher to play YouGame modes.");
   return web_site(e, method, path, body);
 }
@@ -339,6 +534,11 @@ Backend real_backend() {
     if (!handler) return false;
     handler();
     return true;
+  };
+  b.resolve = [](const std::string& typed, bool* lobby) {
+    std::function<std::string(const std::string&, bool*)> handler;
+    { std::lock_guard<std::mutex> lock(g_mutex); handler = g_resolve; }
+    return handler ? handler(typed, lobby) : std::string();
   };
   b.player_id = [] { std::lock_guard<std::mutex> lock(g_mutex); return g_session.user_id; };
   b.code = [] {
@@ -428,6 +628,14 @@ json error_json(const std::string& code_and_message) {
 
 }  // namespace
 
+// The sign-in by code's public face (launcher_yougame.h).
+void set_token_source(std::function<std::string(bool)> source) { set_token_source_impl(std::move(source)); }
+bool resume_token(std::string* why) { return resume_token_impl(why); }
+CodePrompt code_start() { return code_start_impl(); }
+bool code_wait(std::string* why) { return code_wait_impl(why); }
+void code_forget() { code_forget_impl(); }
+void use_codeflow_source() { use_codeflow_source_impl(); }
+
 // ---------------------------------------------------------------- public
 
 const Env& env() { static thread_local Env e; std::lock_guard<std::mutex> lock(g_mutex); e = effective_env(g_env); return e; }
@@ -497,8 +705,8 @@ std::string ini_lines() {
 Account account() {
   std::lock_guard<std::mutex> lock(g_mutex);
   Account a;
-  a.signed_in = g_session.web || g_session.app;
-  a.app = g_session.app && !g_session.web;
+  a.signed_in = g_session.web || g_session.app || g_session.token;
+  a.app = g_session.app && !g_session.web && !g_session.token;
   a.code = g_session.code;
   // The name opponents see: the account's own, else the tag of its connect code.
   a.name = !g_session.name.empty() ? g_session.name
@@ -1127,6 +1335,14 @@ void set_restart_older(std::function<std::string(const Allowed&, const std::stri
   std::lock_guard<std::mutex> lock(g_mutex);
   g_restart_older = std::move(handler);
 }
+std::string searching_now() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return !g_search_label.empty() && GetTickCount64() - g_search_at < 90000 ? g_search_label : std::string();
+}
+void set_resolve(std::function<std::string(const std::string&, bool*)> handler) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_resolve = std::move(handler);
+}
 void set_open_connect(std::function<void()> handler) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_open_connect = std::move(handler);
@@ -1237,6 +1453,12 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
       if (a.signed_in) return reply(200, {{"ok", true}, {"result", {{"signedIn", true}}}});
       return reply(200, {{"ok", true}, {"result", {{"opening", backend.open_connect ? backend.open_connect() : false}}}});
     }
+    if (type == "muResolve") {
+      const std::string typed = q.value("text", std::string());
+      bool lobby = false;
+      const std::string code = backend.resolve && typed.size() <= 64 ? backend.resolve(typed, &lobby) : std::string();
+      return reply(200, {{"ok", true}, {"result", {{"code", code}, {"lobby", lobby}}}});
+    }
     if (!a.signed_in && (type == "mpCode" || type == "mpTicket" || type == "mpRank"))
       return reply(200, {{"ok", false}, {"error", "Connect YouGame in the launcher to play YouGame modes."}, {"code", "signed_out"}});
     if (type == "mpCode") return reply(200, {{"ok", true}, {"result", parse_or_empty(backend.code())}});
@@ -1315,8 +1537,20 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
       if (why.empty()) return reply(200, {{"ok", true}, {"result", json::object()}});
       return reply(200, {{"ok", false}, {"error", why}});
     }
+    // The game's match opened (yg_match_state): no longer searching (searching_now).
+    if (type == "matchState") {
+      if (q.value("open", false)) { std::lock_guard<std::mutex> lock(g_mutex); g_search_label.clear(); }
+      return reply(200, {{"ok", true}, {"result", json::object()}});
+    }
     if (type == "mpTicket") {
       const bool ranked = q.value("ranked", false);
+      // A queue's ticket (not a room by its code, a direct code or a world): this player searches it now.
+      if (!q.count("room") && !q.count("direct") && !q.count("world") && !q.count("party_room")) {
+        const bool teams = q.value("mode", std::string()) == "teams";
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_search_label = std::string(ranked ? "Ranked" : teams ? "" : "Unranked") + (teams ? (ranked ? " Doubles" : "Doubles") : "");
+        g_search_at = GetTickCount64();
+      }
       json body{{"slug", kSlug}, {"player_id", backend.player_id()}, {"name", a.name}, {"anonymous", false},
                 {"players", q.value("players", 2)}, {"mode", q.value("mode", std::string("singles"))},
                 {"queue", ranked ? "ranked" : "casual"}, {"build", parse_or_empty(build_json)}};

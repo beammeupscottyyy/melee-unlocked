@@ -1978,7 +1978,9 @@ double g_hint_since = -1.0;
 double g_banner_drawn = -100.0;   // ImGui time the searching banner was last drawn (draw_search_banner)
 void draw_intro(ImDrawList* dl, const Frame& f) {
   if (!f.hint) { g_hint_since = -1.0; return; }
-  if (f.time - g_banner_drawn < 0.5) return;   // the searching banner holds the top of the screen
+  // The searching banner holds the top centre: the corner hint goes under it (owner 12-01: warming up with a
+  // search on, there was never a word about the controls).
+  const bool under_banner = f.time - g_banner_drawn < 0.5;
   if (f.warmup.active && f.warmup.in_small_window) return;   // Training as the room's small window
   // The search-again question comes first; the introduction starts once it is answered.
   if (g_hint_since < 0.0 || !f.search.offer.empty()) g_hint_since = f.time;
@@ -2021,7 +2023,7 @@ void draw_intro(ImDrawList* dl, const Frame& f) {
                      : neural_ghosts() ? "S:+|U:+|Z:Practice menu: Fight a pro, find a match"
                                        : "S:+|U:+|Z:Find a match, practice menu";
   const float hw = hints(dl, 0, 0, u, spec, alpha, false);
-  hints(dl, f.game_x1 - hw - 8 * u, f.game_y0 + 30 * u, u, spec, alpha);
+  hints(dl, f.game_x1 - hw - 8 * u, f.game_y0 + (under_banner ? 92 : 30) * u, u, spec, alpha);
 }
 
 // While closed, the gold look keeps the search on screen as one lit bar at the top right.
@@ -2610,13 +2612,19 @@ Result frame(int style, const Frame& f) {
     {
       // A stronger Pro AI just finished downloading: it plays from the next match, so say how to get it
       // now (owner 11-24: players kept fighting the lighter AI and judged the pros by it). Six seconds.
+      // Once a session (owner 12-01: "this keeps popping up even after I backed out and go back in"): the pros
+      // download one after another, and each one finishing used to show it again.
       static int seen = 0;
+      static bool told = false;
       static double since = -1.0;
       const int now = phillip_ai::installed_this_session();
       if (now != seen) {
         seen = now;
-        since = f.time;
-        host::log("practice menu: stronger Pro AI downloaded; told the player to back out and come back in");
+        if (!told) {
+          told = true;
+          since = f.time;
+          host::log("practice menu: stronger Pro AI downloaded; told the player to back out and come back in");
+        }
       }
       if (since >= 0.0 && f.time - since < 6.0) {
         Notice n;

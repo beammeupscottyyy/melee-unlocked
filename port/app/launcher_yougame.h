@@ -71,6 +71,21 @@ bool app_running();
 // signed in (account() is that account then). Blocking: never on the window thread. *why (when given) says
 // why not, for the launcher's log: no WebView2, no saved sign-in, or YouGame's answer (0: no answer in time).
 bool resume_web(std::string* why = nullptr);
+// ---- Sign-in by code (OAuth device code; owner 11-30). YouGame takes its token for /api/multiplayer/* as it takes
+// the browser view's session, so a launcher with either plays on its own route: never the YouGame app's, which
+// YouGame keeps apart from launchers. Windows: launcher_yglobby's code sign-in is the source (set_token_source).
+// Linux: the portable flow below (code_start / code_poll), its refresh token in a file only this user can read.
+// source(force_refresh): a current access token, or "" when there is no code sign-in.
+void set_token_source(std::function<std::string(bool force_refresh)> source);
+// A code sign-in is saved: account() becomes that account (no app). Blocking, never on the window thread.
+bool resume_token(std::string* why = nullptr);
+// The portable flow (Linux; Windows uses launcher_yglobby's): start shows a code the player types at the link.
+struct CodePrompt { bool ok = false; std::string user_code, link, error; };
+CodePrompt code_start();
+// Waits for the player to approve (blocking, up to the code's life); true: signed in, account() is that account.
+bool code_wait(std::string* why);
+void code_forget();   // Disconnect: the saved code sign-in goes too
+void use_codeflow_source();   // Linux: the portable flow's saved sign-in is the token source
 // YouGame's own sign-in page in a browser view this launcher owns (launcher_yougame_web.h). The player
 // signs in there once; the view keeps the session in its folder, and every YouGame request goes
 // through a page of the site in that view. Windows; elsewhere web_sign_in_available() is false.
@@ -147,6 +162,11 @@ void set_restart_older(std::function<std::string(const Allowed&, const std::stri
 // A YouGame row pressed in the game while the launcher is not signed in to YouGame (muOpenConnect): the launcher's
 // Connect starts, or its sign-in window comes to the front. Called on the bridge's thread: post to the window.
 void set_open_connect(std::function<void()> handler);
+// muResolve (owner 12-01): a name, a lobby's short code or its creator's name typed in the game, to a player code.
+void set_resolve(std::function<std::string(const std::string&, bool*)> handler);
+// What this player's game searches now, from its tickets ("Ranked", "Unranked", "Doubles", "Ranked Doubles"), "" when
+// not searching: no ticket for 90 s, or its match opened (owner 12-01: the player list says "Searching Ranked").
+std::string searching_now();
 
 // ---- testable parts (port/tests/launcher_yougame_test.cpp) ----
 struct HttpRequest {
@@ -170,6 +190,7 @@ struct Backend {
   std::function<std::string()> room_code;   // tests: the code of a held room; empty = a random one
   std::function<std::string(const std::string& mode)> restart_older;   // "" accepted, else why not
   std::function<bool()> open_connect;   // muOpenConnect: true when Connect was asked to open; may be empty
+  std::function<std::string(const std::string&, bool*)> resolve;   // muResolve: a typed name or short code to a code (bool: a listed lobby); may be empty
 };
 struct BridgeReply { int status = 200; std::string body; };
 // One request to the bridge: token check, then hello / mpCode / mpTicket / mpRank / mpFriend / muOpenConnect.

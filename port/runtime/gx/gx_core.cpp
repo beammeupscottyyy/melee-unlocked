@@ -1335,9 +1335,12 @@ void lightweight_debug(const Frame& f, const LightweightFilter& e) {
       back = std::min(back, z); front = std::max(front, z);
     }
     zmin = std::min(zmin, back); zmax = std::max(zmax, front);
-    if (detail && !lightweight_background(e, f, d))   // MELEE_TEST_LIGHTWEIGHT_LOG=2: every stage piece that stays
-      host::log("lightweight: kept draw %zu, %u vertices, z %.1f..%.1f, stage map %d%s", (size_t)(&d - f.draws.data()), d.vertex_count,
-                back, front, d.stage_map == 0xFF ? -1 : (int)(d.stage_map & 0x3F), (d.stage_map != 0xFF && (d.stage_map & 0x80)) ? " scenery" : "");
+    if (detail) {   // MELEE_TEST_LIGHTWEIGHT_LOG=2: every stage piece, kept or skipped, with its map's marks
+      const bool skip = lightweight_background(e, f, d);
+      host::log("lightweight: %s draw %zu, %u vertices, z %.1f..%.1f, stage map %d%s%s", skip ? "skipped" : "kept", (size_t)(&d - f.draws.data()),
+                d.vertex_count, back, front, d.stage_map == 0xFF ? -1 : (int)(d.stage_map & 0x3F),
+                (d.stage_map != 0xFF && (d.stage_map & 0x80)) ? " scenery" : "", (d.stage_map != 0xFF && (d.stage_map & 0x40)) ? " close-props" : "");
+    }
   }
   host::log("lightweight: draws %zu, world %u (skinned %u, owned %u), other cameras %u, fighters %s at z %.1f, stage z %.1f..%.1f",
             f.draws.size(), world, skinned, owned, other_camera, e.have_fighters ? "found" : "none", e.fighter_far, zmin, zmax);

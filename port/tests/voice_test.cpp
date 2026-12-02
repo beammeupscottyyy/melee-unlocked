@@ -34,7 +34,7 @@ static double yougame_volume(double d, double range, double near_distance) {
 }
 
 static void test_scene() {
-  const float range = 260, near_distance = 65;
+  const float range = 260, near_distance = range * kNearShare;   // full volume only up close (kNearShare, owner 11-30)
   for (float d : {0.f, 30.f, 65.f, 80.f, 130.f, 162.5f, 200.f, 259.f, 260.f, 400.f}) {
     const Placement p = place({0, 0}, {d, 0}, range);
     CHECK(near_eq(p.volume, yougame_volume(d, range, near_distance)));
@@ -169,7 +169,8 @@ static void test_mix() {
               middle.left, middle.right, far_away.left, far_away.right, left.left, left.right, menus.left, menus.right);
   CHECK(close.left > 1000 && close.right > 1000);            // heard
   CHECK(middle.left + middle.right < (close.left + close.right) * 0.5);
-  CHECK(far_away.left + far_away.right < 1.0);               // past the range: silent
+  // Past the range: quietly audible (kFarFloor, owner 11-30: nobody drops out mid-sentence), quieter than the middle.
+  CHECK(far_away.left + far_away.right > 0 && far_away.left + far_away.right < middle.left + middle.right);
   CHECK(left.left > left.right * 1.5);                       // on my left: louder in the left ear
   CHECK(menus.left > 1000 && std::fabs(menus.left - menus.right) < menus.left * 0.05);   // menus: centred, full
   set_muted(1, true);

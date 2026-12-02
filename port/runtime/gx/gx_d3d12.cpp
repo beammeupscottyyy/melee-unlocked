@@ -721,6 +721,8 @@ class D3D12Backend : public Backend {
   std::mutex pso_mutex_, pipeline_library_mutex_;
   std::condition_variable pso_cv_, pso_done_cv_;
   int pso_wait_budget_us_ = 0;   // per presented frame: how long draws may wait for their real pipeline
+  uint32_t settle_scene_ = ~0u;   // the scene of the last frame (major << 8 | minor)
+  int settle_frames_ = 0;          // frames left after a scene change in which draws wait for their pipelines
   // What this frame spent its submit time on, logged when a match frame takes 10 ms or more, so a
   // hitch says whether textures, pipelines, GPU waits or descriptor rollovers caused it.
   struct SlowFrameCost {
@@ -5838,6 +5840,14 @@ void D3D12Backend::submit_frame(const Frame& frame, const DrawMatrices* override
   // AMD drivers can take long enough here to produce recurring visible hitches.
   // The fallback PSO keeps the draw alive while the worker publishes the real one.
   pso_wait_budget_us_ = 0;
+  // Except right after a scene change (player report 12-01: flashes on the stage at the start of a match and on the
+  // way out; 14356 draws on the stand-in pipeline in one match's first seconds): for 90 frames the draws may wait up
+  // to 25 ms a frame for their real pipelines. The scene's own fade covers that time; the match itself stays smooth.
+  {
+    const uint32_t scene = (frame.scene_major << 8) | frame.scene_minor;
+    if (scene != settle_scene_) { settle_scene_ = scene; settle_frames_ = 90; }
+    if (settle_frames_ > 0) { --settle_frames_; pso_wait_budget_us_ = 25000; }
+  }
   capturing_efb_ = std::any_of(frame.copies.begin(),frame.copies.end(),[](const EfbCopy& c) { return !c.to_xfb; });
   ++frame_counter_;
   if (frame.discontinuous && frame.sequence != temporal_cut_sequence_) {

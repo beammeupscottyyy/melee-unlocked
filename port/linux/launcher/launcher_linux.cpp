@@ -669,8 +669,31 @@ void yougame_line() {
   ImGui::TextColored(a.signed_in ? ImVec4(0.75f, 0.8f, 1, 1) : ImVec4(0.6f, 0.62f, 0.7f, 1), "%s", text.c_str());
   ImGui::SameLine();
   if (a.signed_in) {
-    if (ImGui::SmallButton("Disconnect##yg")) launcher::yougame::sign_out();
+    if (ImGui::SmallButton("Disconnect##yg")) { launcher::yougame::code_forget(); launcher::yougame::sign_out(); }
   } else if (ImGui::SmallButton("Connect##yg") && !g_yg_busy.exchange(true)) {
+    // Sign-in by code (owner 11-30): the launcher's own YouGame sign-in, the route Windows launchers use, so Linux
+    // players find everyone (YouGame keeps the YouGame app's players apart from launchers'). The code shows here and
+    // yougame.co/link opens with it filled in; approve there and this launcher is signed in for good.
+    { std::lock_guard<std::mutex> lock(g_yg_mutex); g_yg_status = "Asking YouGame for a code..."; }
+    std::thread([] {
+      const launcher::yougame::CodePrompt c = launcher::yougame::code_start();
+      if (!c.ok) {
+        { std::lock_guard<std::mutex> lock(g_yg_mutex); g_yg_status = "YouGame did not give a code (" + c.error + "). Try again."; }
+        g_yg_busy.store(false);
+        return;
+      }
+      { std::lock_guard<std::mutex> lock(g_yg_mutex);
+        g_yg_status = "Your code: " + c.user_code + "  Approve it at " + c.link + " (opened in your browser)."; }
+      if (!c.link.empty()) open_path(c.link);
+      std::string why;
+      const bool ok = launcher::yougame::code_wait(&why);
+      std::fprintf(stderr, "yougame: sign-in by code: %s\n", ok ? "signed in" : why.c_str());
+      { std::lock_guard<std::mutex> lock(g_yg_mutex); g_yg_status = ok ? "Connected." : "Not connected: " + why; }
+      g_yg_busy.store(false);
+    }).detach();
+  }
+  ImGui::SameLine();
+  if (!a.signed_in && ImGui::SmallButton("Use YouGame app##yg") && !g_yg_busy.exchange(true)) {
     // Linux signs in through the YouGame app (its channel in the session's runtime folder): the launcher
     // takes the account the app is signed in with, starting the app in its tray when it is installed.
     // Seimy's report 11-22: Connect did nothing on Linux.

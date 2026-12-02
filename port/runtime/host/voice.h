@@ -54,7 +54,7 @@ bool big_frames();
 namespace replay {
 void record_begin(const std::string& slp_path);
 void record_frame(int32_t frame);
-void record(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size);
+void record(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size, bool own = false);
 void record_end(bool keep);   // exi_slippi: its own file
 // The Source Port names its replay only when it writes it: the voice is taken at the match's end and saved beside it.
 std::vector<uint8_t> record_take();

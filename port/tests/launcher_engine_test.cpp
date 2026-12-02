@@ -18,6 +18,11 @@ launcher::EngineInputs release(const std::set<std::string>& files) {
 }  // namespace
 
 int main() {
+  CHECK(launcher::reset_saved_version("1.0.30", "1.0.49", false));
+  CHECK(launcher::reset_saved_version("", "1.0.49", false));
+  CHECK(launcher::reset_saved_version("1.0.49", "1.0.49", true));
+  CHECK(!launcher::reset_saved_version("1.0.49", "1.0.49", false));
+  CHECK(!launcher::reset_saved_version("", "dev", true));
   const std::string d = "C:\\Games\\MeleeUnlocked\\";
   const std::set<std::string> full = {d + "melee_port.exe", d + "melee_port_compat.exe",
                                       d + "melee_source.exe", d + "melee_game.dll"};

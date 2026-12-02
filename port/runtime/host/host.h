@@ -21,6 +21,9 @@ struct Options {
   // --open-mode: start on that YouGame mode's select (ranked, unranked, doubles, ranked-doubles, friends), as its
   // online menu row opens it. Walter's "someone is searching" posts reach it through meleeunlocked://play/<mode>.
   std::string open_mode;
+  // --open-char: the character a Ranked or Unranked --open-mode searches with at once (owner 12-01: the Play
+  // buttons must start searching, not stop on the select); -1 none, the select waits for a pick as before.
+  int open_char = -1;
   std::string state_trace;        // optional per-retrace CPU/RAM/ARAM verification CSV
   std::string state_digest;       // per-retrace gameplay state shared with the source build
   std::string log_file;           // console log copy (default melee_port.log in the working directory)
@@ -459,6 +462,12 @@ extern std::atomic<bool> g_rumble_enabled;
 // focus, as they always have, and the keyboard is read then too. Off: every port reads neutral
 // until the game window has focus again, as in Dolphin with Background Input unticked.
 extern bool g_background_input;
+// A match found while the game is behind another window (owner 12-01): its taskbar button flashes, and with this on
+// (the default) the game comes to the front. Settings > Game, ini key match_to_front.
+extern bool g_match_to_front;
+// The arena's match viewer (slippi_arena.cpp), 0 when none: while its window is in front this game reads every
+// port neutral whatever Background input says, so presses meant for the viewer never reach it (GitHub #143).
+extern std::atomic<unsigned long> g_viewer_pid;
 // The game's language as chosen in the PC settings (Game tab): 0 leaves the game's own choice
 // (Options > Language, kept in its save), 1 Japanese, 2 English. It is answered wherever the game
 // asks for its saved language, so the save itself is never changed, and it takes effect as each
@@ -472,6 +481,8 @@ extern std::atomic<bool> g_cpu_20xx;
 // P1's fighter on the character select (CSS id, -1 none), from the game's css-state line: Zelda (18) and Sheik (19)
 // bring the game's Zelda/Sheik switch beside the card, and the chat line steps above it (owner 11-30, Furby).
 extern std::atomic<int> g_css_p1_fighter;
+// Settings > Hide player names in replays (owner 11-30): a replay plays with no names or name tags.
+extern std::atomic<bool> g_replay_hide_names;
 // "Freeze Final Destination" (Game tab, both engines): Final Destination's background stays on its
 // first form. On the Static Recomp apply_freeze_final_destination() reads this once per frame.
 extern std::atomic<bool> g_freeze_fd;

@@ -20,6 +20,22 @@ def block(text, marker):
     return text[start + 1:end - 1]
 
 
+def without_match_alert(window):
+    """window.cpp without window_match_alert (1.0.50): the one place that may bring the game's own top-level window to
+    the front when a match is found, and only when it is not in the YouGame app's player box (checked below)."""
+    start = window.index("void window_match_alert() {")
+    end = window.index("\n}\n", start) + 3
+    return window[:start] + window[end:]
+
+
+def match_alert_skips_the_player_box(test, window):
+    start = window.index("void window_match_alert() {")
+    body = window[start:window.index("\n}\n", start)]
+    guard = "if (!g_hwnd || yougame::embedded() || window_focused(g_hwnd)) return;"
+    test.assertIn(guard, body)
+    test.assertLess(body.index(guard), body.index("FlashWindowEx("))
+
+
 class ToplevelWiringTest(unittest.TestCase):
     def setUp(self):
         self.window = source("port/runtime/host/window.cpp")
@@ -51,7 +67,8 @@ class ToplevelWiringTest(unittest.TestCase):
         adopted = block(create, 'const auto boxAdopted = []')
         self.assertIn('if (yougame::embed_toplevel()) return GetWindow(g_hwnd, GW_OWNER) != nullptr;', adopted)
         for call in ('SetParent(', 'SetForegroundWindow(', 'SetActiveWindow(', 'AttachThreadInput('):
-            self.assertIsNone(re.search(r"\b" + re.escape(call), self.window), call)
+            self.assertIsNone(re.search(r"\b" + re.escape(call), without_match_alert(self.window)), call)
+        match_alert_skips_the_player_box(self, self.window)
         # The only parent-focus operations remain in the legacy child case, after a toplevel return.
         for marker in ('case kBoxFocus:', 'case kBoxShow: {'):
             case = self.window[self.window.index(marker):]

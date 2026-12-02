@@ -194,6 +194,10 @@ struct Identity {
 // signed in yet"; a failed answer is asked again after a few seconds. refresh_identity() asks
 // again now, in the background (the online menu's "log in", which re-read user.json for Slippi).
 Identity identity();
+// What a player typed where a code goes (owner 12-01): a YouGame name, a lobby's 3-letter code or its creator's name,
+// to a player code, through the launcher (muResolve). The text back when it has '#'; "" when nothing matches or no
+// launcher answers. lobby: the code is a listed lobby's (its creator's).
+std::string resolve_typed(const std::string& typed, bool* lobby = nullptr);
 void refresh_identity();
 // The first answer, waiting for it until `ms` after the first call of the process, never longer in
 // total (the online menu's status query at boot: answered before the identity arrived, the menus

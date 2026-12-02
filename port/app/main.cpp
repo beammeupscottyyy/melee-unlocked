@@ -2055,6 +2055,11 @@ static int melee_main(int argc, char** argv) {
       if (!ok) host::options.open_mode.clear();
       continue;
     }
+    if (a == "--open-char") {
+      const int c = std::atoi(next());
+      host::options.open_char = c >= 0 && c <= 25 ? c : -1;
+      continue;
+    }
     // The launcher's Join on a public lobby (the same board as the Lobbies page): YouGame Friends, then that host's
     // lobby once this player's own is open (slippi::arena::join_when_open, as the Lobbies page's pick does).
     if (a == "--join-lobby") {
@@ -2062,6 +2067,13 @@ static int melee_main(int argc, char** argv) {
       if (code.empty() || code.size() > 16 || code.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#") != std::string::npos) return 2;
       host::options.open_mode = "friends";
       slippi::arena::join_when_open(code);
+      continue;
+    }
+    if (a == "--invite-code") {   // the launcher's Challenge: YouGame Friends, this player's lobby, then that player invited
+      const std::string code = next();
+      if (code.empty() || code.size() > 16 || code.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#") != std::string::npos) return 2;
+      host::options.open_mode = "friends";
+      slippi::arena::invite_when_open(code);
       continue;
     }
     if (a == "--public-lobby") {   // the launcher's Create room: YouGame Friends, this Lobby listed for 1 2v2, 2 3v3, 3 FFA

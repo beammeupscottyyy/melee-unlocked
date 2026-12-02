@@ -93,18 +93,35 @@ bool decode_frame(Stream& s) {
 }
 
 std::atomic<bool> g_replay_play{false};   // a replay's saved voice is playing: heard with voice chat off too
+std::atomic<int> g_replay_local{-1};      // whose ears the replay's voices are placed around: the recorder's own player
+
+constexpr float kMenuLevel = 0.55f;   // voices off the stage: as loud as a player a little way off in a match
+constexpr float kFarFloor = 0.12f;    // the quietest a player in the same match gets
+
+std::atomic<unsigned> g_seen{0};   // fighters placed at least once this match
 
 Placement placement_of(int index) {
   if (index == kMonitor) return {};
   if (g_muted[index].load(std::memory_order_relaxed)) return {0, 0, 0, 1};
-  const int local = g_local.load(std::memory_order_relaxed);
-  const unsigned present = g_present.load(std::memory_order_relaxed);
+  // A replay has no local player: its voices are placed around the recorder's own fighter, as they were heard
+  // live (Bud 11-30: "the 3D thing seems to be gone from the replay").
+  int local = g_local.load(std::memory_order_relaxed);
+  if (local < 0 && g_replay_play.load(std::memory_order_relaxed)) local = g_replay_local.load(std::memory_order_relaxed);
+  const unsigned seen = g_seen.load(std::memory_order_relaxed) | g_present.load(std::memory_order_relaxed);
   if (!g_in_match.load(std::memory_order_relaxed) || local < 0 || local >= kPlayers || index == local ||
-      !(present & (1u << local)) || !(present & (1u << index)))
-    return {};   // menus, or no fighter to place: centred, full volume
+      !(seen & (1u << local)) || !(seen & (1u << index))) {
+    // Menus, or no fighter to place: centred, at a near player's level in a match, not full (owner 11-30: "audio
+    // gets too loud after game ends for voice chat").
+    Placement menu; menu.volume = kMenuLevel;
+    return menu;
+  }
   const float range = (float)std::clamp(g_range.load(std::memory_order_relaxed), 60, 1000);
-  return place({g_x[local].load(std::memory_order_relaxed), g_y[local].load(std::memory_order_relaxed)},
-               {g_x[index].load(std::memory_order_relaxed), g_y[index].load(std::memory_order_relaxed)}, range);
+  Placement p = place({g_x[local].load(std::memory_order_relaxed), g_y[local].load(std::memory_order_relaxed)},
+                      {g_x[index].load(std::memory_order_relaxed), g_y[index].load(std::memory_order_relaxed)}, range);
+  // Never silent in a match (owner 11-30: "my friend's audio cutting out sometimes"): past the hearing range a
+  // voice stays quietly there instead of dropping out, so the proximity still reads without losing anyone.
+  p.volume = std::max(p.volume, kFarFloor);
+  return p;
 }
 
 // Adds every playing voice to `acc` (stereo, full scale 1.0).
@@ -113,7 +130,8 @@ void mix_core(float* acc, size_t frames, uint32_t rate, double master) {
   const bool enabled = g_enabled.load(std::memory_order_relaxed), monitor = g_monitor.load(std::memory_order_relaxed);
   const bool three_d = g_placement.load(std::memory_order_relaxed) == 1;
   const double step = (double)kSampleRate / rate;
-  const float glide = 1.0f - std::exp(-1.0f / (0.02f * rate));   // 20 ms
+  const float glide = 1.0f - std::exp(-1.0f / (0.02f * rate));   // 20 ms: a voice gets quieter at once
+  const float rise = 1.0f - std::exp(-1.0f / (0.35f * rate));   // 0.35 s: it never jumps louder (owner 11-30)
   for (int index = 0; index < kStreams; ++index) {
     Stream& s = g_streams[index];
     const bool is_monitor = index == kMonitor;
@@ -179,8 +197,8 @@ void mix_core(float* acc, size_t frames, uint32_t rate, double master) {
         left = far_is_left ? s.lp_shadow : v;
         right = far_is_left ? v : s.lp_shadow;
       }
-      s.gain_left += (target_left - s.gain_left) * glide;
-      s.gain_right += (target_right - s.gain_right) * glide;
+      s.gain_left += (target_left - s.gain_left) * (target_left > s.gain_left ? rise : glide);
+      s.gain_right += (target_right - s.gain_right) * (target_right > s.gain_right ? rise : glide);
       acc[i * 2] += left * s.gain_left;
       acc[i * 2 + 1] += right * s.gain_right;
     }
@@ -271,11 +289,16 @@ void receive(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, 
 }
 
 void set_scene(bool in_match, const Vec2 positions[kPlayers], unsigned present, int local_player) {
+  // A fighter that is gone for a moment (dead offstage, respawning) keeps its last real place (owner 11-30: the
+  // voice jumped loud when they died offstage), and counts as seen for the rest of the match.
   if (positions)
     for (int i = 0; i < kPlayers; ++i) {
+      if (!(present & (1u << i))) continue;
       g_x[i].store(positions[i].x, std::memory_order_relaxed);
       g_y[i].store(positions[i].y, std::memory_order_relaxed);
     }
+  if (!(in_match && positions)) g_seen.store(0, std::memory_order_relaxed);
+  else g_seen.fetch_or(present & 0xF, std::memory_order_relaxed);
   g_present.store(positions ? present & 0xF : 0, std::memory_order_relaxed);
   g_local.store(local_player, std::memory_order_relaxed);
   g_in_match.store(in_match && positions, std::memory_order_relaxed);
@@ -368,7 +391,8 @@ void record_begin(const std::string& slp_path) {
   g_rec_path = g_rec_on ? slp_path : std::string();
 }
 void record_frame(int32_t frame) { g_rec_frame.store(frame, std::memory_order_relaxed); }
-void record(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size) {
+constexpr uint8_t kOwnVoice = 0x80;   // in the .voice file only: this frame was the recorder's own voice
+void record(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size, bool own) {
   if (!opus || !size || size > 0xFFFF || player < 0 || player >= kPlayers) return;
   std::lock_guard<std::mutex> lock(g_rec_mutex);
   if (!g_rec_on || g_rec_data.size() + size + 10 > kRecCap) return;
@@ -376,7 +400,7 @@ void record(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, s
   uint8_t head[10];
   const int32_t f = g_rec_frame.load(std::memory_order_relaxed);
   const uint16_t n = (uint16_t)size;
-  std::memcpy(head, &f, 4); head[4] = (uint8_t)player; std::memcpy(head + 5, &sequence, 2); head[7] = flags;
+  std::memcpy(head, &f, 4); head[4] = (uint8_t)player; std::memcpy(head + 5, &sequence, 2); head[7] = (uint8_t)(flags | (own ? kOwnVoice : 0));
   std::memcpy(head + 8, &n, 2);
   g_rec_data.insert(g_rec_data.end(), head, head + 10);
   g_rec_data.insert(g_rec_data.end(), opus, opus + size);
@@ -423,7 +447,10 @@ void play_begin(const std::string& slp_path) {
     std::fclose(f);
   }
   std::lock_guard<std::mutex> lock(g_play_mutex);
+  int own = -1;
+  for (auto& v : loaded) { if (v.flags & kOwnVoice) own = v.player; v.flags &= (uint8_t)~kOwnVoice; }
   g_play = std::move(loaded); g_play_at = 0; g_play_last = INT32_MIN;
+  g_replay_local.store(own);
   g_replay_play.store(!g_play.empty());
 }
 void play_frame(int32_t frame) {
@@ -443,6 +470,7 @@ void play_end() {
   std::lock_guard<std::mutex> lock(g_play_mutex);
   g_play.clear(); g_play_at = 0; g_play_last = INT32_MIN;
   g_replay_play.store(false);
+  g_replay_local.store(-1);
 }
 bool playing() { return g_replay_play.load(); }
 }  // namespace host::voice::replay

@@ -8,6 +8,42 @@
 #include <melee/pl/player.h>
 #include <sysdolphin/baselib/gobj.h>
 #include <sysdolphin/baselib/sislib.h>
+#include <sysdolphin/baselib/jobj.h>
+#include <sysdolphin/baselib/dobj.h>
+int mu_nametag_position(int slot, float* x, float* y);   /* if/ifnametag.c */
+
+/* The name tag's 3D model for a slot: the GX link 9 object at the tag's point (its array is ifnametag.c's own). */
+static HSD_JObj* tag_model(int slot)
+{
+    float x = 0.0f, y = 0.0f;
+    HSD_GObj* it;
+    if (HSD_GObjGXLinkHead == NULL || !mu_nametag_position(slot, &x, &y)) return NULL;
+    for (it = HSD_GObjGXLinkHead[9]; it != NULL; it = it->next_gx) {
+        HSD_JObj* j = it->hsd_obj;
+        if (j != NULL && j->translate.x == x && -j->translate.y == y) return j;
+    }
+    return NULL;
+}
+
+/* The tag's arrow: the model's one mesh (probe 11-30: the model is a root and one joint with a DObj; the tag's
+ * letters are SIS text, not part of it). The game sets and clears that joint's HIDDEN every frame, so the arrow
+ * is hidden through its mesh's own flag, which the game never touches (owner 11-30: hide it while they talk). */
+static HSD_DObj* tag_arrow_mesh(HSD_JObj* root)
+{
+    if (root == NULL || root->child == NULL) return NULL;
+    return root->child->u.dobj;
+}
+static HSD_DObj* hidden_arrow[4];
+static void tag_arrow_show(int slot, int show)
+{
+    HSD_DObj* mesh = show ? hidden_arrow[slot] : tag_arrow_mesh(tag_model(slot));
+    HSD_DObj* d;
+    if (mesh == NULL) return;
+    d = mesh->next;   /* the arrow: the mesh's second part (11-30 captures: the first is the P letters, the last their backing) */
+    if (mesh->next == NULL) return;   /* a single part is the whole tag: never hidden */
+    if (show) HSD_DObjClearFlags(d, DOBJ_HIDDEN); else HSD_DObjSetFlags(d, DOBJ_HIDDEN);
+    hidden_arrow[slot] = show ? NULL : mesh;
+}
 
 int mu_nametag_position(int slot, float* x, float* y);        /* if/ifnametag.c: the tag, 640x480 units */
 int mu_pro_tag_icon(int slot, float* dx, float* width);       /* if/ifnametag.c: the room left for the robot */
@@ -17,6 +53,7 @@ int mu_player_voice(int slot);                                /* shim/mu_entry.c
 #define ROBOT_SIZE 64            /* texels a side */
 #define ROBOT_SPAN 12.0f         /* the picture's side in robot units; the robot is 11.2 wide */
 #define ROBOT_TOP (-6.325f)      /* the picture's top edge in robot units (the robot is centred in it) */
+#define ARROW_DY (-12.0f)        /* the tag's arrow's middle above the tag's point, 480 units */
 #define ROBOT_DY (-32.8f)        /* the robot's middle above the tag's point, 480 units: the letters' middle (measured) */
 #define ROBOT_HEIGHT 14.5f       /* at most the letters' height, 480 units (ten robot units) */
 
@@ -242,13 +279,15 @@ static void speaker_build(void)
     speaker_built = 1;
 }
 
-static void speaker_draw(HSD_Text* text, int slot, float x, float y)
+static void speaker_draw(HSD_Text* text, int slot, float x, float y, float tag_half)
 {
     static const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
     static const GXColor port_colour[4] = { { 240, 60, 60, 255 }, { 70, 120, 255, 255 }, { 255, 215, 40, 255 }, { 60, 205, 80, 255 } };
     const float ws = mu_widescreen() ? 0.26952344f / 0.4f : 1.0f;
-    const float side = 17.0f;                                  /* 480 units */
-    const float cx = x, cy = y + ROBOT_DY - ROBOT_HEIGHT * 0.5f - 3.0f - side * 0.5f;   /* over the letters */
+    const float side = 21.0f;                                  /* 480 units: covers the arrow */
+    /* Owner 11-30: in the tag's arrow's place, centred under the letters, whatever the tag says. */
+    const float cx = x - 3.0f * ws, cy = y + ARROW_DY;   /* the waves make the picture right-heavy: centred by eye */
+    (void) tag_half;
     GXTexObj tex;
     int i;
     if (!speaker_built) speaker_build();
@@ -283,15 +322,17 @@ void mu_pro_tag_robot_draw(void* object)
         float x = 0.0f, y = 0.0f, dx = 0.0f, width = 0.0f, u, half, cx, cy;
         float ws;
         if (Player_GetPlayerSlotType(slot) == Gm_PKind_NA) continue;
-        if (mu_player_voice(slot) && mu_nametag_position(slot, &x, &y)) {   /* talking: the speaker over the tag */
-            speaker_draw(text, slot, x, y);
-            state_set = 0;
-        }
-        if (!mu_nametag_position(slot, &x, &y) || !mu_pro_tag_icon(slot, &dx, &width) || width <= 0.0f) continue;
-        if (mu_player_badge(slot) == 1) {   /* the developer: DEV, no robot */
-            dev_tag_draw(text, x, y, dx, width);
-            state_set = 0;   /* the robot's texture and colour are set again for the next slot */
-            continue;
+        if (!mu_nametag_position(slot, &x, &y)) continue;
+        {
+            const int icon = mu_pro_tag_icon(slot, &dx, &width) && width > 0.0f;
+            const int dev = mu_player_badge(slot) == 1;
+            /* The developer's DEV always shows (owner 11-30), with the icon's room or, without one, a tag's usual room. */
+            const float room_dx = icon ? dx : 6.0f, room_w = icon ? width : 12.0f;
+            const float tag_half = dev ? (2.0f * room_dx + room_w) * 0.5f : (icon ? dx + width : 24.0f);   /* "P2" is about 30 units wide with its shadow */
+            if (dev) { dev_tag_draw(text, x, y, room_dx, room_w); state_set = 0; }
+            if (mu_player_voice(slot)) { tag_arrow_show(slot, 0); speaker_draw(text, slot, x, y, tag_half); state_set = 0; }   /* talking */
+            else if (hidden_arrow[slot] != NULL) tag_arrow_show(slot, 1);
+            if (dev || !icon) continue;   /* the developer: DEV, no robot; no icon room: no robot */
         }
         /* The name sits half the robot's room left of the tag's point; the robot's middle is half the
          * name plus half its room right of the name's middle: the tag's point plus half the name. */

@@ -1931,7 +1931,7 @@ void NetplayClient::StartVoiceIfBoth() {
     uint8_t bytes[host::voice::wire::kHeader + host::voice::wire::kMaxOpus];
     const size_t n = host::voice::wire::encode(bytes, sizeof bytes, me, sequence, flags, opus, size, host::voice::big_frames());
     if (!n) return;
-    host::voice::replay::record(me, sequence, flags, opus, size);   // your own voice in the replay too
+    host::voice::replay::record(me, sequence, flags, opus, size, true);   // your own voice in the replay too
     auto p = std::make_unique<Packet>();
     *p << (uint8_t)NP_MSG_MU_VOICE;
     for (size_t i = 0; i < n; ++i) *p << bytes[i];

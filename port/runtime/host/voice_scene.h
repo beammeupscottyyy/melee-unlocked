@@ -16,7 +16,7 @@ struct Vec2 { float x = 0, y = 0; };
 struct Placement { float volume = 1, pan = 0, height = 0, distance = 0; };
 
 constexpr float kDefaultRange = 260.0f;   // stage units: opposite blast zones of a legal stage are silent
-constexpr float kNearShare = 0.25f;       // near = range / 4, YouGame's default
+constexpr float kNearShare = 0.15f;       // full volume only up close (owner 11-30: near and far sounded alike); was range / 4
 constexpr float kPanCap = 0.8f;           // a voice never sits in one ear only
 
 inline float clamp_unit(float v) { return v < -1 ? -1 : v > 1 ? 1 : v; }

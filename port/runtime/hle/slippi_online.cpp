@@ -3,6 +3,7 @@
 // the match state each frame in the lobby, send local inputs and fetch remote ones each frame
 // in a match, and capture/load savestates around rollbacks.
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "lobby_code.h"
 #include "../host/mu_plugin.h"
 #include "slippi_arena.h"
 #include "slippi_agent_lock.h"
@@ -614,7 +615,10 @@ const char* offline_mode_name() {
 }
 
 void update_discord_presence(bool force = false) {
-  if (!host::discord::enabled() || yougame::session()) return;   // YouGame shows what its players are doing
+  // YouGame sessions too (owner 12-01: "Unranked \xC2\xB7" " vs <name>" as Brawl Online shows it): the mode and the opponent,
+  // with no join secret (YouGame invites come through YouGame).
+  if (!host::discord::enabled()) return;
+  const bool yg = yougame::session();
   // prepare_online_match_state runs this every frame the online menus are up. Rebuilding twice a
   // second is already far more often than Discord accepts an update. Every caller is on the
   // simulation thread (all of them are reached through handle()), so the static needs no guard.
@@ -626,24 +630,27 @@ void update_discord_presence(bool force = false) {
   host::discord::Presence p;
   // The join secret is this player's own Slippi connect code and never anything else. A presence is
   // public, and a connect code carries no network location; an IP address must never end up here.
-  const std::string my_code = g_user && g_user->IsLoggedIn() ? g_user->GetUserInfo().connect_code : std::string();
+  const std::string my_code = !yg && g_user && g_user->IsLoggedIn() ? g_user->GetUserInfo().connect_code : std::string();
   const bool searching = g_matchmaking && g_matchmaking->IsSearching();
   const bool in_match = g_in_online_match && !is_disconnected();
 
   if (in_match) {
-    p.details = mode_name(g_last_search.mode);
+    // Owner 12-01: as Brawl Online shows it, the mode and the opponent on top, the stock count under it.
     std::string opponent;
+    int other = -1;
     if (g_matchmaking)
       for (int i = 0; i < 4 && opponent.empty(); ++i)
-        if (i != (int)g_local_player_index) opponent = g_matchmaking->GetPlayerName((uint8_t)i);
-    p.state = opponent.empty() ? "In a match" : "vs " + opponent;
+        if (i != (int)g_local_player_index) { opponent = g_matchmaking->GetPlayerName((uint8_t)i); other = i; }
+    p.details = std::string(yg ? "YouGame " : "") + mode_name(g_last_search.mode) + (opponent.empty() ? "" : " \xC2\xB7" " vs " + opponent);
+    const int mine = slippi::live_stocks((int)g_local_player_index), theirs = slippi::live_stocks(other);
+    p.state = mine >= 0 && theirs >= 0 ? "Stocks " + std::to_string(mine) + " - " + std::to_string(theirs) : "In a match";
     p.party_size = 2; p.party_max = 2;
     // Keeps the Discord party id stable across the whole session. The party is full, so this only
     // names the party: no join secret is published while a match is running.
     p.join_code = my_code;
   } else if (searching) {
     const bool by_code = g_last_search.mode == Matchmaking::DIRECT || g_last_search.mode == Matchmaking::TEAMS;
-    p.details = mode_name(g_last_search.mode);
+    p.details = std::string(yg ? "YouGame " : "") + mode_name(g_last_search.mode);
     p.state = by_code ? "Waiting for a friend" : "Searching";
     p.party_size = 1; p.party_max = 2;
     if (by_code) p.join_code = my_code;   // a friend can join a code search, not a matchmaking queue
@@ -2043,6 +2050,11 @@ void prepare_online_match_state(std::vector<uint8_t>& q) {
       else if (mm_state == Matchmaking::ERROR_ENCOUNTERED) why = " (" + g_matchmaking->GetErrorMessage() + ")";
       host::log("slippi: match state %s -> %s%s", reported < 0 || reported > 5 ? "start" : names[reported],
                 n >= 0 && n <= 5 ? names[n] : "unknown", why.c_str());
+      // A match found (owner 12-01: "when a match connects I want the icon to blink and bring me back in game"):
+      // once, as it connects, while the game is behind another window.
+      if ((mm_state == Matchmaking::OPPONENT_CONNECTING || mm_state == Matchmaking::CONNECTION_SUCCESS) &&
+          reported != (int)Matchmaking::OPPONENT_CONNECTING && reported != (int)Matchmaking::CONNECTION_SUCCESS)
+        host::window_match_alert();
       reported = n;
     }
   }
@@ -4487,7 +4499,9 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
       // 0x61 row half margin (4 bytes): the label with its word set `margin` texels in from the left (the page's
       //   style with the host's icon on the plate). 0x66: the friends beside the list: n, then per friend: character or
       //   0xFF, 16 bytes name, 16 bytes status (Online, In a match, In a lobby, Searching).
-      if (payload_len >= 1 && payload[0] >= 0x60 && payload[0] <= 0x68) {
+      // 0x69 row: that lobby's short code (lobby_code.h), 3 letters, empty when unknown; row 0xFF this player's own
+      //   lobby's (the room's host's in a room, else this player's own code's).
+      if (payload_len >= 1 && payload[0] >= 0x60 && payload[0] <= 0x6A) {
         struct Row { std::string code, name, line, mode, rules; uint8_t have = 0, size = 0, kind = 1;
                      std::vector<std::pair<uint8_t, std::string>> seats; };
         static const char* const kCharacters[26] = {"Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser",
@@ -4578,6 +4592,31 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
           return true;
         }
         if (payload[0] == 0x63) { slippi::arena::browse_stop(); q.clear(); return true; }
+        // 0x6A: the party's "+" (owner 12-01): the YouGame Friends select by code opens, this player's lobby (the party)
+        //   open on their code; a friend who types it, or its short code, or this player's name, joins.
+        if (payload[0] == 0x6A) {
+          host::log("online menu: Lobbies page: the party's + opens the Friends select");
+          slippi::native_practice::open_friends_select();
+          q.assign(1, 1);
+          return true;
+        }
+        if (payload[0] == 0x69 && payload_len >= 2) {
+          q.clear();
+          std::string code;
+          if (payload[1] == 0xFF) {
+            const slippi::arena::View v = slippi::arena::view();
+            code = v.active && !v.room.members.empty() && !v.room.members.front().code.empty() ? v.room.members.front().code
+                                                                                              : yougame::identity().code;
+          } else if (payload[1] < rows.size()) {
+            code = rows[payload[1]].code;
+          }
+          if (const char* t = host::test_env::getenv("MELEE_TEST_LOBBY_OWN_CODE"); t && *t && payload[1] == 0xFF) code = t;
+          const std::string s3 = lobby_code::short_code(code);
+          q.assign(s3.begin(), s3.end());
+          static int told = 0;
+          if (told < 6) { ++told; host::log("online menu: Lobbies page: row %d's short code %s (%s)", (int)payload[1], s3.c_str(), code.c_str()); }
+          return true;
+        }
         // 0x68: the room this player is in, for the select's own status block (owner's pick L1, 11-29): its header
         // ("Grizzly's Lobby", 32 bytes), who fights now ("Grizzly vs Dillon", 48) and the room's own line for this
         // player (what it is doing: watching, next, waiting; 64). Nothing out of a room.
@@ -4587,7 +4626,9 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
           if (!v.active || v.room.members.empty()) return true;
           const auto put = [&](const std::string& s, size_t n) { std::string w = s.substr(0, n - 1); w.resize(n, '\0'); q.insert(q.end(), w.begin(), w.end()); };
           const slippi::arena::Member& host_member = v.room.members.front();   // the first in is the host
-          put((host_member.name.empty() ? std::string("A") : host_member.name) + "'s Lobby", 32);
+          // The room's code beside its name (owner 12-01: "have visible lobby code"), the code friends type to join.
+          const std::string short3 = lobby_code::short_code(host_member.code);
+          put((host_member.name.empty() ? std::string("A") : host_member.name) + "'s Lobby" + (short3.empty() ? std::string() : "  " + short3), 32);
           std::string fight;
           int fighters = 0;
           for (int i = 0; i < slippi::arena::kRingMax; ++i) {
@@ -4620,7 +4661,11 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
           for (const auto& s : seats) { q.push_back(s.first); put(s.first == 0xFF && s.second.empty() ? std::string("Open seat") : s.second, 16); }
           std::vector<std::pair<uint8_t, std::string>> party;
           if (const char* t = host::test_env::getenv("MELEE_TEST_PARTY"); t && *t) party = people(t);
-          else party.push_back({0xFF, yougame::identity().name.empty() ? std::string("You") : yougame::identity().name});
+          else if (const slippi::arena::View v = slippi::arena::view(); v.active && !v.room.members.empty()) {
+            // In a room: its people are the party (owner 11-30: the party's "+" invites friends into it).
+            for (const slippi::arena::Member& m : v.room.members)
+              party.push_back({m.character < 26 ? m.character : (uint8_t)0xFF, m.name.empty() ? std::string("Player") : m.name});
+          } else party.push_back({0xFF, yougame::identity().name.empty() ? std::string("You") : yougame::identity().name});
           q.push_back((uint8_t)std::min<size_t>(party.size(), 8));   // a party of up to 8 (owner 11-29), as an Arena room
           for (size_t i = 0; i < party.size() && i < 8; ++i) { q.push_back(party[i].first); put(party[i].second, 16); }
           return true;

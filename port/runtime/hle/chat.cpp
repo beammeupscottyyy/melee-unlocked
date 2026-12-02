@@ -377,6 +377,7 @@ bool settings_read(const std::string& key, const std::string& value) {
   else if (key == "chat_bubbles") g_settings.bubbles = std::clamp(n, 0, 2);
   else if (key == "chat_translate") g_settings.translate = std::clamp(n, 0, 2);
   else if (key == "chat_pad_layout") g_settings.pad_layout = std::clamp(n, 0, 1);
+  else if (key == "chat_pad_open") g_settings.pad_open = std::clamp(n, 0, 2);
   else if (key == "chat_mute") {
     const size_t bar = value.find('|');
     if (bar != std::string::npos && bar > 0 && g_settings.muted.size() < 200)
@@ -392,7 +393,8 @@ std::string settings_lines() {
                     "\nchat_pad_layout " + std::to_string(g_settings.pad_layout) + "\nchat_css_place " +
                     std::to_string(g_settings.css_place) + "\nchat_css_show " + std::to_string(g_settings.css_show ? 1 : 0) +
                     "\nchat_bubbles " + std::to_string(g_settings.bubbles) + "\nchat_feed_bg " + std::to_string(g_settings.feed_bg) + "\nchat_feed_x " + std::to_string(g_settings.feed_x) +
-                    "\nchat_feed_y " + std::to_string(g_settings.feed_y) + "\nchat_translate " + std::to_string(g_settings.translate) + "\n";
+                    "\nchat_feed_y " + std::to_string(g_settings.feed_y) + "\nchat_translate " + std::to_string(g_settings.translate) +
+                    "\nchat_pad_open " + std::to_string(g_settings.pad_open) + "\n";
   for (const auto& m : g_settings.muted) {
     std::string key = m.key;
     key.erase(std::remove_if(key.begin(), key.end(), [](char c) { return c == '|' || c == '\n' || c == '\r'; }), key.end());
@@ -638,7 +640,17 @@ void filter_pads(PadView pads[4], unsigned keyboard_ports, uint32_t frame) {
       if (t.open && !can) { t.open = false; g_guard[s] = 1; }
       if (!t.open) {
         if ((in.buttons & pad::kZ) && (in.buttons & pad::kDown) && !(g_prev[s].buttons & pad::kDown) && can_fold_locked()) fold_locked();
-        else if (can && (keyboard_ports & (1u << s)) == 0 && pad::chord(in, g_prev[s])) open_pad(s, in);
+        else if (can && (keyboard_ports & (1u << s)) == 0) {
+          // In a match the keyboard needs Z + D-pad Up held together for half a second (1.0.51, a player: spamming
+          // taunt with Z opened it mid-fight and the fighter stood still); on the select it opens at once.
+          static int held[4] = {};
+          const bool want_l = g_settings.pad_open == 1;
+          const bool both = g_settings.pad_open != 2 && (in.buttons & pad::kZ) && (in.buttons & pad::kUp) &&
+                            (!want_l || (in.buttons & pad::kL));
+          held[s] = both ? held[s] + 1 : 0;
+          const bool edge = both && !(g_prev[s].buttons & pad::kUp);
+          if (g_in_match ? held[s] == 30 : edge) open_pad(s, in);
+        }
       } else {
         const pad::Result r = t.keys.step(in, t.text, t.team, (int)g_recent.size());
         if (r.layout_changed) {
