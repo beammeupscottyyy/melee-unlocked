@@ -473,7 +473,8 @@ static void header_text(MuRankedWidgets* w, const MuRankedSetupModel* m, const M
     for (i=0; i<2; ++i) {
         /* Slippi GameSetup.c InitPlayerInfo: the name at scale 5 and the code 2 units under it at scale 3,
          * gray, both 3.55 units in from x 28 to leave room for the rank icon (10 px a unit here). */
-        w->names[i]=text_create(w,widen_x(i ? 564.5f : 75.5f),39,.7f*5.f/6.f);
+        /* 14 px further in than Slippi's 75.5 (owner 12-01: the rank badge sat on the name's first letter) */
+        w->names[i]=text_create(w,widen_x(i ? 550.5f : 89.5f),39,.7f*5.f/6.f);
         if (w->names[i]) {
             unsigned player=i ? !m->local_player : m->local_player;
             char name[31], code[10];

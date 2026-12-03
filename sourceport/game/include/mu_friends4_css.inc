@@ -486,6 +486,12 @@ static u32 mu_friends4_css_start(u32 trigger, int ready)
         const unsigned hint = mu_f4.view.block_hint;
         unsigned char start[2] = { MU_LOBBY_OP_START, 0 };
         if (mu_f4_partner_start()) return 0;   /* the host's Invite, P2 or CPU on the empty partner door */
+        /* Guest 1 may search. A Pro AI in that seat has no rank, so START says so and does not queue. */
+        if ((mu_f4.view.mode & MU_LOBBY_M_RANKED) && mu_lobby_partner_want() == MU_LOBBY_WANT_PROAI) {
+            lbAudioAx_80024030(3);
+            mu_f4_note(MU_LOBBY_HINT_RANKED_HUMANS);
+            return 0;
+        }
         if (hint != MU_LOBBY_HINT_START_SEARCH && hint != MU_LOBBY_HINT_START_PARTNER) {
             lbAudioAx_80024030(3);
             mu_f4_note(hint);
@@ -1854,9 +1860,10 @@ static void mu_f4_panel_text(const MuLobbyView* v, unsigned hint, int noted, int
         /* The room took no ranked search: said for the note's time, where the search's line is. */
         strcpy(p->line[1], "Ranked is not open yet");
         p->spin[1] = 0;
-    } else if (hint == MU_LOBBY_HINT_RANKED_HUMANS) {
-        /* Ranked is people only: steady until the partner seat is a friend or open. */
-        strcpy(p->line[1], "Ranked: no CPU or Player 2");
+    } else if (hint == MU_LOBBY_HINT_RANKED_HUMANS ||
+               ((v->mode & MU_LOBBY_M_RANKED) && partner->kind == MU_LOBBY_KIND_LOCAL && want == MU_LOBBY_WANT_PROAI)) {
+        /* A CPU or a Pro AI has no rank. Guest 1 (Player 2) plays on this account's rank. */
+        strcpy(p->line[1], "Ranked: no CPU");
         p->spin[1] = 0;
     } else if (host && (v->flags & MU_LOBBY_F_INVITING)) {
         strcpy(p->line[1], "Waiting for players");
@@ -1883,7 +1890,8 @@ static void mu_f4_panel_text(const MuLobbyView* v, unsigned hint, int noted, int
     } else if (partner->kind == MU_LOBBY_KIND_LOCAL && host && want == MU_LOBBY_WANT_PROAI) {
         sprintf(p->line[2], "Partner: %s", mu_lobby_partner_pro_name());   /* 9 + at most 13 */
     } else if (partner->kind == MU_LOBBY_KIND_LOCAL) {
-        strcpy(p->line[2], "Partner: Player 2");
+        /* Ranked: this controller is Guest 1 and plays on the signed-in account's rank. */
+        strcpy(p->line[2], (v->mode & MU_LOBBY_M_RANKED) ? "Partner: Guest 1" : "Partner: Player 2");
     } else if (partner->kind == MU_LOBBY_KIND_CPU) {
         strcpy(p->line[2], "Partner: CPU");
     } else if (v->flags & MU_LOBBY_F_INVITING) {
@@ -2488,6 +2496,14 @@ static void mu_friends4_css_frame(void)
         mu_f4_doors(css, mine);        /* the view first: the host's doors then see what the room has */
         mu_f4_partner_sync(css, mine);
         mu_f4_test_partner(mine);
+        /* Keyboard Tab never reaches this select: the host keeps it for Practice, and Practice
+         * does not open here. 0xEF / 0x4C is that press, once. The same cycle as A on the tab. */
+        if (mu_f4_doubles() && mine == 0 && mu_f4_host()) {
+            unsigned char ask = 0x4C, hit = 0;
+            unsigned int got = 0;
+            if (mu_slippi_cmd(0xEF, &ask, 1, &hit, 1, &got) == 0 && got == 1 && hit)
+                (void) mu_friends4_partner_cycle(1);
+        }
         mu_f4_p2_auto();
         mu_f4_pair_paint(css, mine);
         mu_f4_host_doors(css, mine);

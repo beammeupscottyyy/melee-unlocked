@@ -857,6 +857,24 @@ bool toggle_line(Room& r, uint8_t id) {
   return true;
 }
 
+bool watch(Room& r, uint8_t id) {
+  const Role now = role(r, id);
+  if (now == Role::Absent) return false;
+  if (now == Role::Fighter) {
+    if (r.in_game) return false;
+    const int s = ring_slot(r, id);
+    if (r.streak_id == id) { r.streak_id = kNone; r.streak = 0; }
+    if (r.leaving_slot == s) { r.leaving_slot = kNone; r.incoming = kNone; r.leaver_plays_winner = false; }
+    r.ring[s] = kNone;
+    r.tenure[s] = 0;
+    clear_switch(r);
+    normalize(r);
+    bump(r);
+    return true;
+  }
+  return toggle_line(r, id);
+}
+
 bool ask(Room& r, uint8_t id) {
   const Role now = role(r, id);
   if (now == Role::Absent || now == Role::Fighter) return false;

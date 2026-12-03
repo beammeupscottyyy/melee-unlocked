@@ -1,6 +1,7 @@
 // The installed YouGame app as the launcher's sign-in (launcher_yougame_app.h).
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <cstdlib>
+#include <cctype>
 #include <cwchar>
 #include <functional>
 #include <map>
@@ -308,7 +309,8 @@ bool is_helper = false;
 }  // namespace
 #endif
 Answer ask_direct(bool staging, const std::string& version, int timeout_ms);
-Social social_direct(bool staging, const std::string& version, const std::vector<json>& requests, int timeout_ms);
+Social social_direct(bool staging, const std::string& version, const std::vector<json>& requests, int timeout_ms,
+                     const std::string& expected_code);
 Answer ask(bool staging, const std::string& version, int timeout_ms) {
 #ifdef _WIN32
   if (!is_helper) return answer_from(in_helper({{"op", "ask"}, {"staging", staging}, {"version", version}, {"timeout", timeout_ms}}, timeout_ms).value("hello", json()));
@@ -337,20 +339,35 @@ Answer ask_direct(bool staging, const std::string& version, int timeout_ms) {
   });
 }
 
-Social social(bool staging, const std::string& version, const std::vector<json>& requests, int timeout_ms) {
+Social social(bool staging, const std::string& version, const std::vector<json>& requests, int timeout_ms,
+              const std::string& expected_code) {
 #ifdef _WIN32
   if (!is_helper) {
-    const json r = in_helper({{"op", "social"}, {"staging", staging}, {"version", version}, {"timeout", timeout_ms}, {"requests", requests}}, timeout_ms);
+    const json r = in_helper({{"op", "social"}, {"staging", staging}, {"version", version}, {"timeout", timeout_ms},
+                              {"requests", requests}, {"expected_code", expected_code}}, timeout_ms);
     Social got; got.hello = answer_from(r.value("hello", json()));
     if (r.is_object() && r.count("answers") && r["answers"].is_object()) for (auto it = r["answers"].begin(); it != r["answers"].end(); ++it) got.answers[it.key()] = it.value();
     return got;
   }
 #endif
-  return social_direct(staging, version, requests, timeout_ms);
+  return social_direct(staging, version, requests, timeout_ms, expected_code);
 }
-Social social_direct(bool staging, const std::string& version, const std::vector<json>& requests, int timeout_ms) {
+Social social_direct(bool staging, const std::string& version, const std::vector<json>& requests, int timeout_ms,
+                     const std::string& expected_code) {
   Social got;
   got.hello = run(staging, version, timeout_ms, [&](const Request& request, Answer& out) {
+    if (!expected_code.empty()) {
+      if (out.state != Answer::kSignedIn) return;
+      const json code = request({{"type", "mpCode"}}, 8000);
+      if (!code.is_object() || !code.value("ok", false) || !code.count("result") ||
+          !code["result"].is_object() || !code["result"].count("code") ||
+          !code["result"]["code"].is_string()) return;
+      out.code = code["result"]["code"].get<std::string>();
+      std::string actual = out.code, expected = expected_code;
+      for (char& c : actual) c = (char)std::tolower((unsigned char)c);
+      for (char& c : expected) c = (char)std::tolower((unsigned char)c);
+      if (actual != expected) return; // keep the room code off the wrong account's channel
+    }
     for (const json& body : requests) {
       const std::string type = body.value("type", std::string());
       got.answers[type] = request(body, type == "mpFriend" ? timeout_ms : 8000);
@@ -374,7 +391,7 @@ bool helper_main(const wchar_t* command_line, int* code) {
     if (job.value("op", std::string()) == "ask") out["hello"] = answer_json(ask_direct(staging, version, timeout));
     else {
       std::vector<json> requests; if (job.count("requests") && job["requests"].is_array()) for (const auto& q : job["requests"]) requests.push_back(q);
-      const Social s = social_direct(staging, version, requests, timeout);
+      const Social s = social_direct(staging, version, requests, timeout, job.value("expected_code", std::string()));
       out["hello"] = answer_json(s.hello); out["answers"] = json::object(); for (const auto& [k, v] : s.answers) out["answers"][k] = v;
     }
   }

@@ -190,10 +190,12 @@ u32 mu_squad_animation_heap(u32 original, uintptr_t lo, uintptr_t hi)
     u32 available = hi > lo ? (u32) (hi - lo) & ~31u : 0;
     /* Heap 1's retail match user is ftData_80085A14's animation fallback.
      * With every fighter preloaded it needs zero bytes; stages, effects and
-     * items use MEM1. Keep 1 MiB for fallback/fragmentation, also the maker's
-     * documented ARAM_KEEP floor (donor_load.c). Refuse oversized lineups. */
+     * items use MEM1. A 6-player online match still fell back to this heap for
+     * a 1.63 MiB fighter file (1.0.51 crash reports). Keep 3 MiB so it fits
+     * with room for fragmentation; refuse lineups that exceed the remaining
+     * animation budget. */
     (void) original;
-    s_alla_budget = available > 0x100000u ? available - 0x100000u : 0;
+    s_alla_budget = available > 0x300000u ? available - 0x300000u : 0;
     return s_alla_budget;
 }
 

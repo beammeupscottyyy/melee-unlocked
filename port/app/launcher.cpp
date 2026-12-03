@@ -3085,7 +3085,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       // version now, so the game's offer to restart in it is ready when a player takes it.
       launcher::yougame::set_restart_older(yougame_restart_older);
       launcher::yougame::set_open_connect([] { PostMessageW(g_main, WM_APP_YOUGAME_OPEN_CONNECT, 0, 0); });
-      launcher::yougame::set_resolve([](const std::string& typed, bool* lobby) { return launcher::yglobby::resolve_name(typed, lobby); });
+      launcher::yougame::set_resolve([](const std::string& typed, bool* lobby) { return launcher::yglobby::resolve_online_name(typed, lobby); });
       if (!vanilla_active())
         std::thread([exe = source_exe_dir() + "\\melee_source.exe", dll = source_exe_dir() + "\\melee_game.dll",
                      version = g_active_version.empty() ? std::string(MELEE_PORT_VERSION) : g_active_version.substr(0, g_active_version.find('-'))] {
@@ -3197,6 +3197,18 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
               if (op == "menuesc") { PostMessageW(m, WM_KEYDOWN, VK_ESCAPE, 1); Sleep(300); continue; }
               for (int i = 0; i <= n; ++i) { PostMessageW(m, WM_KEYDOWN, VK_DOWN, 1); Sleep(40); }
               PostMessageW(m, WM_KEYDOWN, VK_RETURN, 1); Sleep(400);
+            }
+            else if (op == "bridge") {
+              // Hidden integration runs exercise the real launcher's sign-in, lookup and ticket path.
+              // The launch token goes only to the caller's private test file.
+              std::string directory, path; ss >> directory >> path;
+              std::replace(directory.begin(), directory.end(), '|', ' ');
+              std::replace(path.begin(), path.end(), '|', ' ');
+              launcher::yougame::set_build(MELEE_PORT_VERSION, widen(directory + "/melee_source.exe"), widen(directory + "/melee_game.dll"));
+              const std::string token = launcher::yougame::new_launch_token();
+              std::ofstream out(std::filesystem::u8path(path));
+              out << nlohmann::json{{"url", launcher::yougame::bridge_url()}, {"token", token}}.dump();
+              log("  real launcher bridge exported");
             }
             else if (op == "settings") { SendMessageW(g_main, WM_APP + 79, 0, 0); Sleep(300); }   // the Settings start's checks, logged
             else if (op == "quit") { PostMessageW(g_main, WM_CLOSE, 0, 0); break; }

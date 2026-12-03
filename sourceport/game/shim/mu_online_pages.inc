@@ -78,11 +78,12 @@ static int pages_unranked_stepped;   /* the player moved Unranked's slider since
 static int pages_unranked_value(void)
 {
     if (agent_copy) return 0;
-    /* A remembered YouGame or Both while YouGame is not signed in and Slippi is: Slippi Unranked (player report
-     * 11-26: Slippi's page showed only "Unranked", refused with "YouGame is not signed in", and a Slippi-only
-     * player could not play Unranked at all). A choice made on the slider this session still stands. */
-    if (unranked_val >= 0 && unranked_val < 2 && !pages_unranked_stepped && !(yg_flags & YG_ROWS_OPEN) &&
-        slp.app_state == MU_SLP_APP_LOGGED_IN)
+    /* A remembered YouGame or Both on Slippi's page, while YouGame is not signed in and Slippi is:
+     * Slippi Unranked (player report 11-26: that page showed only "Unranked", refused with "YouGame is
+     * not signed in", and a Slippi-only player could not play Unranked at all). YouGame's page keeps
+     * its own queue. A choice made on the slider this session still stands. */
+    if (slippi_submenu && unranked_val >= 0 && unranked_val < 2 && !pages_unranked_stepped &&
+        !(yg_flags & YG_ROWS_OPEN) && slp.app_state == MU_SLP_APP_LOGGED_IN)
         return 2;
     return unranked_val >= 0 ? unranked_val : slippi_submenu ? 2 : 0;
 }

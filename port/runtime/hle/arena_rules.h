@@ -179,6 +179,10 @@ bool set_mode(Room& room, Mode mode);
 bool set_ffa_allowed(Room& room, bool allowed);
 // A spectator steps into the line, or out of it to just watch. Fighters are not moved by this.
 bool toggle_line(Room& room, uint8_t id);
+// The select's HMN tab (owner 12-01, Rivals 2 style): a player switches between playing and spectating. A fighter
+// leaves the ring between games (the next in line takes the seat) and only watches; someone in line steps out of it;
+// a spectator goes back in line (an open seat takes them at once). False when nothing changed (a fighter mid-game).
+bool watch(Room& room, uint8_t id);
 // A member who is not fighting asks to play the next game.
 bool ask(Room& room, uint8_t id);
 // A fighter answers the ask. The first yes gives up that fighter's spot: at once between games,

@@ -312,7 +312,15 @@ void run(std::string code, bool auto_search, int auto_humans) {
             host::log("doubles: invite sent, waiting for the partner (%s)",invited.empty()?"link":"named");
             h.notice=invite_line=invited_line(invited); press_notice=true; publish(h,!retained);
           }
-        } catch (...) { host::log("doubles: invite picker closed"); }
+        } catch (const std::exception& e) {
+          host::log("doubles: invite picker closed: %.120s", e.what());
+          if (std::string(e.what()) != "Cancelled" && h.phase == Phase::Home) {
+            h.notice=std::string(e.what()).find("account") != std::string::npos
+                     ? "Invite needs the same YouGame account in the app and launcher\nSign in there, then press Z again"
+                     : "Invite failed. Check the YouGame app, then press Z again\nIf it keeps failing, send recent logs";
+            press_notice=true; publish(h,!retained);
+          }
+        }
         std::lock_guard<std::mutex> lock(ui.mutex); ui.picker=false;
       }
       // After the result the players are on the results screen: the home's lobby and its dissolve wait for the

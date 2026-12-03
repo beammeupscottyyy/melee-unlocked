@@ -56,6 +56,7 @@ int mu_player_voice(int slot);                                /* shim/mu_entry.c
 #define ARROW_DY (-12.0f)        /* the tag's arrow's middle above the tag's point, 480 units */
 #define ROBOT_DY (-32.8f)        /* the robot's middle above the tag's point, 480 units: the letters' middle (measured) */
 #define ROBOT_HEIGHT 14.5f       /* at most the letters' height, 480 units (ten robot units) */
+#define DEV_DY (-55.0f)          /* above the player indicator's letters and backing, not on its plate */
 
 static unsigned char robot_image[ROBOT_SIZE * ROBOT_SIZE * 4];   /* GX RGBA8: 4x4 tiles, AR then GB */
 static int robot_built;
@@ -191,15 +192,15 @@ static GXColor dev_hue(unsigned h)
     return c;
 }
 
-/* The developer's DEV over the plate's whole room (the three spaces and the icon's room): centred on the tag's
- * point, as wide as both, the letters' height. */
+/* The developer's DEV above the player indicator: centred on the tag's point and as wide as the
+ * plate's room (the three spaces and the icon's room). */
 static void dev_tag_draw(HSD_Text* text, float x, float y, float dx, float width)
 {
     static const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
     const float ws = mu_widescreen() ? 0.26952344f / 0.4f : 1.0f;
     const float span = 2.0f * dx + width;          /* the room, 640x480 units */
     float side = span / 3.0f / ws * 1.08f;          /* one letter's picture */
-    float cy = y + ROBOT_DY;
+    float cy = y + DEV_DY;
     int letter, i;
     if (side > ROBOT_HEIGHT * 1.25f) side = ROBOT_HEIGHT * 1.25f;
     if (!dev_built) dev_build();

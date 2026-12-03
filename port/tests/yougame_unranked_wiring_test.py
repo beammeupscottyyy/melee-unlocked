@@ -190,6 +190,12 @@ struct { struct { int connection_state; } msrb; int chat_window_opened; unsigned
 int doubles_teams() { return 0; } void mu_slippi_sss_find_match() { std::abort(); }   // the 4-peer Doubles CSS: off here
 unsigned char chosen;unsigned char* char_chosen=&chosen;
 int capability,p2p,ready,allowed,starts,searches;
+#include <cstring>
+int mu_slippi_sss_lock_in(int) { std::abort(); }
+void mu_slippi_find_opponent(int,const unsigned char*) { std::abort(); }
+void mu_slippi_find_opponent_text(int,const unsigned char*,unsigned) { std::abort(); }
+const char* mu_test_getenv(const char*) { return nullptr; }
+void OSReport(const char*, ...) {}
 int test_skip_code_entry;   // tests only in the CSS (MELEE_TEST_ARENA_PRESS_START): never set here
 std::string hint;
 char z_key[16]="Z",prompt[64];

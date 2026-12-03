@@ -341,12 +341,19 @@ int main(int argc, char** argv) {
   {
     CHECK(new_room_code().size() == 12 && new_room_code() != new_room_code());
     for (char c : new_room_code()) CHECK((c >= 'a' && c <= 'z') || (c >= '2' && c <= '9'));
-    // The Doubles home needs YouGame's own record of this release (its listing's buildId, native_build). The
-    // test site lists nothing: the launcher says so and sends no ticket.
+    // This release is not on the page (the test build is 1.0.0). With no listing at all the launcher
+    // refuses and sends no ticket. When the page is handing out some other build, Doubles uses that
+    // record so the home can open before this release is listed.
     const std::string before = f.last_ticket;
     const json home = call(f, post(R"({"type":"mpFriend","hold":true,"players":2,"compatibility":"doubles-lobby-1:mu"})"));
-    CHECK(home["ok"] == false && home["error"].get<std::string>().find("opens once YouGame lists") != std::string::npos);
-    CHECK(f.last_ticket == before);
+    if (home["ok"] == false) {
+      CHECK(home["error"].get<std::string>().find("opens once YouGame lists") != std::string::npos);
+      CHECK(f.last_ticket == before);
+    } else {
+      const json sent_home = json::parse(f.last_ticket);
+      CHECK(sent_home["mu_doubles"] == 1 && sent_home["teams_lobby"] == 1 && sent_home["players"] == 4);
+      CHECK(sent_home["native_build"].is_string() && !sent_home["native_build"].get<std::string>().empty());
+    }
     json sent;
     const json lobby = call(f, post(R"({"type":"mpFriend","hold":true,"players":4,"compatibility":"friends-lobby-1:mu"})"));
     CHECK(lobby["ok"] == true);

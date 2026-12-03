@@ -843,9 +843,15 @@ int main(void)
           LINES("Character selected", 2, "Ranked is not open yet", 0, "Partner: invite a friend", 0), "Tab changes partner", "");
     check(&v, MU_LOBBY_HINT_UNRANKED_ONLY, 0, MU_LOBBY_WANT_INVITE, "",
           LINES("Character selected", 2, "Press START to invite", 1, "Partner: invite a friend", 0), "Tab changes partner", "");
-    /* Ranked is people only: steady while the partner seat is a CPU or a second controller. */
+    /* Ranked refuses a CPU. Guest 1 plays on this account's rank and can search. A Pro AI cannot. */
     check(&v, MU_LOBBY_HINT_RANKED_HUMANS, 0, MU_LOBBY_WANT_FIND, "",
-          LINES("Character selected", 2, "Ranked: no CPU or Player 2", 0, "Partner: find online", 0), "Tab changes partner", "");
+          LINES("Character selected", 2, "Ranked: no CPU", 0, "Partner: find online", 0), "Tab changes partner", "");
+    v.mode |= MU_LOBBY_M_RANKED; v.seats[1].kind = MU_LOBBY_KIND_LOCAL;
+    check(&v, MU_LOBBY_HINT_START_SEARCH, 0, MU_LOBBY_WANT_P2, "",
+          LINES("Character selected", 2, "Press START to search", 1, "Partner: Guest 1", 2), "Tab changes partner", "");
+    check(&v, MU_LOBBY_HINT_START_SEARCH, 0, MU_LOBBY_WANT_PROAI, "",
+          LINES("Character selected", 2, "Ranked: no CPU", 0, "Partner: Falco (Pro AI)", 2), "Tab changes partner", "");
+    v.mode &= ~MU_LOBBY_M_RANKED; v.seats[1].kind = MU_LOBBY_KIND_OPEN;
     /* Waiting for every game, a player reconnecting. */
     check(&v, MU_LOBBY_HINT_NOT_READY, 0, 0, "",
           LINES("Character selected", 2, "Waiting for players", 1, "Partner: find online", 0), "Tab changes partner", "");

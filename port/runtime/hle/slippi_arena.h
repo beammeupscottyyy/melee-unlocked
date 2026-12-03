@@ -78,11 +78,13 @@ enum class Act : uint8_t {
   JoinInvite = 27,               // go to the lobby of the invite waiting (View::invite_from)
   SetPublic = 28,                // the Lobby's host: Looking for `arg` (0 off, 1 2v2, 2 3v3, 3 free-for-all) on the board
   SeekPublic = 30,               // this player looks at the public Lobbies (the Join page opened): two minutes
+  Spectate = 31,                 // the select's HMN tab: this player switches between playing and spectating (watch())
+  PlayWithout = 32,              // the host: fighters not locked in go out to spectate, the next in line plays
 };
 void act(Act a, uint8_t arg = 0, const std::string& text = {});
-// A Direct search the player typed a code for under YouGame with no app: the Lobby also goes to that friend's lobby
-// (slippi_online start_find_match). Any thread.
-void note_direct_code(const std::string& code);
+// A typed code under standalone YouGame Friends belongs to the room. Returns true when the
+// room handles the attempt, so Direct matchmaking does not start a competing connection.
+bool note_direct_code(const std::string& code);
 
 struct View {
   bool active = false;      // in a room
@@ -95,6 +97,7 @@ struct View {
   std::string status;                       // one plain line: what this member's game is doing
   std::string notice;                       // a short-lived line beside the room tab (a full room), else empty
   uint16_t warming = 0;                     // who is warming up in Training (the warm-up room), a bit per member id
+  uint16_t ready = 0;                       // who is locked in on the select (the host's word), a bit per member id
   std::string direct_opponent;              // out of a room: the Direct opponent this player is connected to (Add Pro AI)
   // The Lobby (YouGame with no app): this room is one; this player's own code (theirs to give out: any member's
   // code brings a friend here); a friend's invite waiting (their name, else empty); a short line over the match too.

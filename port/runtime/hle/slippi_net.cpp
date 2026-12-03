@@ -3138,15 +3138,17 @@ void Matchmaking::startMatchmaking() {
     // A code typed on the YouGame page's Friends select (menu pick 1) is a YouGame Direct, as it is under the
     // launcher: it never needs a Slippi sign-in (player reports 11-29: "Sign in to Slippi" on YouGame Friends).
     if (!agent && youGameDirect()) route = yougame::mode_policy::MatchmakingRoute::YouGame;
-    // The online menu's two pages (owner's pick 11-18): a Slippi-page pick searches Slippi for
-    // Ranked and Unranked too, and YouGame-page Unranked searches YouGame alone; Both Unranked
-    // (pick 2, searches YouGame and Slippi) keeps the app's mixed Unranked.
+    // The online menu's two pages (owner's pick 11-18): a Slippi-page Unranked searches Slippi,
+    // and YouGame-page Unranked searches YouGame alone. Ranked is YouGame's queue only (there is
+    // no Slippi Ranked row). Both Unranked (pick 2) keeps the app's mixed Unranked.
     if (!agent && search_settings_.friend_room.empty() &&
         (search_settings_.mode == RANKED || search_settings_.mode == UNRANKED)) {
       const int service = yougame::menu_service();
-      if (service == 0)
+      if (search_settings_.mode == RANKED)
+        route = yougame::mode_policy::MatchmakingRoute::YouGame;
+      else if (service == 0)
         route = login ? yougame::mode_policy::MatchmakingRoute::Slippi : yougame::mode_policy::MatchmakingRoute::Locked;
-      else if (service == 1 && search_settings_.mode == UNRANKED)
+      else if (service == 1)
         route = yougame::mode_policy::MatchmakingRoute::YouGame;
     }
     if (route == yougame::mode_policy::MatchmakingRoute::Locked) {
@@ -3154,7 +3156,8 @@ void Matchmaking::startMatchmaking() {
       return;
     }
     if (route == yougame::mode_policy::MatchmakingRoute::YouGame) {
-      if (unranked) host::log(vanilla ? "yougame: unranked on YouGame (no Slippi login)"
+      if (search_settings_.mode == RANKED) host::log("yougame: ranked on YouGame");
+      else if (unranked) host::log(vanilla ? "yougame: unranked on YouGame (no Slippi login)"
                                       : "yougame: unranked on YouGame (not vanilla Melee Unlocked)");
       slippi_user_.reset();
       startYouGameMatchmaking(unranked && vanilla ? yougame::blend::kSearchYouGameOnly : nullptr);
@@ -3193,6 +3196,12 @@ void Matchmaking::startMatchmaking() {
 
   // This is the real Slippi route (standalone or the app's signed-in Direct, Teams and Party).
   // Local test peering returned above and keeps an unknown provider.
+  // Ranked never reaches Slippi's queue (owner 11-18). A launch with no YouGame session stops here.
+  if (search_settings_.mode == RANKED) {
+    host::log("yougame: ranked refused: not signed in to YouGame (Slippi Ranked is not in this build)");
+    fail("Sign in to YouGame to play Ranked.");
+    return;
+  }
   display_provider_ = display::Provider::Slippi;
   const std::string error = openSlippiTicket(me, {}, 0);
   if (!error.empty()) { fail(error); return; }

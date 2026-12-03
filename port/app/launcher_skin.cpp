@@ -711,7 +711,7 @@ void rail(HDC dc, const launcher::yglobby::Data& d, int W, int H) {
       const bool by_badge = tag && launcher::yglobby::tag_beside_badge();
       const double tag_right = (pl.in_match && !pl.you) ? x0 + 180 : x0 + 213;
       const double room = by_badge ? tag_right - 12 - tw - nx : x0 + 177 - nx - (tag ? tw + 5 : 0);
-      mt(dc, shown, nx, ty, 17, RGB(240, 240, 240), room);
+      mt(dc, shown, nx, ty, 17, tag && tag->name ? tag->name : RGB(240, 240, 240), room);
       if (by_badge) {   // beside the badge, on the row's centre like it (owner 11-29 option)
         const double ph = 14;
         launcher::yglobby::draw_tag(dc, R(tag_right - 6 - tw, y + (h - ph) / 2, tw, ph), *tag, g_f11b, P.shell);

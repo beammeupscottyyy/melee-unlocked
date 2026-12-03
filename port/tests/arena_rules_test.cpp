@@ -3,6 +3,7 @@
 // room never breaks its own rules.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "arena_rules.h"
+#include "lobby_code.h"
 #include "slippi_stage_pool.h"
 #include "../runtime/gx/arena_hand.h"
 #include <algorithm>
@@ -27,6 +28,25 @@ struct Case { const char* name; std::function<void()> body; };
 std::vector<Case>& cases() { static std::vector<Case> c; return c; }
 struct Add { Add(const char* n, std::function<void()> f) { cases().push_back({n, std::move(f)}); } };
 #define TEST(name) static void name(); static Add add_##name(#name, name); static void name()
+
+TEST(yougame_code_entry_width) {
+  CHECK(lobby_code::is_connect_code("USER#1"));
+  CHECK(!lobby_code::is_connect_code("GamerTag#1234"));
+  CHECK(!lobby_code::is_connect_code("USER#one"));
+  CHECK(!lobby_code::is_connect_code("User1"));
+  // This is the UTF-8 produced by CP932 decoding the actual Melee code entry.
+  CHECK(lobby_code::typed_text(u8"\uFF35\uFF33\uFF25\uFF32\uFF03\uFF11") == "USER#1");
+  CHECK(lobby_code::typed_text(u8"\uFF35\uFF53\uFF45\uFF52\uFF11") == "User1");
+  CHECK(lobby_code::typed_text(u8"\u3000user\uFF0312\u3000") == "user#12");
+  CHECK(lobby_code::typed_text("  User_1  ") == "User_1");
+  CHECK(lobby_code::typed_text(u8"\u540D\u524D") == u8"\u540D\u524D");
+  CHECK(lobby_code::typed_text("   ").empty());
+  CHECK(lobby_code::fold(u8"\uFF35\uFF53\uFF45\uFF52\uFF11") == lobby_code::fold("User1"));
+  CHECK(lobby_code::fold("name-with-hyphens") == "NAME-WITH-HYPHENS");
+  CHECK(lobby_code::fold("a-b") != lobby_code::fold("ab"));
+  CHECK(lobby_code::typed_text(u8"\uFF35\uFF33\uFF25\uFF32\uFF03\uFF11").find('#') != std::string::npos);
+  CHECK(lobby_code::typed_text(u8"\uFF35\uFF53\uFF45\uFF52\uFF11").find('#') == std::string::npos);
+}
 
 Room room_of(int n) {
   Room r;
@@ -315,6 +335,27 @@ TEST(toggle_line_watch_and_back) {
   CHECK((r.line == std::vector<uint8_t>{3, 2}));
   CHECK(!toggle_line(r, 0));   // a fighter does not leave the ring this way
   CHECK(!toggle_line(r, 7));
+}
+// The select's HMN tab (owner 12-01): a fighter goes to spectate between games and the next in line takes the seat;
+// pressed again, back in line; mid-game a fighter stays.
+TEST(watch_from_the_ring_and_back) {
+  Room r = room_of(3);
+  CHECK(watch(r, 1));
+  CHECK(role(r, 1) == Role::Watching && r.ring[1] == 2 && r.line.empty() && valid(r));
+  CHECK(watch(r, 1));
+  CHECK(role(r, 1) == Role::InLine && (r.line == std::vector<uint8_t>{1}));
+  CHECK(watch(r, 1));   // from the line: just watching again
+  CHECK(role(r, 1) == Role::Watching && r.line.empty());
+  CHECK(game_start(r));
+  CHECK(!watch(r, 0));   // a fighter mid-game stays
+  CHECK(!watch(r, 9));
+}
+TEST(watch_leaves_an_open_seat_that_a_return_fills) {
+  Room r = room_of(2);
+  CHECK(watch(r, 1));
+  CHECK(r.ring[1] == kNone && role(r, 1) == Role::Watching && valid(r));
+  CHECK(watch(r, 1));   // back: the open seat takes them at once
+  CHECK(r.ring[1] == 1 && r.line.empty());
 }
 TEST(watchers_are_skipped_by_rotation) {
   Room r = room_of(4);
@@ -852,12 +893,13 @@ TEST(pro_ai_one_each_and_goes_with_its_owner) {
 
 TEST(pro_ai_doubles_two_people_two_ais) {
   Room r = two_people_ffa_ok();
-  add_bot(r, 0, 2, 0);
-  add_bot(r, 1, 20, 1);
+  const uint8_t a = add_bot(r, 0, 2, 0), b = add_bot(r, 1, 20, 1);
   CHECK(switch_offered(r, Ring::Doubles));
   CHECK(propose_switch(r, 0, Ring::Doubles));
   CHECK(vote_switch(r, 1, true));
   CHECK(r.kind == Ring::Doubles && fighters(r) == 4 && ring_ready(r) && valid(r) && bots_seated_right(r));
+  CHECK(team_of_slot(r, ring_slot(r, 0)) == team_of_slot(r, ring_slot(r, 1)));
+  CHECK(team_of_slot(r, ring_slot(r, a)) == team_of_slot(r, ring_slot(r, b)));
   for (int g = 0; g < 8; ++g) {
     win(r, r.ring[(g % 2) * 2]);
     CHECK(valid(r) && bots_seated_right(r) && fighters(r) == 4);

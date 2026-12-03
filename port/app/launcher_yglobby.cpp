@@ -76,6 +76,18 @@ Data preview_data() {
     {L"ICYBOY", L"ICY#909", 14, false, false, -1, 0}, {L"shine4days", L"SHIN#12", 2, true, false, 1533, 1},
     {L"Moonwalker", L"MOON#5", 23, false, false, 1290, 0}, {L"puffpuff", L"PUFF#64", 15, false, false, 1101, 0},
   };
+  // Test runs: MELEE_LAUNCHER_TEST_ROWS="Shown=username,..." puts those rows first (a holder's tag and name colour).
+  if (std::getenv("MELEE_LAUNCHER_TEST"))
+    if (const char* t = std::getenv("MELEE_LAUNCHER_TEST_ROWS")) {
+      std::string all = t; size_t at = 0; int k = 0;
+      while (at < all.size()) {
+        const size_t end = std::min(all.find(',', at), all.size());
+        const std::string one = all.substr(at, end - at); const size_t eq = one.find('=');
+        if (eq != std::string::npos)
+          d.players.insert(d.players.begin() + k++, Player{std::wstring(one.begin(), one.begin() + eq), std::wstring(one.begin() + eq + 1, one.end()), 15, false, true, 1900, 0});
+        at = end + 1;
+      }
+    }
   d.rooms = {
     {L"hero's room", L"hero", L"Standard", {2}, 0, 1, 2, false, 0, 0, L"k7q2md"},
     {L"Doubles warmup", L"Kirbo", L"Standard", {20, 9, 15}, 1, 3, 4, false, 0, 1, L"zp4wqx"},
@@ -216,9 +228,18 @@ std::string url_part(const std::string& s) {
 }
 // One visit: a ticket from the YouGame app, the world's state over its WebSocket, your key set when it differs.
 bool visit_mains_world(bool staging, const std::string& version) {
+  // Register usernames even when the launcher has never opened its social page.
+  // mpCode is the service's canonical username and code, rather than a display-name guess.
+  if (!launcher::yougame::account().app) {
+    std::string body;
+    if (launcher::yougame::site_get("/api/multiplayer/code", &body) == 200) {
+      const json identity = json::parse(body, nullptr, false);
+      note_my_username(str(identity, "username"));
+    }
+  }
   const json ask = json{{"type", "mpTicket"}, {"world", kMainsWorld}, {"players", 2}, {"mode", "world"}};
   json t;
-  if (launcher::yougame::app::running(staging)) {
+  if (launcher::yougame::account().app && launcher::yougame::app::running(staging)) {
     const auto got = launcher::yougame::app::social(staging, version, {ask}, 10000);
     auto it = got.answers.find("mpTicket");
     trace("mains: ticket answered %d ok %d", it != got.answers.end(), it != got.answers.end() && it->second.is_object() && it->second.value("ok", false));
@@ -529,13 +550,14 @@ void maybe_visit_mains(bool staging, const std::string& version) {
       if (ch != g_playing_mine) { g_playing_mine = ch; g_mains_dirty = true; trace("playing: now %d", ch); }
     }
   }
-  if (g_mains_busy || (!g_mains_dirty && now < g_mains_next)) return;
+  if (!g_mains_dirty && now < g_mains_next) return;
   if (!launcher::yougame::app::running(staging) && !launcher::yougame::account().signed_in) return;
-  g_mains_busy = true; g_mains_dirty = false;
+  if (g_mains_busy.exchange(true)) return;
+  g_mains_dirty = false;
   std::thread([staging, version] {
     const bool ok = visit_mains_world(staging, version);
     trace("mains world visit ok %d", ok);
-    g_mains_next = GetTickCount64() + (ok ? 5 * 60 * 1000ull : 10 * 60 * 1000ull);
+    g_mains_next = GetTickCount64() + (ok ? 30000ull : 60000ull);
     g_mains_busy = false;
     if (ok) publish_view();
   }).detach();
@@ -871,6 +893,7 @@ void work(std::string version) {
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     HWND w = g_window_for_worker.load(), v = g_view_for_worker.load();
     const bool page = w && IsWindowVisible(w), view = v && IsWindowVisible(v);
+    maybe_visit_mains(launcher::yougame::env().id == "staging", version);
     if ((!page && !view) || IsIconic(GetAncestor(page ? w : v, GA_ROOT))) continue;   // only while a view of the lobby is in view
     const ULONGLONG now = GetTickCount64();
     if (g_reopened.exchange(false)) next_round = 0;   // the page was just opened: ask now
@@ -1034,13 +1057,15 @@ Data data() {
   std::stable_sort(d.players.begin(), d.players.end(), [](const Player& x, const Player& y) { return x.rating > y.rating; });
   std::stable_sort(d.live.begin(), d.live.end(), [](const Live& a, const Live& b) { return a.viewers > b.viewers; });
   // You, first in the Online list while signed in, with the launcher open whether or not the game is (YouGame lists
-  // players only while their game is open, owner 11-27: "I want to see myself here"). Counted in Online then.
+  // players only while their game is open, owner 11-27: "I want to see myself here").
   if (d.me_known && !d.me.name.empty() && !g_preview) {
     Player you = d.me;
     you.you = true; you.friend_ = false; you.link = 0;
     d.players.insert(d.players.begin(), you);
-    if (!d.me_listed) ++d.online;
   }
+  // The signed-in player list includes people in matches, while the public count can cover a different
+  // population. The tab and section counts must describe the rows this page actually shows.
+  if (d.players_known && !g_preview) d.online = (int)d.players.size();
   return d;
 }
 int lobby_state() { if (g_preview) return SRC_OK; std::lock_guard<std::mutex> lock(g_live_mx); return g_live_state.lobby; }
@@ -1297,7 +1322,7 @@ void online_list(HDC dc, const Data& d, RECT p) {
     const std::wstring shown = q.you ? q.name + L" (you)" : q.name;
     const NameTag* tag = tag_of(q);
     const int tagW = tag ? width_of(dc, g_f.tiny, tag->word) + S(10) + (int)tag_lead(*tag, S(14)) : 0, devW = tag ? tagW + S(4) : 0;
-    text(dc, shown, RECT{nx, ny, nameR - devW, ny + S(18)}, g_f.name, C_TEXT);
+    text(dc, shown, RECT{nx, ny, nameR - devW, ny + S(18)}, g_f.name, tag && tag->name ? tag->name : C_TEXT);
     if (tag) {   // the tag right after the name, centred on the name's line (owner 11-29)
       const int px = std::min(nx + width_of(dc, g_f.name, shown) + S(5), nameR - tagW);
       draw_tag(dc, rc(px, ny + S(2), tagW, S(14)), *tag, g_f.tiny, C_BG_BOT);
@@ -1715,9 +1740,10 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 // What a player typed where a code goes (owner 12-01): a player code as it is; else a lobby's short code or its
 // creator's name on the board; else a name or a short code from the names the launchers share (code:<user>).
 // "" when nothing matches. Called from the bridge's thread (muResolve).
-std::string resolve_name(const std::string& typed, bool* lobby) {
+std::string resolve_name(const std::string& input, bool* lobby) {
+  const std::string typed = lobby_code::typed_text(input);
   if (lobby) *lobby = false;
-  if (typed.find('#') != std::string::npos) return typed;
+  if (lobby_code::is_connect_code(typed)) return typed;
   const std::string f = lobby_code::fold(typed);
   if (f.empty()) return {};
   auto narrow = [](const std::wstring& w) { std::string o; for (wchar_t c : w) o += c < 128 ? (char)c : '?'; return o; };
@@ -1736,6 +1762,17 @@ std::string resolve_name(const std::string& typed, bool* lobby) {
   if (f.size() == 3)
     for (const auto& [name, code] : g_name_codes) if (lobby_code::short_code(code) == f) return code;
   return {};
+}
+std::string resolve_online_name(const std::string& typed, bool* lobby) {
+  if (const auto code = resolve_name(typed, lobby); !code.empty()) return code;
+  g_mains_dirty = true;
+  maybe_visit_mains(launcher::yougame::env().id == "staging", g_cb.version);
+  const auto until = GetTickCount64() + 10000;
+  while (g_mains_busy && GetTickCount64() < until) {
+    Sleep(50);
+    if (const auto code = resolve_name(typed, lobby); !code.empty()) return code;
+  }
+  return resolve_name(typed, lobby);
 }
 std::string code_access_token(bool force) { return code_access_token_impl(force); }
 
@@ -1819,13 +1856,16 @@ int tier_of_rating(int rating) { return tier_of(rating); }
 // the row (unique, from YouGame's server: Player::code), never the display name a player chooses.
 namespace {
 enum TagStyle { TAG_RAINBOW_TEXT = 5, TAG_RAINBOW_OUTLINE = 6, TAG_SHINE = 7, TAG_RAINBOW_SOFT = 14, TAG_PURPLE_PINK = 15,
-                TAG_RAINBOW_CAPSULE = 68, TAG_SPIN_BORDER = 86, TAG_RED = 100, TAG_HEART_PURPLE = 123, TAG_PURPLE_RAINBOW_GEAR = 207 };
+                TAG_RAINBOW_CAPSULE = 68, TAG_SPIN_BORDER = 86, TAG_RED = 100, TAG_HEART_PURPLE = 123, TAG_PURPLE_RAINBOW_GEAR = 207,
+                TAG_RED_SHINE = 300 };
 // Holders by the SHA-256 of "mu-tag:" + their lowercase YouGame username: the tag cannot be taken by a display
 // name, and the public source names nobody.
 struct TagHolder { const char* fingerprint; NameTag tag; };
 const TagHolder kTags[] = {
   {"641a5b9b9a639d82d558c625c785cdec367c609fd1c0d0f63bae5dd980244c2b", {L"DEV", TAG_PURPLE_RAINBOW_GEAR}},   // his pick
   {"51a0828c01ca3d10770cf08e83c4efdaf718c2b2b193fa974bd4c8e7495a6cff", {L"DEV", TAG_HEART_PURPLE}},   // her pick: heart, purple
+  {"4dbd726d7f4e024b9e8e0065a8ee7dfe633878f8ca7e5dc433eea5fb8135728f", {L"GOAT", TAG_RED_SHINE, RGB(0xFF, 0x4A, 0x4F)}},   // owner 12-01: red name, GOAT
+  {"14a296a12614c16011ae33bf856b54c33b0234a4b6ebf634ff00a7c9f2058c0a", {L"DEV", TAG_RED}},   // owner 12-01: DEV in YouGame red
 };
 std::string tag_fingerprint(const std::string& username) {
   const std::string text = "mu-tag:" + username;
@@ -2010,6 +2050,18 @@ void draw_tag(HDC dc, RECT r, const NameTag& nt, HFONT f, COLORREF bgc) {
       heart.CloseFigure();
       SolidBrush pink(argb(0xFF8FD0)); g.FillPath(&pink, &heart);
       text.reset(new SolidBrush(argb(0xFFE3F6)));
+      break;
+    }
+    case TAG_RED_SHINE: {   // owner 12-01: red, a light sweeping across it, white letters
+      LinearGradientBrush br(PointF(0, y), PointF(0, y + h), argb(0xFF5A5F), argb(0xB81E25));
+      g.FillPath(&br, &outer);
+      const REAL sx = x - h + (REAL)std::fmod(t * 0.6, 1.6) / 1.6f * (w + 2 * h);   // the shine's left edge
+      const PointF band_pts[4] = {PointF(sx, y + h), PointF(sx + h * 0.5f, y), PointF(sx + h * 1.2f, y), PointF(sx + h * 0.7f, y + h)};
+      GraphicsPath band; band.AddPolygon(band_pts, 4);
+      Region clip(&outer); g.SetClip(&clip);
+      SolidBrush glint(Color(110, 255, 255, 255)); g.FillPath(&glint, &band);
+      g.ResetClip();
+      text.reset(new SolidBrush(argb(0xFFFFFF)));
       break;
     }
     case TAG_RED: {   // YouGame red, dark letters

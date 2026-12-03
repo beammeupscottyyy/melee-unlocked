@@ -343,10 +343,11 @@ class Session {
       // then pick_required, and refuses a ranked queue (unranked_only).
       if (searching()) return StartBlock::Searching;
       if (!lobby_open()) return StartBlock::MatchActive;
-      // Ranked is people only: a CPU partner or a second controller can't earn or lose rating.
+      // Ranked rates people. Guest 1 (the second controller, Kind::Local) plays on this account's
+      // rank: the result lists local:<connection>:1 and the ticket keeps local_partner. A CPU has none.
       if (ranked())
         for (int i = 0; i < kDoublesSeats; ++i)
-          if (state_.seats[i].kind == Kind::Cpu || state_.seats[i].kind == Kind::Local) return StartBlock::RankedHumans;
+          if (state_.seats[i].kind == Kind::Cpu) return StartBlock::RankedHumans;
       for (int i = 0; i < kDoublesSeats; ++i)
         if (state_.seats[i].kind != Kind::Open && !state_.seats[i].picked) return StartBlock::PickRequired;
       if (ready_seen_)

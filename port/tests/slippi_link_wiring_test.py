@@ -98,7 +98,13 @@ void mu_slippi_cleanup_connections() { ++cleanups; }
 int mu_slippi_yougame_pick() { return 0; }   // the app: never a launcher YouGame row (upstream 0.9.97)
 void mu_slippi_yougame_restart_older() { std::abort(); }
 // The Arena test hook in the CSS (MELEE_TEST_ARENA_PRESS_START): never set here.
-int test_skip_code_entry; const char* mu_test_getenv(const char*) { return nullptr; } void OSReport(const char*, ...) {}
+int rv_press(unsigned) { return 0; } // Rivals lobby select is disabled in this fixture.
+int test_skip_code_entry;
+#include <cstring>
+int mu_slippi_sss_lock_in(int) { std::abort(); }
+void mu_slippi_find_opponent(int,const unsigned char*) { std::abort(); }
+void mu_slippi_find_opponent_text(int,const unsigned char*,unsigned) { std::abort(); }
+const char* mu_test_getenv(const char*) { return nullptr; } void OSReport(const char*, ...) {}
 // Tap jump off and tilt stick: X / Y answer only on a connected select, never while searching or in an error.
 enum { CTL_NONE, CTL_ASKED, CTL_ALLOWED_OWN }; u8 ctl_line[8]; void controls_send(u8, u8) { std::abort(); }
 int mu_slippi_cmd(unsigned cmd,const void* p,unsigned,void*,unsigned,unsigned*) {
@@ -120,6 +126,33 @@ int main() {
 }
 '''
         menu.OnlineMenuTest().compile_fixture('slippi-link-input', '#include <initializer_list>\n' + stubs + inputs + cases, '-DYOUGAME_RANKED_BRANCH=1')
+
+    def test_online_preloads_six_fighters_and_releases_unused_seats(self):
+        text = source('sourceport/game/shim/mu_slippi_menu.c')
+        body = menu.fixture.extract(text, 'preload_match_fighters')
+        self.assertIn('preload_match_fighters(&cache->game_cache, start);', function(text, 'splash_prep'))
+        stubs = r"""
+#include <cassert>
+struct CacheEntry { int char_id, color; };
+struct GameCache { CacheEntry entries[8]; };
+struct PlayerInitData { int ckind, color, slot_type; };
+struct StartMeleeData { PlayerInitData players[6]; };
+enum { ChKind_None = 33 };
+"""
+        cases = r"""
+int main() {
+ GameCache cache{}; StartMeleeData start{};
+ for(int i=0;i<6;++i) start.players[i]={i+10,i,0};
+ preload_match_fighters(&cache,&start);
+ for(int i=0;i<6;++i) { assert(cache.entries[i].char_id==i+10); assert(cache.entries[i].color==i); }
+ assert(cache.entries[6].char_id==ChKind_None && cache.entries[7].char_id==ChKind_None);
+ for(int i=2;i<6;++i) start.players[i].slot_type=3;
+ preload_match_fighters(&cache,&start);
+ for(int i=0;i<2;++i) assert(cache.entries[i].char_id==i+10);
+ for(int i=2;i<8;++i) assert(cache.entries[i].char_id==ChKind_None);
+}
+"""
+        menu.OnlineMenuTest().compile_fixture('six-fighter-preload', stubs + body + cases)
 
     def test_ascii_text_and_native_reply_bounds(self):
         header = source('port/runtime/hle/yougame_slippi_link.h')

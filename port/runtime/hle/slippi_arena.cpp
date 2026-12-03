@@ -78,6 +78,7 @@ enum Msg : uint8_t { kHello = 1, kWelcome = 2, kRoomState = 3, kAction = 4, kRep
                      // Public Lobbies (owner 11-28), on the board (a room everyone looking can see):
                      kListing = 21,   // a public Lobby's host -> the board, every 3 s: what it plays and how many it needs
                      kMove = 22,    // host -> its members: this team goes to that Lobby (two teams of one size meet)
+                     kReadyAll = 23,  // host -> everyone: who is locked in on the select, a bit per member id (older builds ignore it)
                      // Chat (chat.h), well clear of the room's own kinds: member -> host a chat_wire message; host ->
                      // every other member the same with the sender's member id first. Older builds drop both.
                      kChat = 0x40 };
@@ -171,6 +172,7 @@ std::string g_host_conn, g_host_code; // a member: the host's connection and its
 uint64_t g_hello_since = 0, g_hello_at = 0, g_hostmsg_at = 0;
 struct LobbyJoin { std::string code; int hops = 0; uint64_t retry_at = 0; } g_join;   // the friend this player went to
 bool g_home_left = false;             // left a lobby on this visit to the select: no lobby of its own again yet
+bool g_keep_room = false;             // the ARENA card asked for a room on this visit: do not close it
 uint64_t g_home_retry_at = 0;
 struct LobbyInvite { std::string from, from_code, room; uint64_t until = 0; } g_invite;   // a friend's, waiting
 struct LobbyMessenger { std::string target, room; uint64_t until = 0, next_at = 0; int sent = 0; } g_msgr;
@@ -201,6 +203,9 @@ LiveScore g_score;
 uint32_t g_score_tag = 0;
 uint16_t g_warming_mask = 0;      // who in the room is warming up (the host's word), a bit per member id
 uint16_t g_warming_sent = 0xFFFF; // the host: the mask everyone last got
+uint16_t g_ready_mask = 0;        // who is locked in on the select (the host's word; the host's own from g_ready)
+uint16_t g_ready_mask_sent = 0xFFFF;
+uint64_t g_ready_mask_at = 0;
 // The sender's side: the fighters' stocks and percent per recent frame, sent once a frame is final.
 struct ScoreFrame { int32_t frame = INT32_MIN; uint8_t present = 0, stocks[4] = {}; float percent[4] = {}; };
 ScoreFrame g_score_ring[32];
@@ -410,9 +415,31 @@ void broadcast_warming() {
   for (Link& l : g_links) if (l.id != kNone) send(l, m);
 }
 
+// Who is locked in now (the host): the members' kReady words and the host's own select.
+uint16_t ready_mask_now() {
+  uint16_t mask = 0;
+  for (const Member& mm : g_room.members) {
+    if (mm.id >= 16 || is_bot(mm)) continue;
+    const bool r = mm.id == g_self ? online::arena_match_status().local_ready : (mm.id < kMaxMembers && g_ready[mm.id]);
+    if (r) mask |= (uint16_t)(1u << mm.id);
+  }
+  return mask;
+}
+// The ready ticks (owner 12-01): everyone sees who is locked in. Sent on a change and every 3 s (late joiners).
+void broadcast_ready() {
+  if (!g_hosting) return;
+  g_ready_mask = ready_mask_now();
+  if (g_ready_mask == g_ready_mask_sent && now_ms() - g_ready_mask_at < 3000) return;
+  g_ready_mask_sent = g_ready_mask;
+  g_ready_mask_at = now_ms();
+  const std::vector<uint8_t> m = {kReadyAll, (uint8_t)(g_ready_mask >> 8), (uint8_t)g_ready_mask};
+  for (Link& l : g_links) if (l.id != kNone) send(l, m);
+}
+
 void broadcast_room() {
   if (g_hosting && g_room.rev != g_sent_rev) g_warming_sent = 0xFFFF;   // with every room change (late joiners)
   broadcast_warming();
+  broadcast_ready();
   if (!g_hosting || g_room.rev == g_sent_rev) return;
   g_sent_rev = g_room.rev;
   {
@@ -506,6 +533,24 @@ bool apply_action(uint8_t who, Act a, uint8_t arg, uint8_t extra = 0, uint8_t le
       return c != kNone && set_character(g_room, c, arg, extra);
     }
     case Act::ToggleLine: return toggle_line(g_room, who);
+    case Act::Spectate: return watch(g_room, who);
+    case Act::PlayWithout: {
+      // The host's own press only (a member's is refused): every person in the ring not locked in goes to watch.
+      if (!g_hosting || who != g_self || g_room.in_game) return false;
+      const uint16_t r = ready_mask_now();
+      if (g_self >= 16 || !(r & (1u << g_self))) return false;   // the host is locked in (never takes themselves out)
+      std::vector<uint8_t> out;
+      for (int s = 0; s < ring_size(g_room); ++s) {
+        const Member* m = find(g_room, g_room.ring[s]);
+        if (m && !is_bot(*m) && m->id < 16 && !(r & (1u << m->id))) out.push_back(m->id);
+      }
+      bool any = false;
+      for (uint8_t id : out) {
+        const Member* m = find(g_room, id);
+        if (watch(g_room, id)) { any = true; if (m) toast(m->name + " is spectating until they're back", 6000); }
+      }
+      return any;
+    }
     case Act::Ask: return ask(g_room, who);
     case Act::Answer: return answer(g_room, who, (Answer)arg);
     case Act::GiveUp: return give_up(g_room, who, arg != 0);
@@ -1300,6 +1345,9 @@ void member_message(const std::vector<uint8_t>& m) {
     case kMeshGo:
       if (m.size() >= 5) mesh_go(get32(&m[1]));
       return;
+    case kReadyAll:
+      if (m.size() >= 3) g_ready_mask = (uint16_t)(m[1] << 8 | m[2]);
+      return;
     case kWarming:
       if (m.size() >= 3) {
         const uint16_t mask = (uint16_t)(m[1] << 8 | m[2]);
@@ -1414,6 +1462,9 @@ bool yg_identity() {
 // joins; a host still alone 60 s after adding a code joins that friend's room (the friend may be hosting others; the
 // wait is long so a friend whose first room opens slowly still finds the host there).
 bool yg_by_code() { return !yougame::friends_flow(); }
+// The Lobby (1.0.40 on) is off (owner 12-01: "too many different codes ... revert back to Friends YouGame code that
+// worked with no lobby system"): YouGame Friends by code plays as before it, a friend types your YouGame code.
+constexpr bool kLobbyOn = true;   // the room under the plain select: 2 to 6 players (owner 12-01: "up to 6, remember 3v3")
 struct YgByCode {
   std::string adding;           // the code this lone host added and waits for
   uint64_t adding_since = 0;
@@ -1439,7 +1490,10 @@ void yg_open(const std::string& room, bool own = false) {
     g_active = true; g_hosting = false; g_room = Room{}; g_self = kNone;
     event("joining the arena %s", room.c_str());
   }
-  g_lobby = yougame::session() && yg_by_code() && !g_test.on && launcher_room.empty();
+  g_lobby = kLobbyOn && yougame::session() && yg_by_code() && !g_test.on && launcher_room.empty();
+  // This select explicitly opened the standalone Friends room. Keep it while the YouGame Friends
+  // CSS is visible; the old Arena-only guard must not close the room on the next tick.
+  if (g_lobby) g_keep_room = true;
   g_room_code = code;
   g_host_conn.clear(); g_host_code.clear();
   g_hello_since = 0; g_hello_at = 0; g_hostmsg_at = 0;
@@ -1462,7 +1516,11 @@ void yg_by_code_tick() {
   const uint64_t now = now_ms();
   if (!g_ygc.adding.empty()) {
     if (!g_active || !g_hosting || people(g_room) > 1) g_ygc.adding.clear();
-    else if (now - g_ygc.adding_since > 60000) {
+    else if (now - g_ygc.adding_since > 60000 && g_lobby) {
+      // The lower-code player owns the meeting room. Moving it after a timeout can make two
+      // reciprocal entries cross paths, so keep the room open for a later join instead.
+      g_ygc.adding.clear();
+    } else if (now - g_ygc.adding_since > 60000) {
       const std::string other = g_ygc.adding;
       event("%s has not come in: joining their room", other.c_str());
       yg_join_code(other);
@@ -1484,7 +1542,7 @@ void yg_by_code_tick() {
 }
 
 // ---- the Lobby ----
-bool lobby_mode() { return yougame::session() && yg_by_code() && !g_test.on && launcher_room.empty(); }
+bool lobby_mode() { return kLobbyOn && yougame::session() && yg_by_code() && !g_test.on && launcher_room.empty(); }
 std::string upper(std::string s) { for (char& c : s) c = (char)std::toupper((unsigned char)c); return s; }
 std::string my_yg_code() { return upper(yougame::identity().code); }
 std::string home_room() { const std::string c = my_yg_code(); return c.empty() ? std::string() : arena_by_code_room(c); }
@@ -2114,7 +2172,30 @@ void test_public_hooks() {
 void lobby_tick() {
   if (!lobby_mode()) return;
   const uint64_t now = now_ms();
-  const bool on_select = online::in_online_menus() && g_css_mode.load() == (int)Matchmaking::DIRECT && !css_friends_lobby();
+  // The online menu polls match state, so in_online_menus is true there too. YouGame Friends is Direct
+  // until its select reports itself, and that report used to open this player's Arena lobby over Friends.
+  const auto scene = slippi::native_practice::snapshot();
+  const bool on_css = scene.scene_major == 8 && scene.scene_minor == 0;
+  // A scene report can be one frame behind the select. The ARENA card's room is kept until the
+  // select has actually been left, so that one late report does not close the room it just opened.
+  static int off_css = 0;
+  if (!on_css) {
+    if (++off_css > 2) g_keep_room = false;
+    if (g_css_mode.load() == (int)Matchmaking::DIRECT) g_css_mode.store(-1);
+  } else {
+    off_css = 0;
+  }
+  // YouGame Friends is Direct with the YouGame pick (menu service 1). A room left open from an earlier
+  // visit, or one this select used to open by itself, drew the RED CORNER bars over Friends. The ARENA
+  // card sets g_keep_room for the room it asks for; that one stays.
+  const bool yougame_friends = yougame::menu_service() == 1 && g_css_mode.load() == (int)Matchmaking::DIRECT;
+  if (g_active && !g_keep_room && !online::arena_match_status().in_match &&
+      (css_friends_lobby() || yougame_friends || (on_css && css_ranked_or_unranked()))) {
+    event("this select is not an Arena lobby; closing it");
+    lobby_leave_for_move();
+  }
+  const bool on_select = on_css && g_css_mode.load() == (int)Matchmaking::DIRECT && !css_friends_lobby() &&
+                         !online::friends_lobby_armed();
   if (!online::in_online_menus() && !online::arena_match_status().in_match) g_home_left = false;   // a fresh visit next time
   if (!g_active && !g_home_left && on_select && now >= g_home_retry_at && !my_yg_code().empty() && yg_identity()) {
     g_home_retry_at = now + 5000;
@@ -2257,8 +2338,11 @@ bool yg_act(const Pending& p) {
 // once this player is in it; a free-for-all is proposed when the opponent has joined (direct_pro_ai_tick).
 struct DirectProAi { bool pending = false; uint8_t character = 2, pro = 3; uint64_t since = 0; } g_direct_ai;
 
-void do_act(const Pending& p) {
-  if (p.a == Act::AddCode && !p.text.empty() && p.text.find('#') == std::string::npos && !g_test.on) {
+void do_act(const Pending& input) {
+  Pending p = input;
+  if (p.a == Act::AddCode || p.a == Act::GoCode || p.a == Act::InviteCode)
+    p.text = lobby_code::typed_text(p.text);
+  if (p.a == Act::AddCode && !p.text.empty() && !lobby_code::is_connect_code(p.text) && !g_test.on) {
     // A name, a lobby's 3-letter code or its creator's name (owner 12-01: "enter friend code or YG friend name"; "a
     // lobby code could be 3 characters"): the launcher's names give the code. A listed lobby's is gone to as a
     // lobby; anyone else's is added as a code is.
@@ -2274,7 +2358,7 @@ void do_act(const Pending& p) {
     std::thread([typed = p.text] {
       bool lobby = false;
       const std::string code = yougame::resolve_typed(typed, &lobby);
-      if (code.find('#') == std::string::npos) act(Act::AddCode, 0, "\x01" + typed);   // never loops: a code has #
+      if (!lobby_code::is_connect_code(code)) act(Act::AddCode, 0, "\x01" + typed);   // never loops: a code has #
       else act(lobby ? Act::GoCode : Act::AddCode, 0, code);
     }).detach();
     return;
@@ -3574,6 +3658,7 @@ void publish_view() {
     if (st.direct && st.state == (int)Matchmaking::CONNECTION_SUCCESS) v.direct_opponent = st.code;
   }
   v.warming = g_warming_mask;
+  v.ready = g_hosting ? ready_mask_now() : g_ready_mask;
   v.lobby = g_active && g_lobby;
   if (lobby_mode()) v.my_code = my_yg_code();
   if (!g_invite.room.empty() && now_ms() < g_invite.until) v.invite_from = g_invite.from;
@@ -3708,10 +3793,46 @@ void test_lobby_hooks() {
     const std::string step = kind.substr(kind_at, end - kind_at);
     const size_t at = step.find('@');
     const int after = at == std::string::npos ? 1 : std::atoi(step.c_str() + at + 1);
-    if ((int)g_room.games >= after) {
+    // Optional :N waits for N actual player seats before pressing the Match row.
+    // This keeps a multi-PC test from consuming the press before later players arrive.
+    const size_t minimum_at = step.find(':');
+    const int minimum = minimum_at == std::string::npos ? 0 : std::atoi(step.c_str() + minimum_at + 1);
+    if ((int)g_room.games >= after && players(g_room) >= minimum) {
       kind_at = end + 1;
       event("test: the host picks format %d as the Match row does", std::atoi(step.c_str()));
       act(Act::SetKind, (uint8_t)std::atoi(step.c_str()));
+    }
+  }
+  // Tests (the Lobby select, owner 12-01): MELEE_TEST_LOBBY_SPECTATE=<s>[,<s>...] presses the card's HMN tab (play /
+  // spectate) that many seconds after this player first reached a room's select, each once; MELEE_TEST_LOBBY_WITHOUT=<s>
+  // has the host press Start for "Play without" then (once), as the select's own presses do (CMD_YOUGAME_MENU 0x6C).
+  {
+    static const std::string spec = [] { const char* v = host::test_env::getenv("MELEE_TEST_LOBBY_SPECTATE"); return std::string(v ? v : ""); }();
+    static const int without = [] { const char* v = host::test_env::getenv("MELEE_TEST_LOBBY_WITHOUT"); return v && *v ? std::atoi(v) : -1; }();
+    static uint64_t room_since = 0;
+    static size_t spec_at = 0;
+    static bool without_done = false;
+    if (g_active && g_self != kNone && people(g_room) >= 2 && online::in_online_menus() && !room_since) room_since = now_ms();
+    if (room_since && spec_at < spec.size()) {
+      const size_t end = std::min(spec.find(',', spec_at), spec.size());
+      if (now_ms() - room_since >= (uint64_t)(std::atof(spec.substr(spec_at, end - spec_at).c_str()) * 1000.0)) {
+        spec_at = end + 1;
+        event("test: the card's HMN tab pressed (play / spectate)");
+        act(Act::Spectate);
+      }
+    }
+    // ... once it applies: between games, the host locked in and a person in the ring not.
+    const auto offered = [] {
+      const uint16_t r = ready_mask_now();
+      if (g_room.in_game || g_self >= 16 || !(r & (1u << g_self))) return false;
+      for (int s = 0; s < ring_size(g_room); ++s)
+        if (const Member* m = find(g_room, g_room.ring[s]); m && !is_bot(*m) && m->id < 16 && !(r & (1u << m->id))) return true;
+      return false;
+    };
+    if (room_since && without >= 0 && !without_done && g_hosting && now_ms() - room_since >= (uint64_t)without * 1000 && offered()) {
+      without_done = true;
+      event("test: the host presses Start: Play without");
+      act(Act::PlayWithout);
     }
   }
   static uint64_t menus_since = 0;
@@ -3836,6 +3957,7 @@ void tick() {
       g_open_on_arrival = 0;
     } else if (online::in_online_menus() && g_css_mode.load() == (int)Matchmaking::DIRECT && !css_friends_lobby()) {
       g_open_on_arrival = 0;
+      g_keep_room = true;   // this visit asked for the room: Friends must not close it
       // The invite is the YouGame app's friend picker: with the app there the room opens on it; under the
       // launcher alone (no picker) only the room opens, and Z on its card invites as it does from Direct.
       const bool picker = yougame::active() || yougame::channel_connected();
@@ -4146,14 +4268,18 @@ void shutdown() {
   g_active = false;
 }
 
-void note_direct_code(const std::string& code) {
-  if (code.empty() || !rooms_enabled() || g_test.on) return;
+bool note_direct_code(const std::string& input) {
+  const std::string code = lobby_code::typed_text(input);
+  if (!kLobbyOn || code.empty() || !rooms_enabled() || g_test.on) return false;
   {
     std::lock_guard<std::mutex> lk(g_mutex);
     // Inside a lobby with people the room plays its own matches; this player's Direct search is not a move.
-    if (g_view.active && g_view.lobby && people(g_view.room) > 1) return;
+    if (g_view.active && g_view.lobby && people(g_view.room) > 1) return true;
   }
-  act(Act::GoCode, 0, code);
+  // Names are resolved by do_act. A code names the target's room, including when other guests
+  // are already there; code ordering cannot decide a multi-guest room's destination.
+  act(lobby_code::is_connect_code(code) ? Act::GoCode : Act::AddCode, 0, code);
+  return true;
 }
 // ---- the online menu's Lobbies page
 std::mutex g_browse_mutex;
@@ -4239,10 +4365,14 @@ void lobby_now_tick() {
     for (unsigned char c : v) { if (c == '"' || c == '\\') { o += '\\'; o += (char)c; } else if (c >= 0x20 && c < 0x7F) o += (char)c; }
     return o;
   };
-  std::string out = "{\"active\":" + std::string(g_active && g_lobby ? "true" : "false");
-  if (g_active && g_lobby) {
+  // Off in the launcher until it is fixed (owner 12-01: "disable the lobby in launcher until fixed").
+  constexpr bool kLauncherLobby = false;
+  std::string out = "{\"active\":" + std::string(kLauncherLobby && g_active && g_lobby ? "true" : "false");
+  if (!kLauncherLobby) { (void) esc; }
+  if (kLauncherLobby && g_active && g_lobby) {
     const Member* host_member = g_room.members.empty() ? nullptr : &g_room.members.front();
-    const std::string host_code = host_member && !host_member->code.empty() ? host_member->code : my_yg_code();
+    // The code friends type: this player's own YouGame code (members are in the room by their connection code).
+    const std::string host_code = !my_yg_code().empty() ? my_yg_code() : host_member ? host_member->code : std::string();
     out += ",\"name\":\"" + esc((host_member && !host_member->name.empty() ? host_member->name : std::string("Your")) + "'s Lobby") + "\"";
     out += ",\"code\":\"" + esc(host_code) + "\",\"short\":\"" + esc(lobby_code::short_code(host_code)) + "\"";
     out += ",\"hosting\":" + std::string(g_hosting ? "true" : "false") + ",\"members\":[";
@@ -4487,6 +4617,10 @@ View build_fixture(const std::string& state, bool wide, const std::string& spec)
       if (state == "ffavote") { propose_switch(r, r.members[0].id, Ring::Doubles); vote_switch(r, r.members[0].id, true); }
     }
     if (state == "linklost" && n >= 2) { v.self = r.members[2].id; v.hosting = false; v.linked = false; v.status = "Lost the link to the room. Reconnecting"; }
+    // The Lobby select's list (owner 12-01): ":spectate" this player spectates (the HMN tab pressed), ":ready=<hex>" who
+    // is locked in (a bit per member id).
+    if (spec.find(":spectate") != std::string::npos) watch(r, v.self);
+    if (const size_t at = spec.find(":ready="); at != std::string::npos) v.ready = (uint16_t)std::strtoul(spec.c_str() + at + 7, nullptr, 16);
     v.room = r;
     // ":lobby" shows it as the Lobby (YouGame by code): this player's code, an invite (":invite"), a line (":toast").
     if (spec.find(":lobby") != std::string::npos) { v.lobby = true; v.my_code = "HERO#461"; }

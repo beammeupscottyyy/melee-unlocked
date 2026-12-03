@@ -6654,8 +6654,17 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
   // YouGame's box (Shift+Tab, signin_overlay.cpp) owns every key while it shows: Tab (and the
   // controller's Practice chord) used to open the Practice menu over it in Training, the one mode with
   // tab_available, and the menu then took A, Enter and Esc from the box (122.20).
-  if (tab_pressed && !state.open && !state.menu_open && !state.fill_window && practice.tab_available &&
-      !signin_up && !replay_bar::active()) {   // while a replay plays, Tab is its fast forward
+  // Practice takes Tab while a match can open it. The Doubles select is not one of those
+  // screens (its hint says Tab changes the partner), so that press is handed to the select.
+  const bool practice_takes_tab = tab_pressed && !state.open && !state.menu_open && !state.fill_window &&
+      practice.tab_available && !signin_up && !replay_bar::active();
+  // Settings, the sign-in box and a replay already own Tab. Anywhere else Practice did not
+  // take it, the Doubles select may, for the next half second.
+  if (tab_pressed && (practice_takes_tab || state.open || state.menu_open || state.fill_window ||
+                      signin_up || replay_bar::active()))
+    host::window_take_partner_tab();
+  else if (tab_pressed) host::window_offer_partner_tab();
+  if (practice_takes_tab) {   // while a replay plays, Tab is its fast forward
     const bool was_open = state.practice_open;
     state.practice_open = !state.practice_open;
     if (state.practice_open) state.practice_focus_code = practice.phase == slippi::native_practice::Phase::Idle;

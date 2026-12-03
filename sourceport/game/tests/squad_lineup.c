@@ -924,14 +924,14 @@ static void worst_4v4_fits_test(void)
     u32 need = 0, set = 0, sets, margin, extras[3], fighter_bytes[26];
     int i, e, h, k, n = 0, mode, largest = 0;
     /* Squad hosts back 40 MiB of ARAM. The game's arena starts where the measured boots put it
-     * (retail 17094752, mod assets 2 MiB later), so AllA is 23799712 and 21702560 bytes, both over
-     * the floor; the old 32 MiB gave 15411104 and 13313952, under the worst 4v4. */
+     * (retail 17094752, mod assets 2 MiB later), so AllA is 21702560 and 19605408 bytes, both over
+     * the floor; the old 32 MiB gives 13313952 and 11216800, under the worst 4v4. */
     _Static_assert(MU_HOST_ARAM_BYTES == 40u << 20, "squad hosts back 40 MiB of ARAM");
     _Static_assert(MU_SQUAD_ONLINE_ALLA == 0x1100000u, "the animation floor covers the worst 4v4");
-    assert(mu_squad_animation_heap(0x96C800, 17094752, MU_HOST_ARAM_BYTES) == 23799712);
-    assert(mu_squad_animation_heap(0x96C800, 19191904, MU_HOST_ARAM_BYTES) == 21702560);
-    assert(mu_squad_animation_heap(0x96C800, 17094752, 32u << 20) == 15411104);
-    assert(mu_squad_animation_heap(0x96C800, 19191904, 32u << 20) == 13313952);
+    assert(mu_squad_animation_heap(0x96C800, 17094752, MU_HOST_ARAM_BYTES) == 21702560);
+    assert(mu_squad_animation_heap(0x96C800, 19191904, MU_HOST_ARAM_BYTES) == 19605408);
+    assert(mu_squad_animation_heap(0x96C800, 17094752, 32u << 20) == 13313952);
+    assert(mu_squad_animation_heap(0x96C800, 19191904, 32u << 20) == 11216800);
     /* The per-fighter table: Ice Climbers carry Nana's file, Zelda and Sheik share both. */
     for (i = 0; i < 26; ++i) {
         fighter_bytes[i] = worst_files_bytes(worst_fighter_files(i));
@@ -1217,8 +1217,8 @@ int main(void)
     assert(mu_squad_main_heap(0x64B400, 0, 32550816) == 0xC96800);
     assert(mu_squad_main_heap(0x64B400, 0, 24u << 20) == 0x64B400);
     assert(mu_squad_main_heap(0x64B400, 100, 99) == 0x64B400);
-    assert(mu_squad_animation_heap(0x96C800, 0, 15411104 + 1048576) == 15411104);
-    assert(mu_squad_animation_heap(0x96C800, 0, 13313952 + 1048576) == 13313952);
+    assert(mu_squad_animation_heap(0x96C800, 0, 15411104 + 3145728) == 15411104);
+    assert(mu_squad_animation_heap(0x96C800, 0, 13313952 + 3145728) == 13313952);
     assert(mu_squad_animation_heap(0x96C800, 100, 99) == 0);
     /* The online floors must stay at or below every measured boot layout (retail, mod assets);
      * AllA's are the 40 MiB ARAM layouts (worst_4v4_fits_test). */
@@ -1241,7 +1241,7 @@ int main(void)
      * reject animation/main overflow and check Kirby copies. */
     { GmSquadMember m[3] = {{2,0},{2,0},{14,0}};
       mu_squad_main_heap(0x64B400, 0, 40u << 20);
-      mu_squad_animation_heap(0, 0, 0x100000 + 4000);
+      mu_squad_animation_heap(0, 0, 0x300000 + 4000);
       assert(gmSquad_Budget(m, 2, 0)); /* same file counted once */
       assert(gmSquad_Budget(m + 2, 1, 0)); /* Popo and Nana */
       file_bytes[15] = 10000; assert(!gmSquad_Budget(m + 2, 1, 0));
@@ -1257,7 +1257,7 @@ int main(void)
     gmSquad_ClearAll();
     start.players[0].ckind = 1; start.players[1].ckind = 2;
     add(0, 0, 3, 0); add(0, 1, 5, 0); add(1, 0, 6, 0); add(1, 1, 7, 0);
-    mu_squad_animation_heap(0, 0, 0x100000 + 6000);
+    mu_squad_animation_heap(0, 0, 0x300000 + 6000);
     gmSquad_OnEnterVs(&start);
     assert(gmSquad_Live() && gmSquad_Count(0) == 1 && gmSquad_Count(1) == 1);
     assert(gmSquad_rows[0][0].ckind == 3 && gmSquad_rows[1][0].ckind == 6);

@@ -1381,6 +1381,9 @@ int g_older_offer_mode = -1;   // YouGame is on an older release: the mode Start
 // once on its next entry (CMD_YOUGAME_FRIENDS_MENU 14) to put the cursor on Friends, not Slippi.
 std::atomic<bool> g_friends_css{false};
 
+struct DirectEntryText { std::string sjis; uint64_t at = 0; };
+DirectEntryText g_direct_entry;
+
 void start_find_match(const uint8_t* payload, const std::string& friend_room = {}) {
   if (!friend_room.empty()) g_friends_css = true;
   Matchmaking::MatchSearchSettings search;
@@ -1423,6 +1426,9 @@ void start_find_match(const uint8_t* payload, const std::string& friend_room = {
                            !native_profile_mode_error(effective_profile(), (int)Matchmaking::UNRANKED, false);
   std::string sj((const char*)payload + 1, 18);
   sj.erase(std::find(sj.begin(), sj.end(), '\0'), sj.end());
+  if (search.mode == Matchmaking::DIRECT && g_direct_entry.at && time_ms() - g_direct_entry.at < 5000)
+    sj = std::move(g_direct_entry.sjis);
+  g_direct_entry = {};
   const ArenaNext arena = std::move(g_arena_next);
   g_arena_next = ArenaNext{};
   search.arena_ffa = g_arena_ffa_next || arena.ffa;
@@ -1439,13 +1445,13 @@ void start_find_match(const uint8_t* payload, const std::string& friend_room = {
     sj.assign(invite_sj.begin(), invite_sj.begin() + std::min<size_t>(invite_sj.size(), 18));
     g_discord_join_code.clear();
   }
+  bool standalone_room_code = false;
   if (arena.fighters.empty()) {
     if (search.mode == Matchmaking::DIRECT) g_direct_codes->AddOrUpdateCode(shiftjis_to_utf8(sj));
-    // The Lobby (owner 11-27): under YouGame with no app, a typed code also takes this player to that friend's lobby,
-    // wherever they are, with nothing for them to accept; the room plays the match from there (watching first when
-    // one is on). A friend who typed this player's code back still meets them in a plain Direct pair.
+    // Standalone YouGame Friends code entry joins one room. That room starts the match search when
+    // its host starts play; running Direct matchmaking here as well races it and can strand the room.
     if (search.mode == Matchmaking::DIRECT && yougame::session() && !yougame::friends_flow() && friend_room.empty())
-      slippi::arena::note_direct_code(shiftjis_to_utf8(sj));
+      standalone_room_code = true;
     else if (search.mode == Matchmaking::TEAMS && friend_room.empty()) g_teams_codes->AddOrUpdateCode(shiftjis_to_utf8(sj));
   }
   search.connect_code = sj;
@@ -1507,6 +1513,24 @@ void start_find_match(const uint8_t* payload, const std::string& friend_room = {
     std::lock_guard<std::mutex> lk(g_early_send_mutex);
     std::thread([mm = std::move(g_matchmaking)]() mutable { mm.reset(); }).detach();
     g_matchmaking = std::make_unique<Matchmaking>(g_user.get());
+  }
+  if (search.mode == Matchmaking::RANKED) {
+    // Play Ranked (and any other ranked search) is YouGame's ladder. A stale Slippi pick byte
+    // used to send this ticket to Slippi's ranked queue, which this build does not play.
+    yougame::set_menu_service(1);
+    host::log("yougame: ranked search is YouGame's (this build does not play Slippi Ranked)");
+  } else if (search.mode == Matchmaking::UNRANKED && yougame::menu_service() < 0) {
+    // Play Unranked skips the menu, so no pick byte was sent. That used to fall through to
+    // Slippi's unranked queue. A Slippi-page pick is service 0 and is left alone.
+    yougame::set_menu_service(1);
+    host::log("yougame: unranked search had no pick; searching YouGame Unranked");
+  }
+  // Queue the room action only after search validation and cleanup. A rejected attempt must not
+  // open a room behind its error screen, and a prior search must not retain this attempt's socket.
+  if (standalone_room_code && slippi::arena::note_direct_code(shiftjis_to_utf8(sj))) {
+    host::log("yougame: standalone Friends room owns this code entry; Direct search not started");
+    update_discord_presence(true);
+    return;
   }
   g_matchmaking->FindMatch(search);
   update_discord_presence(true);
@@ -4102,6 +4126,32 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
   return true;
 }
 
+// Words for the game's own text (HSD_SisLib_803A67EC): it knows letters, digits, space and " ' , - . : only; any other
+// byte is read as the first of a two-byte character and takes the next one with it ("HERO#461" showed as "HERO61", a
+// line ending in "!" ran on into the next). Those become the font's full-width forms; anything else is left out.
+// At most `cap` bytes, never half a pair.
+// The select stays plain (owner 12-01: "plain like before the lobby systems, the YouGame connect code (same as the
+// launcher) and your YouGame name above it, searching for either works"): no lobby header, no player list. The room
+// that connects friends still runs underneath. True brings the Lobby's select back (the Rivals-style list).
+constexpr bool kLobbySelectUi = false;
+std::string sis_text(const std::string& in, size_t cap) {
+  static const struct { char c; const char* sjis; } kMap[] = {
+      {'#', "\x81\x94"}, {'!', "\x81\x49"}, {'?', "\x81\x48"}, {'(', "\x81\x69"}, {')', "\x81\x6A"}, {'/', "\x81\x5E"},
+      {'+', "\x81\x7B"}, {'&', "\x81\x95"}, {'_', "\x81\x51"}, {'@', "\x81\x97"}, {'%', "\x81\x93"}, {'*', "\x81\x96"},
+      {'[', "\x81\x6D"}, {']', "\x81\x6E"}, {'=', "\x81\x81"}, {'~', "\x81\x60"}, {';', "\x81\x47"}, {'<', "\x81\x83"},
+      {'>', "\x81\x84"}, {'$', "\x81\x90"}};
+  std::string out;
+  for (size_t i = 0; i < in.size(); ++i) {
+    const unsigned char c = (unsigned char)in[i];
+    std::string piece;
+    if (c >= 0x80 && i + 1 < in.size()) { piece = in.substr(i, 2); ++i; }   // already a two-byte character
+    else if (std::isalnum(c) || c == ' ' || c == '"' || c == '\'' || c == ',' || c == '-' || c == '.' || c == ':') piece.assign(1, (char)c);
+    else for (const auto& m : kMap) if (m.c == (char)c) { piece = m.sjis; break; }
+    if (out.size() + piece.size() > cap) break;
+    out += piece;
+  }
+  return out;
+}
 bool valid_command_payload(uint8_t cmd, const uint8_t* payload, uint32_t payload_len) {
   return command_payload_valid(cmd, payload, payload_len);
 }
@@ -4501,7 +4551,7 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
       //   0xFF, 16 bytes name, 16 bytes status (Online, In a match, In a lobby, Searching).
       // 0x69 row: that lobby's short code (lobby_code.h), 3 letters, empty when unknown; row 0xFF this player's own
       //   lobby's (the room's host's in a room, else this player's own code's).
-      if (payload_len >= 1 && payload[0] >= 0x60 && payload[0] <= 0x6A) {
+      if (payload_len >= 1 && payload[0] >= 0x60 && payload[0] <= 0x6E) {
         struct Row { std::string code, name, line, mode, rules; uint8_t have = 0, size = 0, kind = 1;
                      std::vector<std::pair<uint8_t, std::string>> seats; };
         static const char* const kCharacters[26] = {"Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser",
@@ -4620,15 +4670,82 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
         // 0x68: the room this player is in, for the select's own status block (owner's pick L1, 11-29): its header
         // ("Grizzly's Lobby", 32 bytes), who fights now ("Grizzly vs Dillon", 48) and the room's own line for this
         // player (what it is doing: watching, next, waiting; 64). Nothing out of a room.
+        // The native YouGame keyboard submits the complete entry before legacy B4.
+        // Keep B4's fixed 18-byte Slippi wire unchanged. Consume this text once, promptly.
+        if (payload[0] == 0x6E && payload_len >= 2 && payload_len <= 65) {
+          q.assign(1, 0);
+          if (!yougame::session()) return true;
+          std::string text((const char*)payload + 1, payload_len - 1);
+          text.erase(std::find(text.begin(), text.end(), '\0'), text.end());
+          if (!text.empty()) { g_direct_entry = {std::move(text), time_ms()}; q[0] = 1; }
+          return true;
+        }
+        // Plain Friends select: own identity and one bounded field per member. The
+        // game lays these out vertically; no comma-joined names can escape the panel.
+        if (payload[0] == 0x6D) {
+          // Names, then one team byte per row (0 none, 1 red, 2 blue, 3 green). Teams and
+          // Doubles colour a seated player from the ring: the first half red, the rest blue
+          // in Teams (2v2 or 3v3), and each pair's side in Doubles. Green is the third
+          // colour a player picks on the select.
+          q.assign(1 + 96 + 24 + 8 * 96 + 8, 0);
+          const auto v = slippi::arena::view();
+          if (kLobbySelectUi || !v.active || !v.lobby) return true;
+          const auto put_at = [&](size_t at, const std::string& words, size_t n) {
+            const auto text = sis_text(words, n - 1);
+            std::copy(text.begin(), text.end(), q.begin() + at);
+          };
+          put_at(1, yougame::identity().name, 96);
+          put_at(97, yougame::identity().code, 24);
+          const bool coloured = slippi::arena::teams(v.room) || slippi::arena::doubles(v.room);
+          for (const auto& member : v.room.members) {
+            if (!slippi::arena::is_player(member) || q[0] >= 8) continue;
+            put_at(121 + q[0] * 96, member.name.empty() ? "Player" : member.name, 96);
+            uint8_t team = 0;
+            if (coloured) {
+              const int slot = slippi::arena::ring_slot(v.room, member.id);
+              if (slot >= 0) {
+                const int side = slippi::arena::team_of_slot(v.room, slot);
+                if (side >= 0 && side <= 2) team = (uint8_t)(side + 1);
+              }
+            }
+            q[121 + 8 * 96 + q[0]] = team;
+            ++q[0];
+          }
+          return true;
+        }
         if (payload[0] == 0x68) {
           q.clear();
           const slippi::arena::View v = slippi::arena::view();
-          if (!v.active || v.room.members.empty()) return true;
-          const auto put = [&](const std::string& s, size_t n) { std::string w = s.substr(0, n - 1); w.resize(n, '\0'); q.insert(q.end(), w.begin(), w.end()); };
+          if (!v.active || !v.lobby || v.room.members.empty()) return true;
+          const auto put = [&](const std::string& s, size_t n) { std::string w = sis_text(s, n - 1); w.resize(n, '\0'); q.insert(q.end(), w.begin(), w.end()); };
+          if (!kLobbySelectUi) {
+            // The plain select (owner 12-01: "make sure they actually pop up in the room with them"): nothing while this
+            // player is alone (Press START to enter code shows); with friends in, the header says YouGame Friends, who
+            // fights now, and one line naming everyone in the room.
+            if (slippi::arena::people(v.room) < 2) {
+              put("YouGame Friends", 32); put("", 48); put("", 64); return true;
+            }
+            std::string fight, all;
+            int fighters = 0;
+            for (int i = 0; i < slippi::arena::kRingMax; ++i) {
+              const slippi::arena::Member* m = slippi::arena::find(v.room, v.room.ring[i]);
+              if (!m) continue;
+              fight += (fighters++ ? (slippi::arena::ffa(v.room) ? ", " : " vs ") : "") + (m->name.empty() ? std::string("Player") : m->name);
+            }
+            for (const slippi::arena::Member& m : v.room.members)
+              if (slippi::arena::is_player(m)) all += (all.empty() ? "" : ", ") + (m.name.empty() ? std::string("Player") : m.name);
+            put("YouGame Friends", 32);
+            put(fighters >= 2 ? fight : std::string(), 48);
+            put("In your room", 64);
+            return true;
+          }
           const slippi::arena::Member& host_member = v.room.members.front();   // the first in is the host
           // The room's code beside its name (owner 12-01: "have visible lobby code"), the code friends type to join.
-          const std::string short3 = lobby_code::short_code(host_member.code);
-          put((host_member.name.empty() ? std::string("A") : host_member.name) + "'s Lobby" + (short3.empty() ? std::string() : "  " + short3), 32);
+          // This player's own code's short form (owner 12-01: the select said DZE, the Lobbies page GKP): a member joins with
+          // their connection code, not their YouGame code, and any member's YouGame code brings a friend here.
+          const std::string short3 = lobby_code::short_code(v.my_code.empty() ? yougame::identity().code : v.my_code);
+          (void) short3;   // owner 12-01: one code only, the YouGame code (the status line names it), no 3-letter code
+          put((host_member.name.empty() ? std::string("A") : host_member.name) + "'s Lobby", 32);
           std::string fight;
           int fighters = 0;
           for (int i = 0; i < slippi::arena::kRingMax; ++i) {
@@ -4638,6 +4755,62 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
           }
           put(fighters >= 2 ? fight : std::string(), 48);
           put(v.status, 64);
+          return true;
+        }
+        // 0x6B: the Lobby select's player list (owner 12-01, Rivals 2 style; mu_slippi_css.c draws it): 180 bytes.
+        //   [0] rows (up to 8), [1] flags: 1 hosting, 2 this player fights, 4 this player spectates, 8 this player is
+        //   locked in; [2..17] the name the host's "Play without" names (empty: not offered); [18..19] 0; then 8 rows
+        //   of 20: [0] 0 fighter, 1 in line, 2 spectating; [1] the fighter's port (1-6, 0 none); [2] locked in;
+        //   [3] this player; [4] character (Slippi's external id, 0xFF none); [5..19] the name.
+        if (payload[0] == 0x6B) {
+          q.assign(200, 0);   // [180..199] this player's YouGame code (what friends type), in the font's characters
+          const slippi::arena::View v = slippi::arena::view();
+          if (!kLobbySelectUi || !v.active || !v.lobby || v.room.members.empty()) return true;   // the Lobby only
+          namespace ar = slippi::arena;
+          const auto name_of = [](const ar::Member& m) { return m.name.empty() ? std::string("Player") : m.name; };
+          const bool ready_self = v.self < 16 && (v.ready & (1u << v.self));
+          const ar::Role me = ar::role(v.room, v.self);
+          q[1] = (uint8_t)((v.hosting ? 1 : 0) | (me == ar::Role::Fighter ? 2 : 0) | (me == ar::Role::Watching ? 4 : 0) | (ready_self ? 8 : 0));
+          std::vector<const ar::Member*> order;
+          for (int s = 0; s < ar::kRingMax; ++s) if (const ar::Member* m = ar::find(v.room, v.room.ring[s])) order.push_back(m);
+          for (uint8_t id : v.room.line) if (const ar::Member* m = ar::find(v.room, id)) order.push_back(m);
+          for (const ar::Member& m : v.room.members)
+            if (ar::is_player(m) && ar::role(v.room, m.id) == ar::Role::Watching) order.push_back(&m);
+          // "Play without": the host, between games, every other fighter ready and at least one person not.
+          std::string without;
+          int unready = 0, ready_n = 0;
+          for (int s = 0; s < ar::kRingMax; ++s) {
+            const ar::Member* m = ar::find(v.room, v.room.ring[s]);
+            if (!m || ar::is_bot(*m)) continue;
+            if (m->id < 16 && (v.ready & (1u << m->id))) ++ready_n; else { ++unready; if (without.empty()) without = name_of(*m); }
+          }
+          if (v.hosting && !v.room.in_game && unready >= 1 && ready_n >= 1 && ready_self)
+            { const std::string w = sis_text(without, 15); for (size_t i = 0; i < w.size(); ++i) q[2 + i] = (uint8_t)w[i]; }
+          int n = 0;
+          for (const ar::Member* m : order) {
+            if (n >= 8) break;
+            uint8_t* r = &q[20 + 20 * n];
+            const ar::Role role = ar::role(v.room, m->id);
+            const int slot = ar::ring_slot(v.room, m->id);
+            r[0] = role == ar::Role::Fighter ? 0 : role == ar::Role::InLine ? 1 : 2;
+            r[1] = (uint8_t)(slot >= 0 ? slot + 1 : 0);
+            r[2] = (uint8_t)(m->id < 16 && (v.ready & (1u << m->id)) ? 1 : 0);
+            r[3] = (uint8_t)(m->id == v.self ? 1 : 0);
+            r[4] = m->character;
+            const std::string nm = sis_text(name_of(*m), 14);
+            for (size_t i = 0; i < nm.size(); ++i) r[5 + i] = (uint8_t)nm[i];
+            ++n;
+          }
+          q[0] = (uint8_t)n;
+          { const std::string c = sis_text(yougame::identity().code, 19); for (size_t i = 0; i < c.size(); ++i) q[180 + i] = (uint8_t)c[i]; }
+          return true;
+        }
+        // 0x6C <1|2>: the Lobby select's presses: 1 the HMN tab (play / spectate), 2 the host's "Play without".
+        if (payload[0] == 0x6C && payload_len >= 2) {
+          q.assign(1, 1);
+          host::log("lobby select: %s", payload[1] == 1 ? "HMN tab pressed (play / spectate)" : "Play without pressed");
+          if (payload[1] == 1) slippi::arena::act(slippi::arena::Act::Spectate);
+          else if (payload[1] == 2) slippi::arena::act(slippi::arena::Act::PlayWithout);
           return true;
         }
         // 0x67: the page's heading word (168x28 I4, menu_label_art::make_heading). Tests: MELEE_TEST_LP_HEADING.
@@ -4651,7 +4824,7 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
           static const Row none;   // 0xFF (no lobby): only the party (the page's party column)
           if (payload[1] >= rows.size() && payload[1] != 0xFF) return true;
           const Row& r = payload[1] < rows.size() ? rows[payload[1]] : none;
-          const auto put = [&](const std::string& s, size_t n) { std::string v = s.substr(0, n - 1); v.resize(n, '\0'); q.insert(q.end(), v.begin(), v.end()); };
+          const auto put = [&](const std::string& s, size_t n) { std::string v = sis_text(s, n - 1); v.resize(n, '\0'); q.insert(q.end(), v.begin(), v.end()); };
           put(r.name, 24);
           put(r.mode.empty() ? r.line : r.mode, 32);
           put(r.rules, 32);
@@ -4688,7 +4861,7 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
               a = b + 1;
             }
           }
-          const auto put = [&](const std::string& s, size_t n) { std::string v = s.substr(0, n - 1); v.resize(n, '\0'); q.insert(q.end(), v.begin(), v.end()); };
+          const auto put = [&](const std::string& s, size_t n) { std::string v = sis_text(s, n - 1); v.resize(n, '\0'); q.insert(q.end(), v.begin(), v.end()); };
           q.push_back((uint8_t)friends.size());
           for (size_t i = 0; i < friends.size(); ++i) { q.push_back(friends[i].first); put(friends[i].second, 16); put(status[i], 16); }
           return true;
@@ -4745,6 +4918,16 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
       } else if (payload_len == 1 && payload[0] == 0x4B) {
         // The Friends row: 1 while the extension's YouGame app is coming up (its channel brings the friend flow).
         q.assign(1, yougame::extension_waiting() ? 1 : 0);
+        return true;
+      } else if (payload_len == 1 && payload[0] == 0x4A) {
+        // The last menu pick, read only: 0 Slippi, 1 YouGame, 2 Both, 0xFF when no row was picked.
+        // Play Unranked asks so a skipped menu does not title the select "Slippi Unranked".
+        const int service = yougame::menu_service();
+        q.assign(1, service < 0 ? 0xFF : (uint8_t)service);
+        return true;
+      } else if (payload_len == 1 && payload[0] == 0x4C) {
+        // Keyboard Tab on the Doubles select: 1 once, when Practice did not take that press.
+        q.assign(1, host::window_take_partner_tab() ? 1 : 0);
         return true;
       } else if (payload_len == 1 && payload[0] == 0x49) {
         // Which service the opponent came from (the character select's header after a Both search):

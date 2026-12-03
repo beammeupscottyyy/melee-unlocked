@@ -97,6 +97,8 @@ void set_my_main(int character, bool picked = false);   // main=N in launcher.in
 bool main_picked();
 int my_main();
 // A typed name, lobby short code or creator's name to a YouGame player code; "" when nothing matches.
+// The game bridge may refresh the username directory off the window thread.
+std::string resolve_online_name(const std::string& typed, bool* lobby = nullptr);
 std::string resolve_name(const std::string& typed, bool* lobby = nullptr);   // lobby: a listed lobby's code or creator
 bool pick_main(HWND owner, POINT screen);   // the character menu; true when the pick changed
 
@@ -122,7 +124,7 @@ int tier_of_rating(int rating);   // -1 unranked, 0 bronze .. 5 challenger
 bool is_dev(const Player& p);   // Melee Unlocked's developer account (by YouGame's unique username): a DEV tag beside the name
 // The tag beside a name ("DEV") and its look, or null: by YouGame's unique username, so nobody can take it by
 // naming themselves.
-struct NameTag { const wchar_t* word; int style; };
+struct NameTag { const wchar_t* word; int style; COLORREF name = 0; };   // name: the holder's name in that colour (0 the usual)
 const NameTag* tag_of(const Player& p);
 // The tag drawn in r (pixels): its look (animated looks move with the clock; tag_animating() says to repaint).
 void draw_tag(HDC dc, RECT r, const NameTag& tag, HFONT f, COLORREF bg);

@@ -10,6 +10,7 @@
  * asked again every two seconds; when it changes, the page is shown again with the cursor kept. */
 
 #include "mu_menu_label_art.h"
+#define MU_LOBBIES_PAGE 0   /* the X page of lobbies (off with the runtime kLobbyOn) */
 #include <dolphin/mtx.h>
 enum { LOBBY_ROWS = 4 };
 static void lobby_flat_reset(void);
@@ -191,7 +192,8 @@ static int lobby_think(HSD_GObj* gp, u32 buttons)
     (void) gp;
     if (!lobby_page) {
         /* X on the Friends row (owner 12-01: Friends is YouGame Friends again, as it was; the lobbies are their own page) */
-        if ((buttons & MenuInput_XButton) && mn_804A04F0.cur_menu == MENU_KIND_8 && split_layout() && !slippi_submenu &&
+        /* Off with the Lobby (owner 12-01: back to YouGame Friends by code, no lobby system): set to 1 to bring it back. */
+        if (MU_LOBBIES_PAGE && (buttons & MenuInput_XButton) && mn_804A04F0.cur_menu == MENU_KIND_8 && split_layout() && !slippi_submenu &&
             mu_slippi_menu_option(row) == MU_SLP_OPT_FRIENDS && (yg_flags & YG_ROWS_OPEN) && !split_friends() &&
             mn_804D6BC8.cooldown == 0) {
             lobby_page = 1;
@@ -884,10 +886,12 @@ static void r1_frame(int row)
         const float px = r1_k[5], py = flat_k[1] - 46.0f;
         r1_count(words, "PARTY ", r1_party, CARD_PARTY);
         r1_put(r1_text, px, py - 52.0f, 1.5f, words, &gold);
-        if (r1_own_code[0]) {   /* your lobby's code, right of PARTY: what friends type to join you */
+        if (r1_own_code[0]) {   /* your lobby's code beside the party's boxes (owner 12-01: right of PARTY it ran over "1/8") */
             char own[16] = "CODE ";
+            const int open = r1_party < CARD_PARTY ? (CARD_PARTY - r1_party < 2 ? CARD_PARTY - r1_party : 2) : 0;
+            const int slots = r1_party + open < 4 ? r1_party + open : 4;
             own[5] = r1_own_code[0]; own[6] = r1_own_code[1]; own[7] = r1_own_code[2]; own[8] = 0;
-            r1_put(r1_rtext, px + 4 * 64.0f - 8.0f, py - 46.0f, 1.1f, own, &white);
+            r1_put(r1_text, px + slots * 64.0f + 6.0f, py + 12.0f, 0.9f, own, &white);
         }
         for (j = 0; j < r1_party; ++j)   /* a member with no fighter known yet (this player, before a game): their box says so */
             if (r1_party_char[j] == 0xFF) {

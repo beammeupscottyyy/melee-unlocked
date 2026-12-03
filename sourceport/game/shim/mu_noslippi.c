@@ -175,6 +175,7 @@ int mu_practice_bridge(int op, int* a, int n)
 static MuSlippiMenuState menu_state;   /* read by name entry and stage select; stays zero */
 
 int mu_slippi_menus_enabled(void) { return 0; }
+int mu_slippi_code_capacity(void) { return 8; }
 int mu_slippi_friends_available(void) { return 0; }
 int mu_slippi_yougame_menu(void) { return 0; }
 #if MU_SQUAD

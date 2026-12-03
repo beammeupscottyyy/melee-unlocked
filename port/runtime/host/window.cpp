@@ -114,6 +114,7 @@ std::atomic<bool> g_legacy_settings_toggle{false};
 std::atomic<int> g_trace_mark{0};   // 0 none, else the kind of the last mark key pressed (window.h)
 std::atomic<int> g_settings_controller_port{-1};
 std::atomic<bool> g_practice_toggle{false};
+std::atomic<uint64_t> g_partner_tab_at{0};   // GetTickCount64 of a Tab press Practice did not take
 std::atomic<bool> g_escape_press{false};
 yougame::parity::BoxEscape g_box_escape;   // window thread: an Esc the game's YouGame box took
 std::atomic<bool> g_capturing{false};   // a control rebind is waiting for its key (input_begin_capture)
@@ -801,6 +802,14 @@ void window_remember_place(const std::string& settings_path) {
   const size_t slash = settings_path.find_last_of("/\\");
   g_place_file = (slash == std::string::npos ? std::string() : settings_path.substr(0, slash + 1)) + "window-place.ini";
   log("window: its place is kept in %s", g_place_file.c_str());
+}
+
+void window_offer_partner_tab() { g_partner_tab_at.store(GetTickCount64(), std::memory_order_release); }
+bool window_take_partner_tab() {
+  const uint64_t at = g_partner_tab_at.exchange(0, std::memory_order_acq_rel);
+  if (!at) return false;
+  const uint64_t now = GetTickCount64();
+  return now >= at && now - at < 500;
 }
 
 #ifdef _WIN32
@@ -2713,14 +2722,19 @@ struct UiSnapshot {
           // game's own Start + D-pad + Z shortcuts).
           // The longest combo held wins (a combo that contains another binding's button beats that binding).
           static const unsigned kVk[MU_PAD_ACTIONS] = {VK_MEDIA_PREV_TRACK, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_VOLUME_UP, VK_VOLUME_DOWN};
+          // Held for 20 frames, not just pressed (owner 12-01: "i keep accidentally starting a song with taunt"): a tap
+          // in a fight changes nothing; the binding fires once per hold.
+          (void)pressed;
+          static int hold_action[4] = {-1, -1, -1, -1}, hold_frames[4] = {};
           int best = -1, best_n = 0;
           for (int k = 0; k < MU_PAD_ACTIONS; ++k) {
             const uint16_t want = (uint16_t)mu_plugin::pad_action(k);
-            if (!want || (raw_buttons & want) != want || !(pressed & want) || (raw_buttons & (0x1000u | 0x0010u) & ~want)) continue;
+            if (!want || (raw_buttons & want) != want || (raw_buttons & (0x1000u | 0x0010u) & ~want)) continue;
             int n = 0; for (uint16_t b = want; b; b &= (uint16_t)(b - 1)) ++n;
             if (n > best_n) { best = k; best_n = n; }
           }
-          if (best >= 0) g_media_pad_key.store(kVk[best] | MU_MEDIA_KEY_PAD, std::memory_order_release);
+          if (best != hold_action[i]) { hold_action[i] = best; hold_frames[i] = 0; }
+          if (best >= 0 && ++hold_frames[i] == 20) g_media_pad_key.store(kVk[best] | MU_MEDIA_KEY_PAD, std::memory_order_release);
         }
       }
       const bool start_taken = g_ui_settings_chord_held[i] || g_ui_practice_chord_held[i] || g_ui_media_chord_held[i] ||

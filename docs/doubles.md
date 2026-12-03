@@ -63,10 +63,10 @@ guest takes the home's.
 | Piece | Unranked | Ranked |
 | --- | --- | --- |
 | Home's `start` frame | `{rev}` | `{rev, queue: "ranked"}` |
-| Queue ticket | `ranked: false`, `queue: "casual"`, `local_partner` | `ranked: true`, `queue: "ranked"`, no `local_partner` |
-| Match admission ticket | `ranked: false`, `local_partner` | `ranked: true`, no `local_partner` |
+| Queue ticket | `ranked: false`, `queue: "casual"`, `local_partner` | `ranked: true`, `queue: "ranked"`. `local_partner` stays when Guest 1 is in the home, and is dropped when the search has no second controller |
+| Match admission ticket | `ranked: false`, `local_partner` | `ranked: true`. `local_partner` stays when Guest 1 came from the home |
 | Match room report to the app | `queue: "casual"` | `queue: "ranked"` |
-| Partner seat | friend, CPU, Player 2, or found online | friend or found online only |
+| Partner seat | friend, CPU, Player 2, or found online | friend, Guest 1 (this account's rank), or found online. A CPU or Pro AI cannot |
 | Match | one game | one game for now (best of 3 is not wired) |
 
 A home's state may name its queue (`queue: "ranked"` or `"casual"`); when it does, that wins over the local

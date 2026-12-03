@@ -77,7 +77,9 @@ json bridge(const json& q,int) {
   return reply;
 }
 std::string picked_name; // whom the fake invite list picked
+bool picker_fails=false;
 std::string pick_friend_room(const std::function<bool()>&,const std::string&,bool,std::string* invited) {
+  if(picker_fails) throw std::runtime_error("account mismatch");
   if(invited) *invited=picked_name;
   return {};
 }
@@ -712,6 +714,19 @@ static void invite_names_the_partner() {
   wait_until([] { return !doubles::running.load(); }); CHECK(!home_open);
   std::lock_guard<std::mutex> lock(doubles::ui.mutex); doubles::ui.menu=false;
 }
+static void invite_failure_explains_account() {
+  using namespace yougame;
+  reset_fixture(); humans=1; quiet_search=true; picker_fails=true;
+  doubles::entry("new");
+  wait_until([] { return home_open.load() && shows("START to search"); });
+  doubles::ui.command("invite");
+  wait_until([] { return shows("Invite needs the same YouGame account"); });
+  CHECK(shows("Sign in there, then press Z again"));
+  picker_fails=false;
+  doubles::ui.command("back");
+  wait_until([] { return !doubles::running.load(); }); CHECK(!home_open);
+  std::lock_guard<std::mutex> lock(doubles::ui.mutex); doubles::ui.menu=false;
+}
 // B during a search stops only the search, and says so; the next B leaves the home.
 static void back_from_search_then_leave() {
   using namespace yougame;
@@ -735,6 +750,7 @@ int main() {
 #endif
   poll_reads_buttons(); held_back_stays_off_after_leaving(); invited_names(); match_found_lingers();
   invite_names_the_partner();
+  invite_failure_explains_account();
   for(const auto* why:{"reset","left","timed_out","no_show","removed"}) scenario(2,why);
   scenario(1,"reset"); scenario(2,"reset",true);
   busy_member(); cancel_admission(); cancel_admission(true); busy_during_admission();

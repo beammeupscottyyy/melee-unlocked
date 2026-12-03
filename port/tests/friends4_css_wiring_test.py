@@ -291,8 +291,8 @@ class ReviewFixes(unittest.TestCase):
     def test_select_from_another_arming_never_sends_leave(self):
         self.assertIn('lobby.arm = v.arm;', body(self.menu, 'static void lobby_open(void)'))
         close = body(self.menu, 'static void lobby_close(void)')
-        self.assertIn('if (lobby_view_op(MU_LOBBY_OP_PEEK, &now) && (now.flags & MU_LOBBY_F_ARMED) && now.arm == lobby.arm)', close)
-        self.assertLess(close.index('now.arm == lobby.arm'), close.index('mu_slippi_cmd(MU_LOBBY_COMMAND, &op'))
+        self.assertIn('if (lobby_view_op(MU_LOBBY_OP_PEEK, &now) && (now.flags & MU_LOBBY_F_ARMED) && now.arm != lobby.arm)', close)
+        self.assertLess(close.index('now.arm != lobby.arm'), close.index('mu_slippi_cmd(MU_LOBBY_COMMAND, &op'))
         self.assertIn('*gmMainLib_GetGameRules() = lobby.rules;', close)   # restored either way
         practice = read('port/runtime/hle/native_practice.cpp')
         one = practice[practice.index('slippi::online::squad_friend_room(room, picked);'):]

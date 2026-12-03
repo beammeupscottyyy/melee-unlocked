@@ -2133,7 +2133,11 @@ void apply_shield_colors() {
   for (int port = 0; port < 4; ++port) {
     const uint32_t at = table + 4u * port;
     const uint32_t choice = gx::shield_color(port);
-    const bool own = rd8(0x80453080u + 0xE90u * port + 0x45u) == port;
+    bool own = rd8(0x80453080u + 0xE90u * port + 0x45u) == port;
+    // Teams: teammates share one colour entry (both reds read entry 0), so a choice written there coloured the
+    // teammate's shield too (1.0.52, a player). Then the entry keeps the team colour.
+    for (int q = 0; q < 4 && own; ++q)
+      if (q != port && rd8(0x80453080u + 0xE90u * q + 0x45u) == port) own = false;
     if ((choice & 0x1000000u) && own) {
       if (!changed[port]) { for (int k = 0; k < 3; ++k) original[port][k] = rd8(at + k); changed[port] = true; }
       for (int k = 0; k < 3; ++k) {

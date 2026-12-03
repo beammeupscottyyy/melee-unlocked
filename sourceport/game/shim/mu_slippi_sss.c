@@ -158,14 +158,15 @@ int mu_slippi_sss_lock_in(int stage_behavior)
  * letter, as on the console). asm HandleInputsOnCSS.asm:334-343 resets prep. */
 void mu_slippi_sss_find_match(void)
 {
-    unsigned char code[18];
+    unsigned char code[64] = { 0 };
     int i;
-    for (i = 0; i < 9; i++) {
+    const int slots = mu_slippi_code_capacity() > 8 ? 32 : 9;
+    for (i = 0; i < slots; i++) {
         code[i * 2] = (unsigned char) mnNameNew_CurrentNameText[i * 3];
         code[i * 2 + 1] = (unsigned char) mnNameNew_CurrentNameText[i * 3 + 1];
     }
     mu_ranked_set_reset();
-    mu_slippi_find_opponent(mu_slippi_state()->mode, code);
+    mu_slippi_find_opponent_text(mu_slippi_state()->mode, code, (unsigned int) slots * 2);
 }
 
 /* bctrl on r13-0x5018: FN_LOCK_IN_AND_SEARCH for the connect code, FN_TX_LOCK_IN for the SSS. */

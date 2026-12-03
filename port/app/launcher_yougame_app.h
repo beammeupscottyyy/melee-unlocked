@@ -44,7 +44,8 @@ Answer ask(bool staging, const std::string& version, int timeout_ms = 12000);
 // The same connection, then each request in turn (their raw answers by type: {"re","ok","result"} or a refusal with
 // its code, such as notYet). For the Multiplayer Lobby page: socialCounts, socialRooms, socialPlayers, mpRank.
 struct Social { Answer hello; std::map<std::string, nlohmann::json> answers; };
-Social social(bool staging, const std::string& version, const std::vector<nlohmann::json>& requests, int timeout_ms = 15000);
+Social social(bool staging, const std::string& version, const std::vector<nlohmann::json>& requests, int timeout_ms = 15000,
+              const std::string& expected_code = {});
 // Windows: ask() and social() run in a hidden copy of the launcher (no window, so the app puts no YouGame button on
 // the launcher). The copy starts with `--yougame-channel`; its wWinMain hands over to helper_main, which answers on
 // stdout and exits. True when this process was that copy (the exit code is in *code).
@@ -55,7 +56,8 @@ inline bool running(bool) { return false; }
 inline bool start(bool, int) { return false; }
 inline Answer ask(bool, const std::string&, int = 12000) { return {}; }
 struct Social { Answer hello; std::map<std::string, nlohmann::json> answers; };
-inline Social social(bool, const std::string&, const std::vector<nlohmann::json>&, int = 15000) { return {}; }
+inline Social social(bool, const std::string&, const std::vector<nlohmann::json>&, int = 15000,
+                     const std::string& = {}) { return {}; }
 #endif
 
 }  // namespace launcher::yougame::app

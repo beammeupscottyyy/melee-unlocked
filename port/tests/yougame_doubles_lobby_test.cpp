@@ -169,8 +169,9 @@ int main() {
     in = decode(queued, Profile::Doubles);
     CHECK(!in.why && !in.state.ranked_shown);
     {
-      // The session: the host's choice rides Start; a CPU or second-controller partner blocks a ranked Start;
-      // a refusal of the ranked ask (by name, or as a key Rooms does not know) reads as unranked_only.
+      // The session: the host's choice rides Start; a CPU blocks a ranked Start. Guest 1 does not:
+      // that seat plays on this account's rank. A refusal of the ranked ask (by name, or as a key Rooms
+      // does not know) reads as unranked_only.
       Session::Options o; o.me = "a"; o.profile = Profile::Doubles; o.ranked = true;
       Session s(o);
       json picked = home(4, {seat_human(0, "a"), seat_open(1)}); picked["seats"][0]["pick"] = {{"char", 2}, {"color", 0}, {"team", 0}};
@@ -184,6 +185,15 @@ int main() {
       CHECK(refusal_hint(s.refusal(), s.refusal_action()) == MU_LOBBY_HINT_UNRANKED_ONLY);
       json cpu = picked; cpu["rev"] = 5; cpu["seats"][1] = seat_cpu(1, 5);
       CHECK(s.receive(cpu) && s.can_start() == StartBlock::RankedHumans && !s.start(0));
+      {
+        Session g(o);
+        json guest_seat = {{"seat", 1}, {"kind", "local"}, {"owner", "a"}, {"localIndex", 1}, {"name", "Guest 1"},
+                           {"pick", {{"char", 9}, {"color", 0}, {"team", 0}}}};
+        json guest = picked; guest["rev"] = 8; guest["seats"][1] = guest_seat;
+        CHECK(g.receive(guest) && g.owns_local() && g.ranked() && g.can_start() == StartBlock::None && g.start(0));
+        const auto guest_sent = g.due(2);
+        CHECK(!guest_sent.empty() && guest_sent.back()["op"] == "start" && guest_sent.back()["queue"] == "ranked");
+      }
       // Rooms' word wins over this player's own choice (a guest in a friend's unranked home).
       json casual = picked; casual["rev"] = 6; casual["queue"] = "casual";
       CHECK(s.receive(casual) && !s.ranked());
@@ -365,7 +375,8 @@ int main() {
           h["lobby"]["compatibility"] == key && h["lobby"]["maxLocalPlayers"] == 1);
     const json solo = doubles_queue_ticket(key, "abcdefghjkmn", "gen-1", 1);
     CHECK(solo["players"] == 4 && solo["party_room"] == "abcdefghjkmn" && solo["partySearch"] == "gen-1" &&
-          solo["ranked"] == false && solo["lobby"]["minPlayers"] == 4 && !solo.count("party") && !solo.count("room"));
+          solo["ranked"] == false && solo["mu_doubles"] == 1 && solo["lobby"]["minPlayers"] == 4 &&
+          !solo.count("party") && !solo.count("room"));
     const json pair = doubles_queue_ticket(key, "abcdefghjkmn", "gen-1", 2);
     CHECK(pair["party"] == json({{"id", "gen-1"}, {"n", 2}}));
     CHECK(solo["local_partner"] == kLocalPartnerCapability && pair["local_partner"] == kLocalPartnerCapability);
@@ -382,16 +393,23 @@ int main() {
           admit["ranked"] == false && admit["lobby"] == json({{"version", 1}, {"minPlayers", 4}, {"maxLocalPlayers", 1},
                                                               {"compatibility", key}}));
     for (const char* field : {"room", "party", "party_room", "partySearch", "hold"}) CHECK(!admit.count(field));
-    // Ranked Doubles: the same tickets on the ranked queue, people only (no local partner). Unranked's are unchanged.
+    // Ranked Doubles: the same tickets on the ranked queue. No second controller drops local_partner.
+    // Guest 1 keeps it, so that seat is in the rated match. Unranked's tickets are unchanged.
     CHECK(doubles_queue_ticket(key, "abcdefghjkmn", "gen-1", 1, false) == solo);
     CHECK(doubles_match_ticket(key, false) == admit);
     const json rsolo = doubles_queue_ticket(key, "abcdefghjkmn", "gen-1", 1, true);
     CHECK(rsolo["ranked"] == true && rsolo["queue"] == "ranked" && !rsolo.count("local_partner") && !rsolo.count("party") &&
-          rsolo["partySearch"] == "gen-1" && rsolo["party_room"] == "abcdefghjkmn" && rsolo["lobby"] == solo["lobby"]);
+          !rsolo.count("mu_doubles") && rsolo["partySearch"] == "gen-1" && rsolo["party_room"] == "abcdefghjkmn" &&
+          rsolo["lobby"] == solo["lobby"]);
     const json rpair = doubles_queue_ticket(key, "abcdefghjkmn", "gen-1", 2, true);
     CHECK(rpair["party"] == json({{"id", "gen-1"}, {"n", 2}}) && rpair["queue"] == "ranked");
     const json radmit = doubles_match_ticket(key, true);
     CHECK(radmit["ranked"] == true && !radmit.count("local_partner") && !radmit.count("queue") && radmit["lobby"] == admit["lobby"]);
+    const json rguest = doubles_queue_ticket(key, "abcdefghjkmn", "gen-1", 1, true, true);
+    CHECK(rguest["ranked"] == true && rguest["queue"] == "ranked" && rguest["local_partner"] == kLocalPartnerCapability &&
+          !rguest.count("party"));
+    const json radmit_guest = doubles_match_ticket(key, true, true);
+    CHECK(radmit_guest["ranked"] == true && radmit_guest["local_partner"] == kLocalPartnerCapability && !radmit_guest.count("queue"));
     threw = false;
     try { doubles_match_ticket("friends-lobby-1:mu"); } catch (const std::exception&) { threw = true; }
     CHECK(threw);

@@ -238,15 +238,16 @@ inline json doubles_home_ticket(const std::string& compatibility, const std::str
 // friend pair (n 2) the party that keeps them on one team. A CPU partner is never a local player: the
 // server reads that seat from the frozen home.
 inline constexpr int kLocalPartnerCapability = 1;
-// Ranked Doubles: the same tickets on the ranked queue (ranked true, queue "ranked"), and no local partner
-// (ranked is people only). An unranked ticket is the one it always was.
-inline void doubles_ranked(json& t, bool queue) {
+// Ranked Doubles: the same tickets on the ranked queue (ranked true, queue "ranked"). A search with
+// Guest 1 keeps local_partner, so that seat is in the rated match (local:<connection>:1, this account's
+// rank). A search with no second controller drops it, as it always did.
+inline void doubles_ranked(json& t, bool queue, bool local_partner) {
   t["ranked"] = true;
   if (queue) t["queue"] = "ranked";
-  t.erase("local_partner");
+  if (!local_partner) t.erase("local_partner");
 }
 inline json doubles_queue_ticket(const std::string& compatibility, const std::string& home, const std::string& generation,
-                                 int humans, bool ranked = false) {
+                                 int humans, bool ranked = false, bool local_partner = false) {
   if (room(json{{"room", home}}).empty()) throw std::runtime_error("Invalid YouGame friends room");
   if (!doubles_compatibility(compatibility)) throw std::runtime_error("Invalid Doubles compatibility");
   if (generation.empty() || generation.size() > 128) throw std::runtime_error("Invalid Doubles search");
@@ -254,18 +255,21 @@ inline json doubles_queue_ticket(const std::string& compatibility, const std::st
             {"party_room", home}, {"partySearch", generation}, {"queue", "casual"},
             {"local_partner", kLocalPartnerCapability}, {"lobby", doubles_lobby(compatibility, 4)}};
   if (humans == 2) t["party"] = {{"id", generation}, {"n", 2}};
-  if (ranked) doubles_ranked(t, true);
+  if (ranked) doubles_ranked(t, true, local_partner);
+  // Unranked search is the site's native Doubles ticket (native-teams.ts requires mu_doubles).
+  // Without it the site looks up an ordinary Teams home and answers that the home changed.
+  else t["mu_doubles"] = 1;
   return t;
 }
 // The match room's admission, and its renewals (rooms MU-DOUBLES-R2-REPORT: "a freshly minted match-admission
 // ticket can also use normal Teams mode/teamsLobby, players 4, casual and the same min4/maxLocal1 lobby, with
 // no room or party fields"). The queue's own ticket names the home (party_room, partySearch, party), which a
 // renewal in the match room must not.
-inline json doubles_match_ticket(const std::string& compatibility, bool ranked = false) {
+inline json doubles_match_ticket(const std::string& compatibility, bool ranked = false, bool local_partner = false) {
   if (!doubles_compatibility(compatibility)) throw std::runtime_error("Invalid Doubles compatibility");
   json t = {{"type", "mpTicket"}, {"mode", "teams"}, {"teamsLobby", 1}, {"players", 4}, {"ranked", false},
             {"local_partner", kLocalPartnerCapability}, {"lobby", doubles_lobby(compatibility, 4)}};
-  if (ranked) doubles_ranked(t, false);
+  if (ranked) doubles_ranked(t, false, local_partner);
   return t;
 }
 // Room kinds (Events::room_kind): what a joined room turned out to be. kRoomArena is only ever an invite's

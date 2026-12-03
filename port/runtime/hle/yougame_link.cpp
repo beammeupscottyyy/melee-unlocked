@@ -3,6 +3,7 @@
 #include "slippi_agent_lock.h"
 #include "test_env.h"
 #include "yougame_link.h"
+#include "lobby_code.h"
 #include <filesystem>
 #include <fstream>
 #include "yougame_channel.h"
@@ -4439,11 +4440,12 @@ void refresh_identity() {
   std::thread(run_identity_asks).detach();
 }
 
-std::string resolve_typed(const std::string& typed, bool* lobby) {
+std::string resolve_typed(const std::string& input, bool* lobby) {
+  const std::string typed = lobby_code::typed_text(input);
   if (lobby) *lobby = false;
-  if (typed.find('#') != std::string::npos) return typed;
+  if (lobby_code::is_connect_code(typed)) return typed;
   try {
-    const json answer = bridge(json{{"type", "muResolve"}, {"text", typed}}, 5000);
+    const json answer = bridge(json{{"type", "muResolve"}, {"text", typed}}, 15000);
     const json r = answer.is_object() && answer.count("code") ? answer : answer.value("result", json::object());
     const std::string code = r.is_object() ? r.value("code", std::string()) : std::string();
     if (lobby && r.is_object()) *lobby = r.value("lobby", false);
@@ -4964,8 +4966,9 @@ bool prepare_slippi_match(const std::function<bool()>& cancelled, uint64_t epoch
 
 Match find_match(const Search& search_in, const std::function<bool()>& cancel_requested) {
   Search search = search_in;
+  search.direct_code = lobby_code::typed_text(search.direct_code);
   // A name or a lobby's short code typed for Direct (owner 12-01: "enter friend code or YG friend name"): its code.
-  if (!search.friends_lobby && search.mode == 2 && !search.direct_code.empty() && search.direct_code.find('#') == std::string::npos) {
+  if (!search.friends_lobby && search.mode == 2 && !search.direct_code.empty() && !lobby_code::is_connect_code(search.direct_code)) {
     const std::string code = resolve_typed(search.direct_code);
     if (!code.empty()) search.direct_code = code;
   }
@@ -5140,11 +5143,22 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
   }
   // Unranked keeps its two players together for the next game, as Slippi's unranked does.
   if (search.mode == 1) request["afterMatch"] = "stay";
-  if (!friends_mode && direct) request["direct"] = search.direct_code;
+  if (!friends_mode && direct) {
+    // A YouGame name typed instead of the connect code (owner 12-01: "searching for either works"): YouGame's Direct
+    // matches by connect code only, so the name becomes that player's code first (the launcher's players, muResolve).
+    std::string want = search.direct_code;
+    if (!want.empty() && !lobby_code::is_connect_code(want)) {
+      const std::string code = resolve_typed(want);
+      if (code.empty()) return fail("No YouGame player called " + want + ". Type their YouGame name or code (like HERO#461).");
+      host::log("yougame: Direct to %s, typed as the name %s", code.c_str(), want.c_str());
+      want = code;
+    }
+    request["direct"] = want;
+  }
   if (lobby_route) request = json::object();   // set with the ticket below (lobby_hold or lobby_ticket)
   // The queue's ticket admits this player to the match room; a renewal there asks for a match-admission
   // ticket (Teams, teamsLobby 1, 4 players, casual, the same key; no room, party or partySearch).
-  if (doubles_room) request = friends::doubles_match_ticket(lobby_key, search.doubles_match.ranked);
+  if (doubles_room) request = friends::doubles_match_ticket(lobby_key, search.doubles_match.ranked, search.doubles_match.local_partner);
 #ifdef MELEE_DOUBLES
   if (doubles_match) request = doubles::ticket(compat, team_room, 4);
   else
@@ -6145,8 +6159,9 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
           queue_generation = party.generation;
           try {
             queue_ranked = lobby_session->ranked();
+            const bool couch = lobby_session->owns_local();
             const json queue_request = friends::doubles_queue_ticket(lobby_key, room_code, queue_generation,
-                                                                     lobby_session->owns_local() ? 1 : party.humans, queue_ranked);
+                                                                     couch ? 1 : party.humans, queue_ranked, couch);
             const json qt = ticket_bridge(queue_request, 15000);
             queue_url = qt.value("url", "");
             queue_pass = qt.value("ticket", "");
@@ -6160,7 +6175,9 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
           } catch (const update::Required&) { throw; }
           catch (const std::exception& e) {
             if (cancelled()) return fail("Cancelled");
-            host::log("doubles: the search could not open (%s); stopping it", ranked::log_text(e.what(), 120).c_str());
+            host::log("doubles: the search could not open (%s, %s); stopping it",
+                      g_bridge_refusal.empty() ? "no code" : g_bridge_refusal.c_str(),
+                      ranked::log_text(e.what(), 120).c_str());
             lobby_session->cancel();
           }
         }
@@ -6234,6 +6251,7 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
           next.doubles_match.room = matched_room;
           next.doubles_match.home = room_code;
           next.doubles_match.ranked = queue_ranked;
+          next.doubles_match.local_partner = lobby_session && lobby_session->owns_local();
           lobby_leave.handed_off = true;
           room->lobby_session = std::move(lobby_session);
           room->lobby_me = lobby_me;

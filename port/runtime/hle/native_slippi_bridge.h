@@ -117,10 +117,12 @@ inline bool command_payload_valid(uint8_t cmd, const uint8_t* payload, uint32_t 
     // The online menu's upstream query; one byte when the menu reports its pick (slippi_online.cpp).
     // The Lobbies page's requests (slippi_online.cpp): 0x61 row half (3 bytes), 0x62 row (2 bytes), 0x69 row (2 bytes).
     case CMD_YOUGAME_MENU: return payload_len == 0 || (payload_len == 1 && payload) ||
+                                  (payload && payload[0] == 0x6E && payload_len >= 2 && payload_len <= 65) ||
                                   (payload && payload_len == 3 && payload[0] == 0x61) || (payload && payload_len == 2 && payload[0] == 0x62) ||
                                   (payload && payload_len == 2 && payload[0] == 0x64) || (payload && payload_len == 3 && payload[0] == 0x65) ||
                                   (payload && payload_len == 4 && payload[0] == 0x61) ||
-                                  (payload && payload_len == 2 && payload[0] == 0x69);   // a lobby's short code (owner 12-01)
+                                  (payload && payload_len == 2 && payload[0] == 0x69) ||   // a lobby's short code (owner 12-01)
+                                  (payload && payload_len == 2 && payload[0] == 0x6C && payload[1] >= 1 && payload[1] <= 2);   // the Lobby select's presses
     default: return true;
   }
   if (payload_len != expected || (expected && !payload)) return false;

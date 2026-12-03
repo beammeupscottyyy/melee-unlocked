@@ -91,6 +91,12 @@ int main() {
   CHECK(command_payload_valid(CMD_YOUGAME_RANKED, gate_restore, 5));
   CHECK(!command_payload_valid(CMD_YOUGAME_RANKED, gate_bad, 5));
   CHECK(!command_payload_valid(CMD_YOUGAME_RANKED, gate_ask, 4));
+  // Full YouGame name entry uses its bounded metadata command; Slippi B4 stays 19 bytes.
+  uint8_t entry[66] = {0x6E};
+  CHECK(command_payload_valid(CMD_YOUGAME_MENU, entry, 65));
+  CHECK(!command_payload_valid(CMD_YOUGAME_MENU, entry, 66));
+  CHECK(command_payload_valid(CMD_FIND_OPPONENT, entry, 19));
+  CHECK(!command_payload_valid(CMD_FIND_OPPONENT, entry, 49));
   std::printf("native slippi bridge: ok\n");
   return 0;
 }

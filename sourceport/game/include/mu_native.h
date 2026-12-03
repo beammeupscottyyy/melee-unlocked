@@ -865,7 +865,9 @@ const char* mu_slippi_user_name(void);
 const char* mu_slippi_user_code(void);
 int mu_slippi_load_match_state(MuMatchState* out);        /* B3; 0 on success */
 const MuMatchState* mu_slippi_match_state(void);
-void mu_slippi_find_opponent(int mode, const unsigned char* code_sjis18);   /* B4 */
+void mu_slippi_find_opponent(int mode, const unsigned char* code_sjis18);
+int mu_slippi_code_capacity(void);
+void mu_slippi_find_opponent_text(int mode, const unsigned char* code, unsigned int bytes);   /* B4 */
 void mu_slippi_set_selections(const MuSlippiSelections* s);                /* B5 */
 /* ED send: the local live pick, every online character-screen frame (the host sends on change). */
 void mu_pick_preview_send(unsigned char char_id, unsigned char color, unsigned char team_id,

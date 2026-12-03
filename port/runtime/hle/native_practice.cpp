@@ -60,6 +60,16 @@ constexpr uint32_t kPlayerStride = 0xE90;
 constexpr uint32_t kMatchStage = 0x8046B6A0 + 0x24C8 + 0x0E;
 constexpr uint32_t kSearchTimeoutTicks = 60 * 90;
 
+// Digital L and R are the click (0x40 and 0x20). Analog-only triggers never set those bits; a pull
+// past a light shield (100, the default analog depth) is the same hold. Resting travel stays under 43.
+// A, Start, and whatever else the caller passes still cancel it.
+static bool lr_held(const host::PadState& p, uint16_t blocked) {
+  if (p.button & blocked) return false;
+  const bool l = (p.button & 0x0040u) != 0 || p.trig_l >= 100;
+  const bool r = (p.button & 0x0020u) != 0 || p.trig_r >= 100;
+  return l && r;
+}
+
 enum class CommandKind { StartUnranked, StartDirect, StartTeams, Cancel, AcknowledgeFailure, TrainAgainst, Warmup, WarmupReturn,
                          TestTraining, WarmupPro };
 struct Command { CommandKind kind; std::string text; };
@@ -1408,7 +1418,7 @@ void warmup_tick() {
     host::PadState pads[4];
     host::input_last_pads(pads);
     for (int port = 0; port < 4; ++port)
-      if (pads[port].err == 0 && (pads[port].button & 0x0060u) == 0x0060u && !(pads[port].button & (0x0100u | 0x1000u | 0x0010u))) lr = true;
+      if (pads[port].err == 0 && lr_held(pads[port], 0x0100u | 0x1000u | 0x0010u)) lr = true;
     if (!lr) armed = true;
   } else {
     armed = false;
@@ -1694,7 +1704,7 @@ void kept_tick() {
     host::PadState pads[4];
     host::input_last_pads(pads);
     for (int port = 0; port < 4; ++port)
-      if (pads[port].err == 0 && (pads[port].button & 0x0060u) == 0x0060u && !(pads[port].button & (0x0100u | 0x1000u | 0x0010u))) lr = true;
+      if (pads[port].err == 0 && lr_held(pads[port], 0x0100u | 0x1000u | 0x0010u)) lr = true;
     if (!lr) armed = true;
   } else {
     armed = false;
@@ -2218,6 +2228,9 @@ void tick() {
       }
       yougame::friends::events.online_menu(false);
       slippi::online::native_cleanup_match();
+      // A Friends room left armed (closed or not) takes the next online select. Ranked and Unranked
+      // are not that room.
+      if (mode == "ranked" || mode == "unranked") slippi::online::disarm_friends_lobby();
       g_lifecycle = Lifecycle{};
       clear_search_metadata();
       set_online_mode(mode == "ranked" ? 0 : mode == "unranked" ? 1 : 2);
@@ -2674,7 +2687,7 @@ void tick() {
         host::PadState pads[4];
         host::input_last_pads(pads);
         for (int port = 0; port < 4; ++port)
-          if ((pads[port].button & 0x0060u) == 0x0060u && !(pads[port].button & (0x0100u | 0x1000u))) { lr = true; lr_port = port; }
+          if (lr_held(pads[port], 0x0100u | 0x1000u)) { lr = true; lr_port = port; }
       }
     }
     lr_ticks = lr ? lr_ticks + 1 : 0;

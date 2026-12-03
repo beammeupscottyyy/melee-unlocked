@@ -36,6 +36,10 @@
 #include <sysdolphin/baselib/mobj.h>
 #include <sysdolphin/baselib/sislib.h>
 #include <mu_native.h>
+#include <math.h>
+#include <stdio.h>
+void mu_slippi_css_lobby_hand(float x, float y);
+static int rv_press(unsigned int trigger);
 #include <mu_test_env.h>
 #if MU_SQUAD
 /* Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026) */
@@ -97,6 +101,9 @@ static u8 user_display_mode;
 static const GXColor color_white = { 0xFF, 0xFF, 0xFF, 0xFF };
 static const GXColor color_gray = { 0x8E, 0x91, 0x96, 0xFF };
 static const GXColor color_red = { 0xFF, 0x00, 0x00, 0xFF };
+static const GXColor color_team_red = { 0xFF, 0x3B, 0x30, 0xFF };
+static const GXColor color_team_blue = { 0x3B, 0x82, 0xF6, 0xFF };
+static const GXColor color_team_green = { 0x34, 0xC7, 0x59, 0xFF };
 static const GXColor spinner_done_color = { 0x33, 0xFF, 0x2F, 0xFF };
 static const GXColor spinner_wait_color = { 0x3C, 0xBC, 0xFF, 0xFF };
 
@@ -398,6 +405,7 @@ void mu_slippi_css_hand(int port, float x, float y)
     } else if (!mu_slippi_css_online() || ctrl_port == NULL || (port != *ctrl_port && !moved)) {
         return;
     }
+    mu_slippi_css_lobby_hand(x, y);   /* the Lobby select's card (rv_press) */
     mode = lobby_select ? 0x40 : mu_slippi_state()->mode;   /* 0x40: slippi::arena::kCssFriendsLobby */
     if (packed == last && mode == last_mode) {   /* a new select's mode goes out even where the hand stayed */
         return;
@@ -533,6 +541,10 @@ int mu_slippi_css_inputs(unsigned int trigger)
         }
     }
 
+    if (rv_press(trigger)) {   /* the Lobby select's card and the host's "Play without" */
+        return 0;
+    }
+
     /* Sounds: lock-in 1 -> 0 "back"; ANY -> ERROR "error"; CONNECTED -> ANY "back". */
     prev = dt.prev_lock_in;
     cur = m->local_ready;
@@ -631,6 +643,26 @@ int mu_slippi_css_inputs(unsigned int trigger)
             break;
         case MU_SLP_MODE_DIRECT:
         case MU_SLP_MODE_TEAMS:
+            /* Tests: MELEE_TEST_DIRECT_CODE=<code or name> is typed in the code entry and confirmed, as a player does
+             * (the entry's own confirm: lock in, then the Direct search with those letters). */
+            {
+                const char* t = mu_test_getenv("MELEE_TEST_DIRECT_CODE");
+                if (t != NULL && *t) {
+                    unsigned char code[64];
+                    int k;
+                    memset(code, 0, sizeof code);
+                    for (k = 0; k < 32 && t[k]; k++) {
+                        const char c = t[k] >= 'a' && t[k] <= 'z' ? (char) (t[k] - 32) : t[k];
+                        const unsigned w = c == '#' ? 0x8194u : c == '-' ? 0x817Cu : c >= 'A' && c <= 'Z' ? 0x8260u + (unsigned) (c - 'A')
+                                         : c >= '0' && c <= '9' ? 0x824Fu + (unsigned) (c - '0') : 0x8140u;
+                        code[k * 2] = (unsigned char) (w >> 8);
+                        code[k * 2 + 1] = (unsigned char) w;
+                    }
+                    OSReport("test: code entry typed %s and confirmed\n", t);
+                    if (mu_slippi_sss_lock_in(SB_RAND)) mu_slippi_find_opponent_text(st->mode, code, sizeof code);
+                    break;
+                }
+            }
             if (test_skip_code_entry) {
                 test_skip_code_entry = 0;
                 break;
@@ -960,7 +992,9 @@ static void ranked_header(const char* header)
     (void) header;
     HSD_SisLib_803A7548(dt.text, ST_HEADER, 0.5f, 0.5f);
     if (mu_ranked_practice()) set_text(ST_HEADER, "Practice - not rated");
-    else set_header(header_service(dt.msrb.connection_state), "Ranked");
+    /* This build has no Slippi Ranked (owner 11-18). Play Ranked from the launcher opens this
+     * select without the menu's pick, which used to leave the header on "Slippi". */
+    else set_header("YouGame", "Ranked");
 }
 
 /* The live pick preview, every frame while connected (display only; the host sends it on change):
@@ -1163,6 +1197,619 @@ static void controls_lines(u8 conn, const char* opp_name, const char* x_key, con
     }
     ctl_layout(ctl_line[0] == CTL_ASKED || ctl_line[0] == CTL_ALLOWED_OWN || ctl_line[0] == CTL_WAITING
                || ctl_line[0] == CTL_AGREED || ctl_line[0] == CTL_DEFAULTS);
+}
+
+/* ---- The Lobby select's player list (owner 12-01, his pick of the Rivals 2 style sheet, round 5) ----
+ * In a Lobby the status block's lines give way to a list: each fighter on a plate in their port's colour with a tick
+ * once locked in, the line under them, then "Spectators". The player's own card gets the VS select's HMN tab: the hand
+ * on the card and A switch between playing and spectating (the card shuts, an eye on it). Locked in, the card says
+ * READY!. The host, ready while someone in the ring is not, gets "Start  Play without NAME"; a player left out (or
+ * spectating) presses A on their card to come back. Host CMD_YOUGAME_MENU 0x6B (the list) and 0x6C (the presses).
+ * Units: the status text's (dt.text: 0.1 world units, y down). Tests: MELEE_TEST_LOBBY_CARD="x0,y0,x1,y1" moves the
+ * card's box, MELEE_TEST_LOBBY_LIST="x,y,step" the list. */
+#include <dolphin/gx.h>
+static struct {
+    int on;
+    u8 flags;
+    char without[16];
+    int n;
+    struct { u8 kind, slot, ready, self, ch; char name[16]; } r[8];
+    char code[20];   /* this player's YouGame code: what friends type */
+} rv;
+static HSD_Text* rv_under;
+static unsigned char rv_raw[200];
+static float rv_card[4] = { -304.0f, -2.0f, -126.0f, 228.0f };   /* the player's card (x0, y0, x1, y1), fitted from captures */
+static float rv_list[3] = { 68.0f, 62.0f, 21.0f };              /* the list's left, top and row step */
+static float rv_dy = 0.0f;                                     /* the shapes sit this much lower than the words' line tops */
+static float rv_hand_x, rv_hand_y;                              /* the select's own hand (world units) */
+enum { RV_HOST = 1, RV_FIGHTS = 2, RV_WATCHES = 4, RV_READY = 8 };
+
+static void rv_floats(const char* name, float* k, int n)   /* "a,b,c" from a test variable (no sscanf in the game's libc) */
+{
+    const char* s = mu_test_getenv(name);
+    int i = 0;
+    while (s != NULL && *s && i < n) {
+        float sign = 1.0f, whole = 0.0f, frac = 0.0f, div = 1.0f;
+        if (*s == '-') { sign = -1.0f; ++s; }
+        while (*s >= '0' && *s <= '9') whole = whole * 10.0f + (float) (*s++ - '0');
+        if (*s == '.') { ++s; while (*s >= '0' && *s <= '9') { frac = frac * 10.0f + (float) (*s++ - '0'); div *= 10.0f; } }
+        if (*s != ',' && *s != 0) break;
+        k[i++] = sign * (whole + frac / div);
+        if (*s == ',') ++s;
+    }
+}
+static void rv_knobs(void)
+{
+    static int read;
+    if (read) return;
+    read = 1;
+    rv_floats("MELEE_TEST_LOBBY_CARD", rv_card, 4);
+    rv_floats("MELEE_TEST_LOBBY_LIST", rv_list, 3);
+    rv_floats("MELEE_TEST_LOBBY_DY", &rv_dy, 1);
+}
+
+void mu_slippi_css_lobby_hand(float x, float y) { rv_hand_x = x; rv_hand_y = y; }
+
+/* The hand is on the player's own card (in the text's units: world x 10, y -10). */
+static int rv_hand_on_card(void)
+{
+    const float x = rv_hand_x * 10.0f, y = -rv_hand_y * 10.0f;
+    return x >= rv_card[0] - 8.0f && x <= rv_card[2] && y >= rv_card[1] - 26.0f && y <= rv_card[3];
+}
+
+static void rv_fill(float x, float y, float w, float h, GXColor c, float z)
+{
+    GXSetTevColor(GX_TEVREG0, c);
+    GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0);
+    GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0);
+    GXSetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
+    GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
+    GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+    GXPosition3f32(x * 0.1f, -(y + rv_dy) * 0.1f, z); GXTexCoord2f32(0, 0);
+    GXPosition3f32((x + w) * 0.1f, -(y + rv_dy) * 0.1f, z); GXTexCoord2f32(1, 0);
+    GXPosition3f32((x + w) * 0.1f, -(y + h + rv_dy) * 0.1f, z); GXTexCoord2f32(1, 1);
+    GXPosition3f32(x * 0.1f, -(y + h + rv_dy) * 0.1f, z); GXTexCoord2f32(0, 1);
+    GXEnd();
+}
+/* Any four corners (a slanted tab, a tick's strokes), clockwise from the top left. */
+static void rv_quad(const float* p, GXColor c, float z)
+{
+    int i;
+    GXSetTevColor(GX_TEVREG0, c);
+    GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0);
+    GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0);
+    GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+    for (i = 0; i < 4; i++) { GXPosition3f32(p[2 * i] * 0.1f, -(p[2 * i + 1] + rv_dy) * 0.1f, z); GXTexCoord2f32(0, 0); }
+    GXEnd();
+}
+/* An ellipse (or the eye's almond, `pinch` > 0 narrows its ends). */
+static void rv_oval(float cx, float cy, float rx, float ry, float pinch, GXColor c, float z)
+{
+    enum { N = 28 };
+    int i;
+    GXSetTevColor(GX_TEVREG0, c);
+    GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0);
+    GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0);
+    GXBegin(GX_TRIANGLEFAN, GX_VTXFMT0, N + 2);
+    GXPosition3f32(cx * 0.1f, -(cy + rv_dy) * 0.1f, z); GXTexCoord2f32(0, 0);
+    for (i = 0; i <= N; i++) {
+        const float a = 6.2831853f * (float) i / N, ca = cosf(a), sa = sinf(a);
+        const float k = 1.0f - pinch * ca * ca;   /* thinner towards the corners */
+        GXPosition3f32((cx + rx * ca) * 0.1f, -(cy + ry * sa * k + rv_dy) * 0.1f, z);
+        GXTexCoord2f32(0, 0);
+    }
+    GXEnd();
+}
+static void rv_eye(float cx, float cy, float w, GXColor ink, GXColor ground, float z)
+{
+    rv_oval(cx, cy, w * 0.5f, w * 0.30f, 0.55f, ink, z);
+    rv_oval(cx, cy, w * 0.5f - w * 0.09f, w * 0.30f - w * 0.09f, 0.55f, ground, z);
+    rv_oval(cx, cy, w * 0.15f, w * 0.15f, 0.0f, ink, z);
+}
+static void rv_tick(float x, float y, float s, float z)
+{
+    const GXColor green = { 70, 200, 100, 255 }, white = { 255, 255, 255, 255 }, edge = { 230, 235, 245, 255 };
+    const float a[8] = { x + 0.22f * s, y + 0.50f * s, x + 0.34f * s, y + 0.38f * s, x + 0.50f * s, y + 0.56f * s, x + 0.40f * s, y + 0.70f * s };
+    const float b[8] = { x + 0.40f * s, y + 0.70f * s, x + 0.72f * s, y + 0.26f * s, x + 0.82f * s, y + 0.36f * s, x + 0.50f * s, y + 0.80f * s };
+    rv_oval(x + s * 0.5f, y + s * 0.5f, s * 0.5f, s * 0.5f, 0.0f, edge, z);
+    rv_oval(x + s * 0.5f, y + s * 0.5f, s * 0.44f, s * 0.44f, 0.0f, green, z);
+    rv_quad(a, white, z);
+    rv_quad(b, white, z);
+}
+
+static const GXColor rv_port_colour[6] = { { 220, 50, 50, 255 }, { 50, 100, 230, 255 }, { 225, 180, 30, 255 },
+                                           { 50, 170, 80, 255 }, { 240, 130, 40, 255 }, { 150, 80, 210, 255 } };
+
+/* The plates, ticks, eyes and the card's tab (the words are rv_line, made after this so drawn over it). */
+static void rv_draw_under(void* object)
+{
+    HSD_GObj* gobj = object;
+    HSD_Text* text = gobj != NULL ? gobj->user_data : NULL;
+    const GXColor plate = { 24, 28, 52, 235 }, rim = { 96, 102, 132, 255 }, muted = { 150, 156, 175, 255 },
+                  shut = { 92, 94, 100, 255 }, shut_in = { 70, 72, 78, 255 }, white = { 236, 238, 245, 255 },
+                  hmn = { 250, 200, 40, 255 }, hmn_edge = { 60, 40, 0, 255 }, grey_tab = { 120, 122, 128, 255 },
+                  key_red = { 200, 70, 60, 255 }, key_blue = { 60, 120, 220, 255 };
+    const float z = text != NULL ? text->pos_z : 0.0f, x0 = rv_list[0], w = 232.0f, step = rv_list[2];
+    float y = rv_list[1];
+    int i, shown_watch = 0;
+    if (text == NULL || !rv.on) return;
+    /* The card: shut while spectating, with the eye. */
+    if (rv.flags & RV_WATCHES) {
+        rv_fill(rv_card[0], rv_card[1], rv_card[2] - rv_card[0], rv_card[3] - rv_card[1], shut, z);
+        rv_fill(rv_card[0] + 10.0f, rv_card[1] + 10.0f, rv_card[2] - rv_card[0] - 20.0f, rv_card[3] - rv_card[1] - 20.0f, shut_in, z);
+        rv_eye((rv_card[0] + rv_card[2]) * 0.5f, rv_card[1] + 92.0f, 70.0f, white, shut_in, z);
+    }
+    /* The HMN tab over the card's top left (a grey one with an eye while spectating). */
+    {
+        const float tx = rv_card[0] - 4.0f, ty = rv_card[1] - 12.0f;
+        const float body[8] = { tx, ty, tx + 64.0f, ty, tx + 76.0f, ty + 10.0f, tx, ty + 20.0f };
+        const float tip[8] = { tx + 64.0f, ty + 20.0f, tx, ty + 20.0f, tx + 76.0f, ty + 10.0f, tx + 76.0f, ty + 10.0f };
+        const float edge[8] = { tx - 2.0f, ty - 2.0f, tx + 65.0f, ty - 2.0f, tx + 79.0f, ty + 10.0f, tx - 2.0f, ty + 22.0f };
+        const float edge2[8] = { tx + 65.0f, ty + 22.0f, tx - 2.0f, ty + 22.0f, tx + 79.0f, ty + 10.0f, tx + 79.0f, ty + 10.0f };
+        rv_quad(edge, hmn_edge, z); rv_quad(edge2, hmn_edge, z);
+        rv_quad(body, (rv.flags & RV_WATCHES) ? grey_tab : hmn, z);
+        rv_quad(tip, (rv.flags & RV_WATCHES) ? grey_tab : hmn, z);
+        if (rv.flags & RV_WATCHES) rv_eye(tx + 32.0f, ty + 10.0f, 30.0f, white, grey_tab, z);
+    }
+    for (i = 0; i < rv.n; i++) {
+        if (rv.r[i].kind == 2) {
+            if (!shown_watch) { shown_watch = 1; y += 16.0f; }   /* the "Spectators" heading */
+            rv_fill(x0 - 1.0f, y - 1.0f, w + 2.0f, step - 3.0f + 2.0f, rim, z);
+            rv_fill(x0, y, w, step - 3.0f, plate, z);
+            rv_eye(x0 + 12.0f, y + (step - 3.0f) * 0.5f, 16.0f, white, plate, z);
+        } else {
+            const GXColor tag = rv.r[i].slot >= 1 && rv.r[i].slot <= 6 ? rv_port_colour[rv.r[i].slot - 1] : muted;
+            rv_fill(x0 - 1.0f, y - 1.0f, w + 2.0f, step - 3.0f + 2.0f, rim, z);
+            rv_fill(x0, y, w, step - 3.0f, plate, z);
+            rv_fill(x0, y, 26.0f, step - 3.0f, tag, z);
+            if (rv.r[i].ready && rv.r[i].kind == 0) rv_tick(x0 + w - 18.0f, y + 1.5f, step - 6.0f, z);
+        }
+        y += step;
+    }
+    if (!shown_watch) {   /* an empty Spectators slot: dashes, as Rivals' */
+        int k;
+        y += 16.0f;
+        for (k = 0; k < 15; k++) {
+            rv_fill(x0 + k * 16.0f, y, 9.0f, 1.0f, rim, z);
+            rv_fill(x0 + k * 16.0f, y + step - 4.0f, 9.0f, 1.0f, rim, z);
+        }
+        rv_fill(x0, y, 1.0f, step - 3.0f, rim, z);
+        rv_fill(x0 + w, y, 1.0f, step - 3.0f, rim, z);
+        y += step;
+    }
+    if (rv.code[0]) y += 16.0f;   /* under the code line (rv_build_words) */
+    if (rv.without[0]) rv_fill(x0, y + 4.0f, 40.0f, 15.0f, key_red, z);
+    else if (rv.flags & RV_WATCHES) rv_fill(x0, y + 4.0f, 18.0f, 15.0f, key_blue, z);
+}
+
+/* One line, one text of its own, its size and colour set before the line is made: a size or colour set on a line of a
+ * shared text afterwards (HSD_SisLib_803A7548 / 803A74F0) found the wrong line behind some of these words and wrote
+ * into another line's letters ("READY" then the tail of the last line). */
+enum { RV_LINES = 32 };
+static HSD_Text* rv_line[RV_LINES];
+static int rv_lines;
+static void rv_put(float x, float y, float size, const char* words, const GXColor* ink)
+{
+    HSD_Text* t;
+    if (!words[0] || rv_lines >= RV_LINES) return;
+    t = HSD_SisLib_803A6754(0, 0);
+    if (t == NULL) return;
+    t->default_kerning = 1;
+    t->default_alignment = 0;
+    t->pos_z = 0.0f;
+    t->font_size.x = 0.1f * size;
+    t->font_size.y = 0.1f * size;
+    if (ink != NULL) t->text_color = *ink;
+    HSD_SisLib_803A6B98(t, x / size, y / size, (char*) words);
+    rv_line[rv_lines++] = t;
+}
+static void rv_free_words(void)
+{
+    int i;
+    for (i = 0; i < rv_lines; i++) HSD_SisLib_803A5CC4(rv_line[i]);
+    rv_lines = 0;
+}
+
+static void rv_build_words(void)
+{
+    static const GXColor white = { 236, 238, 245, 255 }, muted = { 150, 156, 175, 255 }, green = { 110, 220, 130, 255 },
+                         ready_ink = { 255, 255, 255, 255 };
+    static const char apostrophe[] = { (char) 0x81, (char) 0x66, 0 };
+    const float x0 = rv_list[0], step = rv_list[2];
+    float y = rv_list[1];
+    char line[48];
+    int i, shown_watch = 0;
+    rv_free_words();
+    if (!rv.on) return;
+    if ((rv.flags & RV_READY) && !(rv.flags & RV_WATCHES))   /* the card: READY! across it, the first line */
+        rv_put(rv_card[0] + 28.0f, rv_card[1] + 96.0f, 0.95f, "READY\x81" "I", &ready_ink);   /* the font's own full-width "!" */
+    for (i = 0; i < rv.n; i++) {
+        if (rv.r[i].kind == 2) {
+            if (!shown_watch) { shown_watch = 1; rv_put(x0, y + 1.0f, 0.3f, "Spectators", &muted); y += 16.0f; }
+            snprintf(line, sizeof line, "%s%s", rv.r[i].name, rv.r[i].self ? "  \x81" "iyou\x81" "j" : "");   /* full-width brackets: the font has no ASCII ones */
+            rv_put(x0 + 26.0f, y + 2.0f, 0.38f, line, &white);
+        } else {
+            if (rv.r[i].slot) {
+                snprintf(line, sizeof line, "P%d", rv.r[i].slot);
+                rv_put(x0 + 4.0f, y + 2.0f, 0.38f, line, &ready_ink);
+            }
+            rv_put(x0 + 32.0f, y + 2.0f, 0.38f, rv.r[i].name, &white);
+            if (rv.r[i].kind == 1) rv_put(x0 + 160.0f, y + 4.0f, 0.3f, "Next", &muted);
+            else if (!rv.r[i].ready) rv_put(x0 + 160.0f, y + 4.0f, 0.3f, "Picking", &muted);
+        }
+        y += step;
+    }
+    if (!shown_watch) {
+        rv_put(x0, y + 1.0f, 0.3f, "Spectators", &muted);
+        y += 16.0f;
+        rv_put(x0 + 40.0f, y + 4.0f, 0.3f, "Press A on your card to watch", &muted);
+        y += step;
+    }
+    if (rv.code[0]) {   /* the one code (owner 12-01): friends type it, or this player's YouGame name */
+        snprintf(line, sizeof line, "Friends type %s or your name", rv.code);
+        rv_put(x0, y + 4.0f, 0.32f, line, &muted);
+        y += 16.0f;
+    }
+    if (rv.without[0]) {
+        rv_put(x0 + 4.0f, y + 5.0f, 0.3f, "Start", &ready_ink);
+        snprintf(line, sizeof line, "Play without %s", rv.without);
+        rv_put(x0 + 48.0f, y + 4.0f, 0.36f, line, &white);
+    } else if (rv.flags & RV_WATCHES) {
+        rv_put(x0 + 5.0f, y + 5.0f, 0.3f, "A", &ready_ink);
+        snprintf(line, sizeof line, "I%sm back", apostrophe);
+        rv_put(x0 + 26.0f, y + 4.0f, 0.36f, line, &white);
+    }
+    /* The card's own words. */
+    {
+        const float cx = rv_card[0], cy = rv_card[1];
+        static const GXColor dark = { 50, 34, 0, 255 };
+        if (!(rv.flags & RV_WATCHES)) rv_put(cx + 8.0f, cy - 3.0f, 0.42f, "HMN", &dark);
+        if (rv.flags & RV_WATCHES) {
+            rv_put((cx + rv_card[2]) * 0.5f - 46.0f, cy + 128.0f, 0.5f, "Spectating", &white);
+        }
+    }
+}
+
+/* Each frame from text_think: the list asked twice a second; rebuilt when it changed. Returns whether it shows. */
+static int rv_frame(int room_on)
+{
+    static int frame;
+    rv_knobs();
+    if (room_on && (frame++ % 15) == 0) {
+        static unsigned char buf[200];
+        u8 ask = 0x6B;
+        unsigned int got = 0;
+        if (mu_slippi_cmd(0xEF, &ask, 1, buf, sizeof buf, &got) != 0 || got != sizeof buf) memset(buf, 0, sizeof buf);
+        if (memcmp(buf, rv_raw, sizeof buf) != 0) {
+            int i;
+            memcpy(rv_raw, buf, sizeof buf);
+            memset(&rv, 0, sizeof rv);
+            rv.n = buf[0] > 8 ? 8 : buf[0];
+            rv.on = rv.n > 0;
+            rv.flags = buf[1];
+            memcpy(rv.without, buf + 2, 15);
+            memcpy(rv.code, buf + 180, 19);
+            for (i = 0; i < rv.n; i++) {
+                const unsigned char* r = buf + 20 + 20 * i;
+                rv.r[i].kind = r[0]; rv.r[i].slot = r[1]; rv.r[i].ready = r[2]; rv.r[i].self = r[3]; rv.r[i].ch = r[4];
+                memcpy(rv.r[i].name, r + 5, 14);
+            }
+            rv_build_words();
+        }
+    }
+    if (!room_on && rv.on) { memset(&rv, 0, sizeof rv); memset(rv_raw, 0, sizeof rv_raw); rv_build_words(); }
+    if (rv.on && rv_under == NULL) {
+        rv_under = text_struct(0.0f, 0.1f);
+        if (rv_under != NULL) rv_under->render_callback = rv_draw_under;
+        rv_build_words();   /* after the plates, so the words draw over them */
+    }
+    return rv.on;
+}
+
+/* mu_slippi_css_inputs: A with the hand on the card switches play / spectate; Start is the host's "Play without". */
+static int rv_press(unsigned int trigger)
+{
+    u8 q[2] = { 0x6C, 0 };
+    if (!rv.on) return 0;
+    if (trigger & HSD_PAD_A)
+        OSReport("lobby select: A with the hand at %d,%d (on the card %d)\n", (int) (rv_hand_x * 10.0f), (int) (-rv_hand_y * 10.0f),
+                 rv_hand_on_card());
+    if ((trigger & HSD_PAD_A) && rv_hand_on_card()) q[1] = 1;
+    else if ((trigger & HSD_PAD_START) && rv.without[0]) q[1] = 2;
+    else return 0;
+    mu_slippi_cmd(0xEF, q, 2, NULL, 0, NULL);
+    lbAudioAx_80024030(1);
+    memset(rv_raw, 0, sizeof rv_raw);   /* asked again at once */
+    return 1;
+}
+
+/* The select closes: its texts go with it (the scene frees them). */
+static void rv_reset(void)
+{
+    rv_under = NULL;
+    rv_lines = 0;   /* the scene freed them */
+    memset(&rv, 0, sizeof rv);
+    memset(rv_raw, 0, sizeof rv_raw);
+}
+
+/* The plain Friends select keeps each member on its own line. Each text owns its
+ * size and colour, as rv_put does, so updates cannot corrupt another line. */
+static int plain_sjis(unsigned char c)
+{
+    return (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEF);
+}
+static int plain_glyphs(const unsigned char* s)
+{
+    int n = 0;
+    while (*s) {
+        unsigned char c = *s++;
+        if (plain_sjis(c) && *s) ++s;
+        ++n;
+    }
+    return n;
+}
+static const unsigned char* plain_at(const unsigned char* s, int index)
+{
+    while (index > 0 && *s) {
+        unsigned char c = *s++;
+        if (plain_sjis(c) && *s) ++s;
+        --index;
+    }
+    return s;
+}
+/* A name that fits stays still. A longer one slides through the same width:
+ * the start holds, then one letter at a time, then a gap, then it starts again.
+ * The team colour and the guest tag stay where they are. */
+static int plain_copy_glyph(char* dst, int dst_n, int at, const unsigned char* glyph)
+{
+    if (plain_sjis(glyph[0]) && glyph[1]) {
+        if (at + 2 >= dst_n) return at;
+        dst[at++] = (char) glyph[0];
+        dst[at++] = (char) glyph[1];
+        return at;
+    }
+    if (at + 1 >= dst_n || glyph[0] == 0) return at;
+    dst[at++] = (char) glyph[0];
+    return at;
+}
+static void plain_scroll(char* dst, int dst_n, const unsigned char* src, int limit, int tick)
+{
+    int n, cycle, span, t, phase, i, at;
+    if (dst_n < 2) { if (dst_n > 0) dst[0] = 0; return; }
+    n = plain_glyphs(src);
+    if (limit < 1) limit = 1;
+    if (n <= limit) {
+        const unsigned char* end = plain_at(src, n);
+        int len = (int) (end - src);
+        if (len >= dst_n) len = dst_n - 1;
+        memcpy(dst, src, (size_t) len);
+        dst[len] = 0;
+        return;
+    }
+    cycle = n + 3;
+    span = cycle + 5;
+    t = tick % span;
+    phase = t < 5 ? 0 : t - 5;
+    at = 0;
+    for (i = 0; i < limit && at < dst_n - 1; ++i) {
+        int g = (phase + i) % cycle;
+        if (g >= n) { dst[at++] = ' '; continue; }
+        at = plain_copy_glyph(dst, dst_n, at, plain_at(src, g));
+    }
+    dst[at] = 0;
+}
+/* One size for the whole column. Used for the connect code, which is short. */
+static void plain_fit(char* dst, int dst_n, const unsigned char* src, int limit)
+{
+    int n, keep, len;
+    const unsigned char* end;
+    if (dst_n < 2) { if (dst_n > 0) dst[0] = 0; return; }
+    n = plain_glyphs(src);
+    keep = n <= limit ? n : (limit > 3 ? limit - 3 : 1);
+    end = plain_at(src, keep);
+    len = (int) (end - src);
+    if (len >= dst_n) len = dst_n - 1;
+    memcpy(dst, src, (size_t) len);
+    dst[len] = 0;
+    if (n > limit && len + 3 < dst_n) {
+        dst[len] = '.'; dst[len + 1] = '.'; dst[len + 2] = '.'; dst[len + 3] = 0;
+    }
+}
+/* A couch seat is stored on the end of the name (" P2"). The list says
+ * "(Guest 1)" on that line. The number is the extra controller: P2 is Guest 1. */
+static void plain_row(const unsigned char* src, char* name, int name_n, char* seat, int seat_n, int limit)
+{
+    char temp[96];
+    int len = 0;
+    seat[0] = 0;
+    while (src[len] && len < (int) sizeof temp - 1) { temp[len] = (char) src[len]; ++len; }
+    temp[len] = 0;
+    if (len >= 3 && temp[len - 3] == ' ' && temp[len - 2] == 'P' &&
+        temp[len - 1] >= '1' && temp[len - 1] <= '6') {
+        if (seat_n >= 3) { seat[0] = 'P'; seat[1] = temp[len - 1]; seat[2] = 0; }
+        temp[len - 3] = 0;
+    }
+    plain_fit(name, name_n, (const unsigned char*) temp, limit);
+}
+/* Full-width parentheses, the font's own. "mutest (Guest 1)". */
+static void plain_guest_line(char* dst, int dst_n, const char* name, int guest)
+{
+    int i = 0;
+    if (dst_n < 2) { if (dst_n > 0) dst[0] = 0; return; }
+    while (name[i] && i < dst_n - 1) { dst[i] = name[i]; ++i; }
+    if (guest >= 1 && guest <= 5 && i + 13 < dst_n) {
+        dst[i++] = ' ';
+        dst[i++] = (char) 0x81; dst[i++] = 0x69;
+        dst[i++] = 'G'; dst[i++] = 'u'; dst[i++] = 'e'; dst[i++] = 's'; dst[i++] = 't';
+        dst[i++] = ' ';
+        dst[i++] = (char) ('0' + guest);
+        dst[i++] = (char) 0x81; dst[i++] = 0x6A;
+    }
+    dst[i] = 0;
+}
+static const char* plain_team_word(int team, const GXColor** ink)
+{
+    if (team == 1) { *ink = &color_team_red; return "Red"; }
+    if (team == 2) { *ink = &color_team_blue; return "Blue"; }
+    if (team == 3) { *ink = &color_team_green; return "Green"; }
+    *ink = &color_gray;
+    return "";
+}
+/* Names, then one team byte per row: 0 none, 1 red, 2 blue, 3 green. */
+static unsigned char plain_room_raw[1 + 96 + 24 + 8 * 96 + 8];
+static int plain_room_on, plain_room_conn = -1, plain_room_chosen = -1;
+static u8 plain_room_seen;
+static int plain_room_seen_set;
+static int plain_scroll_tick = -1;
+static int plain_names_scroll;
+static unsigned plain_scroll_frame;
+/* The scrolling name lines. A scroll step updates these in place. Destroying them every step blinked the column. */
+static HSD_Text* plain_name_line[9];
+static int plain_room_frame(int room_on, int conn)
+{
+    static unsigned char buf[sizeof plain_room_raw];
+    const int chosen = char_chosen != NULL && *char_chosen != 0;
+    /* The select's own counter wraps every 30 frames. The scroll needs its own. */
+    const int tick = (int) (++plain_scroll_frame / 8);
+    const int poll = (dt.frame_counter % 15) == 0;
+    unsigned int got = 0;
+    u8 ask = 0x6D;
+    int i, changed;
+    if (rv.on) return 0;
+    if (conn == MU_SLP_MM_ERROR) {
+        if (plain_room_on) { rv_free_words(); plain_room_on = 0; memset(plain_room_raw, 0, sizeof plain_room_raw); }
+        plain_names_scroll = 0;
+        memset(plain_name_line, 0, sizeof plain_name_line);
+        return 0;
+    }
+    if (!poll && (!plain_names_scroll || tick == plain_scroll_tick)) return plain_room_on;
+    if (poll) {
+        memset(buf, 0, sizeof buf);
+        if (room_on && (mu_slippi_cmd(0xEF, &ask, 1, buf, sizeof buf, &got) != 0 ||
+                        (got != sizeof buf && got != sizeof buf - 8)))
+            memset(buf, 0, sizeof buf);
+    } else {
+        memcpy(buf, plain_room_raw, sizeof buf);
+    }
+    if (!plain_room_seen_set) { plain_room_seen = dt.team_idx; plain_room_seen_set = 1; }
+    /* Same room, new scroll step: move the letters. The text objects stay, so the column does not blink. */
+    if (plain_room_on && plain_names_scroll && plain_name_line[0] && tick != plain_scroll_tick &&
+        memcmp(buf, plain_room_raw, sizeof buf) == 0 && conn == plain_room_conn &&
+        chosen == plain_room_chosen && dt.team_idx == plain_room_seen) {
+        char shown[96], seat[4], line[96];
+        int any_guest = 0, teams_on = 0;
+        const int rows = buf[0] > 8 ? 8 : buf[0];
+        for (i = 0; i < rows; ++i) {
+            char mark[4];
+            if (buf[121 + 8 * 96 + i] >= 1 && buf[121 + 8 * 96 + i] <= 3) teams_on = 1;
+            plain_row(buf + 121 + i * 96, shown, (int) sizeof shown, mark, (int) sizeof mark, 40);
+            if (mark[0]) any_guest = 1;
+        }
+        {
+            const int name_limit = any_guest ? (teams_on ? 8 : 11) : (teams_on ? 12 : 16);
+            plain_row(buf + 1, shown, (int) sizeof shown, seat, (int) sizeof seat, 40);
+            plain_scroll(line, (int) sizeof line, (const unsigned char*) shown, 13, tick);
+            HSD_SisLib_803A70A0(plain_name_line[0], 0, (char*) "%s", line);
+            for (i = 0; i < rows && i < 8; ++i) {
+                char base[96];
+                int before_len;
+                plain_row(buf + 121 + i * 96, base, (int) sizeof base, seat, (int) sizeof seat, 40);
+                before_len = plain_glyphs((const unsigned char*) base);
+                plain_scroll(shown, (int) sizeof shown, (const unsigned char*) base, name_limit, tick);
+                if (plain_name_line[1 + i] && before_len > name_limit)
+                    HSD_SisLib_803A70A0(plain_name_line[1 + i], 0, (char*) "%s", shown);
+            }
+        }
+        plain_scroll_tick = tick;
+        return plain_room_on;
+    }
+    changed = memcmp(buf, plain_room_raw, sizeof buf) != 0 || conn != plain_room_conn ||
+              chosen != plain_room_chosen || dt.team_idx != plain_room_seen ||
+              (plain_names_scroll && tick != plain_scroll_tick);
+    if (!changed) return plain_room_on;
+    memcpy(plain_room_raw, buf, sizeof buf);
+    plain_room_conn = conn; plain_room_chosen = chosen;
+    plain_room_on = buf[0] > 0;
+    rv_free_words();
+    memset(plain_name_line, 0, sizeof plain_name_line);
+    if (!plain_room_on) { plain_room_seen_set = 0; plain_names_scroll = 0; return 0; }
+    if (user_text != NULL)
+        for (i = 0; i < 4; ++i) HSD_SisLib_803A70A0(user_text, i, (char*) "");
+    {
+        /* The right column is the width of "Select your character". Colour,
+         * name and "(Guest N)" each have their own place in it. A long name
+         * scrolls inside its place instead of being cut off. */
+        char shown[96], seat[4], line[96], mine[96];
+        const float left = -112.0f, right = 70.0f, step = 16.0f;
+        const float name_size = 0.30f;
+        const int rows = buf[0] > 8 ? 8 : buf[0];
+        int teams_on = 0, moved = dt.team_idx != plain_room_seen, any_guest = 0, scrolls = 0;
+        plain_room_seen = dt.team_idx;
+        plain_row(buf + 1, mine, (int) sizeof mine, seat, (int) sizeof seat, 40);
+        for (i = 0; i < rows; ++i) {
+            char mark[4];
+            if (buf[121 + 8 * 96 + i] >= 1 && buf[121 + 8 * 96 + i] <= 3) teams_on = 1;
+            plain_row(buf + 121 + i * 96, shown, (int) sizeof shown, mark, (int) sizeof mark, 40);
+            if (mark[0]) any_guest = 1;
+        }
+        if (mu_slippi_css_teams() && moved && dt.team_idx >= 1 && dt.team_idx <= 3) teams_on = 1;
+        plain_row(buf + 1, shown, (int) sizeof shown, seat, (int) sizeof seat, 40);
+        if (plain_glyphs((const unsigned char*) shown) > 13) scrolls = 1;
+        plain_scroll(line, (int) sizeof line, (const unsigned char*) shown, 13, tick);
+        rv_put(left, 18.0f, 0.32f, "User", &color_gray);
+        {
+            const int name_at = rv_lines;
+            rv_put(left, 36.0f, 0.40f, line, &color_white);
+            if (rv_lines > name_at) plain_name_line[0] = rv_line[rv_lines - 1];
+        }
+        rv_put(left, 60.0f, 0.32f, "Connect Code", &color_gray);
+        plain_fit(shown, (int) sizeof shown, buf + 97, 12);
+        rv_put(left, 78.0f, 0.44f, shown, &color_white);
+        rv_put(right, 62.0f, 0.36f, chosen ? "Character selected" : "Select your character", &color_white);
+        rv_put(right, 86.0f, 0.32f, "In your room", &color_gray);
+        {
+            /* "Green" is the longest colour. It ends before the names.
+             * The guest tag, when anyone has one, keeps a fixed column so
+             * every name stops short of it. */
+            const float name_x = teams_on ? 112.0f : right;
+            const float guest_x = 214.0f;
+            const int name_limit = any_guest ? (teams_on ? 8 : 11) : (teams_on ? 12 : 16);
+            for (i = 0; i < rows; ++i) {
+                const float y = 108.0f + step * (float) i;
+                const GXColor* ink = &color_gray;
+                const char* word;
+                int team, guest = 0;
+                char base[96];
+                buf[121 + i * 96 + 95] = 0;
+                plain_row(buf + 121 + i * 96, base, (int) sizeof base, seat, (int) sizeof seat, 40);
+                team = buf[121 + 8 * 96 + i];
+                if (team > 3) team = 0;
+                if (mine[0] && strcmp(base, mine) == 0 && mu_slippi_css_teams() && moved &&
+                    dt.team_idx >= 1 && dt.team_idx <= 3)
+                    team = dt.team_idx;
+                word = plain_team_word(teams_on ? team : 0, &ink);
+                if (word[0]) rv_put(right, y, 0.26f, word, ink);
+                if (plain_glyphs((const unsigned char*) base) > name_limit) scrolls = 1;
+                plain_scroll(shown, (int) sizeof shown, (const unsigned char*) base, name_limit, tick);
+                {
+                    const int name_at = rv_lines;
+                    rv_put(name_x, y, name_size, shown, &color_white);
+                    if (i < 8 && rv_lines > name_at) plain_name_line[1 + i] = rv_line[rv_lines - 1];
+                }
+                if (seat[0]) guest = seat[1] - '1';
+                if (guest >= 1 && guest <= 5) {
+                    plain_guest_line(line, (int) sizeof line, "", guest);
+                    rv_put(guest_x, y, 0.24f, line[0] == ' ' ? line + 1 : line, &color_gray);
+                }
+            }
+            if (rows <= 1)
+                rv_put(right, 108.0f + step * (float) (rows > 0 ? rows : 1) + 4.0f, 0.30f,
+                       rows == 1 ? "Press START to enter code" : "", &color_gray);
+        }
+        plain_names_scroll = scrolls;
+        plain_scroll_tick = tick;
+    }
+    return 1;
 }
 
 static void text_think(HSD_GObj* gobj)
@@ -1521,7 +2168,18 @@ spinners:
             set_text(idx, "");
         }
     }
+    /* In a Lobby: the player list in place of the status lines (rv_frame). */
+    if (rv_frame(room_on)) {
+        for (idx = ST_LINE1; idx <= ST_PRESS_D; idx++) set_text(idx, "");
+        if (st_controls >= 0) set_text(st_controls, "");
+    }
 
+    if (plain_room_frame(room_on, conn)) {
+        for (idx = ST_LINE1; idx <= ST_PRESS_D; ++idx) set_text(idx, "");
+        set_text(ST_PLAYING_LABEL, ""); set_text(ST_PLAYING_OPP, "");
+        if (st_opp_picks >= 0) set_text(st_opp_picks, "");
+        if (st_controls >= 0) set_text(st_controls, "");
+    }
     dt.frame_counter++;
     if (dt.frame_counter >= FRAME_MAX) {
         dt.frame_counter = 0;
@@ -1548,6 +2206,9 @@ void mu_slippi_css_text_init(void)
 
     t = text_struct(0.0f, 0.1f);
     dt.text = t;
+    rv_reset();   /* a new select: the list's texts are made again */
+    memset(plain_room_raw, 0, sizeof plain_room_raw);
+    plain_room_on = 0; plain_room_conn = plain_room_chosen = -1;
 
     create_subtext(t, &color_white, 0.5f, 70.0f, 23.0f);                  /* header */
     {

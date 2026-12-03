@@ -1152,6 +1152,60 @@ std::string listed_build_id(const std::string& version) {
   return cached_id;
 }
 
+// Dotted numbers, so 1.0.52 is newer than 1.0.9. A non-numeric piece compares as text after the numbers.
+int version_rank(const std::string& a, const std::string& b) {
+  size_t ia = 0, ib = 0;
+  while (ia < a.size() || ib < b.size()) {
+    long na = 0, nb = 0;
+    bool da = false, db = false;
+    while (ia < a.size() && std::isdigit((unsigned char)a[ia])) { da = true; na = na * 10 + (a[ia++] - '0'); }
+    while (ib < b.size() && std::isdigit((unsigned char)b[ib])) { db = true; nb = nb * 10 + (b[ib++] - '0'); }
+    if (da || db) {
+      if (na != nb) return na < nb ? -1 : 1;
+    } else {
+      const unsigned char ca = ia < a.size() ? (unsigned char)a[ia] : 0;
+      const unsigned char cb = ib < b.size() ? (unsigned char)b[ib] : 0;
+      if (ca != cb) return ca < cb ? -1 : 1;
+      if (!ca) return 0;
+    }
+    if (ia < a.size() && a[ia] == '.') ++ia;
+    if (ib < b.size() && b[ib] == '.') ++ib;
+  }
+  return 0;
+}
+
+// The Windows (or Linux) build the listing page is handing out: the newest record for this platform.
+// Used when this release is not listed yet. Ranked already searches that pool. Doubles used to refuse
+// the home until this exact release appeared, so the select stayed on "Waiting for players".
+std::string handed_out_build() {
+  std::string page;
+  try {
+    Env e;
+    { std::lock_guard<std::mutex> lock(g_mutex); e = effective_env(g_env); }
+    const Reply r = http("GET", e.site + "/g/" + kSlug, {"Accept: text/html", "User-Agent: MeleeUnlocked-Launcher"}, "", 8000);
+    if (r.status == 200) page = r.body;
+  } catch (const std::exception&) {
+  }
+  if (page.empty()) return {};
+#ifdef _WIN32
+  const char* platform = "windows";
+#else
+  const char* platform = "linux";
+#endif
+  std::string best_id, best_ver;
+  for (const ListedBuild& row : listed_builds(page)) {
+    if (row.platform != platform || row.id.empty() || row.version.empty()) continue;
+    if (best_ver.empty() || version_rank(row.version, best_ver) > 0) { best_ver = row.version; best_id = row.id; }
+  }
+  return best_id;
+}
+
+// This release's listed build, or the one the page is handing out when this release is not listed yet.
+std::string doubles_listed_build(const std::string& version) {
+  if (const std::string own = listed_build_id(version); !own.empty()) return own;
+  return handed_out_build();
+}
+
 // The release whose pool this build's YouGame rows search (owner 11-19: a new release plays YouGame at once,
 // with whoever is on the build YouGame hands out). YouGame's own builds before 0.9.990 key their rooms by
 // their release ("mu-0.9.218-p2" for 0.9.218-online-test.122.31), so while the newest Windows build the site lists is one
@@ -1479,12 +1533,14 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
     };
     // The game's room report is for the YouGame app's own page (who is in the room); nothing shows it here.
     if (type == "mpRoom") return reply(200, {{"ok", true}, {"result", json::object()}});
-    // Hold a room of the player's own (the Friends lobby's 4 seats, the Doubles home's 2): as the YouGame
+    // Hold a room of the player's own: as the YouGame
     // app does, the launcher picks the room's 12-character code and asks YouGame for its private ticket.
     if (type == "mpFriend" && q.value("hold", json()) == true) {
       const int players = q.value("players", 4);
       const std::string compatibility = q.value("compatibility", std::string());
-      if ((players != 2 && players != 4) || compatibility.empty() || compatibility.size() > 64)
+      const bool friends_v2 = players == 6 && compatibility.find("friends-lobby-2") != std::string::npos &&
+                              q.count("friends") && q["friends"].is_object();
+      if ((players != 2 && players != 4 && !friends_v2) || compatibility.empty() || compatibility.size() > 64)
         return reply(200, {{"ok", false}, {"error", "Bad request"}});
       const std::string code = backend.room_code ? backend.room_code() : new_room_code();
       json body{{"slug", kSlug}, {"player_id", backend.player_id()}, {"name", a.name}, {"anonymous", false},
@@ -1493,6 +1549,7 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
                 {"build", parse_or_empty(build_json)}};
       if (const std::string nb = listed_build_id(parse_or_empty(build_json).value("version", std::string())); !nb.empty())
         body["native_build"] = nb;
+      if (friends_v2) body["lobby"]["friends"] = q["friends"];
       // Six seats (Triples, yougame_friends.h lobby_hold): passed on in the room's lobby for YouGame to grant or refuse.
       if (players == 4 && q.value("seats", 0) == 6) body["lobby"]["seats"] = 6;
       // Launcher copies have no YouGame links of their own (the app's): said on the ticket for YouGame, and by
@@ -1509,7 +1566,7 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
         body["lobby"] = {{"version", 1}, {"minPlayers", 2}, {"maxLocalPlayers", 2}, {"compatibility", compatibility}};
         // The site's native Doubles check (native-teams.ts, port/tests/doubles_wiring_test.py) names the build as native_build.
         const std::string version = parse_or_empty(build_json).value("version", std::string());
-        body["native_build"] = listed_build_id(version);
+        body["native_build"] = doubles_listed_build(version);
         // Tests only (MELEE_LAUNCHER_TEST=1 with MELEE_LAUNCHER_TEST_DOUBLES_ANY_BUILD=1): ask YouGame anyway, so a hidden pair
         // still plays a Doubles home while YouGame has not listed this release yet (YouGame then decides).
         // MELEE_LAUNCHER_TEST_DOUBLES_BUILD_ID=<YouGame build id> names that listed build instead (YouGame refuses a Doubles home
@@ -1570,7 +1627,7 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
 #ifdef MELEE_DOUBLES
       if (q.value("teamsLobby",json())==1) {
         body["teams_lobby"]=1;
-        body["native_build"] = listed_build_id(parse_or_empty(build_json).value("version", std::string()));
+        body["native_build"] = doubles_listed_build(parse_or_empty(build_json).value("version", std::string()));
         if (q.count("partySearch") && !q["partySearch"].is_null()) body["party_search"]=q["partySearch"];
         for (const char* key : {"mu_doubles","party_room","party","local_players","local_partner","lobby","queue"})
           if (q.count(key)) body[key]=q[key];
@@ -1595,7 +1652,21 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
 std::string sdk_request(const std::string& request_json, const std::string& version, int timeout_ms) {
   const json request = json::parse(request_json);
   if (account().app || request.value("type", std::string()) == "mpFriend") {
-    const auto response = app::social(staging_env(), version, {request}, timeout_ms);
+    const Account launcher_account = account();
+    const bool invite = request.value("type", std::string()) == "mpFriend" && !launcher_account.app;
+    const std::string expected_code = invite ? launcher_account.code : std::string();
+    if (invite && expected_code.empty())
+      throw std::runtime_error("Connect YouGame in the launcher before inviting a friend.");
+    const auto response = app::social(staging_env(), version, {request}, timeout_ms, expected_code);
+    if (invite) {
+      if (response.hello.code.empty())
+        throw std::runtime_error("Open the YouGame app and sign into the same account as the launcher to invite a friend.");
+      std::string app_code = response.hello.code, launcher_code = expected_code;
+      for (char& c : app_code) c = (char)std::tolower((unsigned char)c);
+      for (char& c : launcher_code) c = (char)std::tolower((unsigned char)c);
+      if (app_code != launcher_code)
+        throw std::runtime_error("The YouGame app and launcher have different accounts. Sign into the launcher's account in the app, then invite again.");
+    }
     const auto found = response.answers.find(request.value("type", std::string()));
     if (found == response.answers.end()) throw std::runtime_error("Open YouGame to invite a friend, or use Copy code to share this room.");
     // A room's Invite is YouGame's friend picker, which only the YouGame app has; its refusal ("the player didn't
