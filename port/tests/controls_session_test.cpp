@@ -76,7 +76,7 @@ void set(bool tapjump, bool tilt, bool dash = true) {
   set_settings(c);
 }
 std::vector<Player> opponent(const char* key) { return {Player{1, key, "Opponent"}}; }
-const int kIdentity[4] = {0, 1, -1, -1};
+const int kIdentity[6] = {0, 1, -1, -1, -1, -1};
 bool logged(const char* text) {
   for (const auto& l : g_logs) if (l.find(text) != std::string::npos) return true;
   return false;
@@ -394,13 +394,46 @@ int main() {
     r.answer(true);
     r.take(take_outgoing());
     CHECK(view().word == (TJ | (TS << 8)) && wire::decide(r.s) == view().word);
-    const int owner[4] = {0, 0, -1, 1};
+    const int owner[6] = {0, 0, -1, 1, -1, -1};
     freeze(owner);
     g_mode = 3;
     CHECK(match_word() == (TJ | (TJ << 8) | (TS << 24)));
     match_ended();
     session_end();
     g_mode = 1;
+  }
+  ++groups;
+
+  // Version 2 is a six-seat exchange, and freezing P6 survives the host/game word boundary.
+  {
+    std::vector<Player> peers;
+    for (int port = 0; port < 5; ++port)
+      peers.push_back(Player{port, "id:P" + std::to_string(port + 1), "P" + std::to_string(port + 1)});
+    set(true, false);
+    g_mode = 1;
+    session_begin(5, peers, 1, true, false, wire::kVersion6);
+    CHECK(session_active());
+    auto out = take_outgoing();
+    CHECK(out.size() == 1);
+    wire::Message first;
+    CHECK(wire::decode(out[0].data(), out[0].size(), &first));
+    CHECK(first.version == wire::kVersion6 && first.kind == wire::kOffer && first.sender == 5);
+    for (int port = 0; port < 5; ++port) {
+      const auto offered = wire::encode_offer(wire::kVersion6, (uint8_t)port, 1, 0);
+      receive(offered.data(), offered.size());
+    }
+    CHECK(take_outgoing().size() == 5);
+    for (int port = 0; port < 5; ++port) {
+      const auto consent = wire::encode_answer(wire::kVersion6, (uint8_t)port, 5, first.seq, true);
+      receive(consent.data(), consent.size());
+    }
+    CHECK(settled());
+    CHECK(mu_controls_slot64(view().word, 5) == TJ);
+    const int owners[6] = {0, 1, 2, 3, 4, 5};
+    freeze(owners);
+    CHECK(mu_controls_slot64(match_word64(), 5) == TJ);
+    CHECK(match_word() == 0);   // legacy API remains the low four ports
+    session_end();
   }
   ++groups;
 

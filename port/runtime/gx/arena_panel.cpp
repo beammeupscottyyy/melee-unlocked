@@ -162,7 +162,7 @@ Fonts g_fonts;
 const char* const kLookNames[kLookCount] = {"Corners + cards", "Card", "Split", "Corners", "Ring"};
 const char* const kModeNames[3] = {"WINNER STAYS", "TAKE TURNS", "ASK"};
 const char* const kModeWords[3] = {"Winner stays", "Take turns", "Ask"};
-const char* const kKeys[5] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ#", "0123456789", "<>"};   // last row: delete, done
+const char* const kKeys[5] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ#_.-", "0123456789", "<>"};   // last row: delete, done
 
 std::filesystem::path settings_file() {
   return std::filesystem::u8path(slippi::online::config().user_dir) / "arena" / "panel.txt";
@@ -961,11 +961,13 @@ void page_box(float x, float y, float w, const View& v) {
     glow(x, y, x + w, y + h, px(6), IM_COL32(243, 194, 46, 90), px(10));
     steel(x, y, x + w, y + h, kGold);
     const bool lobby = !v.my_code.empty();
-    text(small, x + px(8), y + px(8), lobby ? "LOBBY" : "ROOM");
-    text(head, x + px(8), y + px(20), lobby ? "JOIN A FRIEND" : "ADD A FRIEND");
+    const bool yg = yougame::session();   // yg_join(), below
+    text(small, x + px(8), y + px(8), yg ? "FRIENDS" : lobby ? "LOBBY" : "ROOM");
+    text(head, x + px(8), y + px(20), yg || lobby ? "JOIN A FRIEND" : "ADD A FRIEND");
     const Ink dim{Face::Body, 10, kDimText};
-    text(dim, x + px(8), y + px(40), lobby ? fit(dim, !v.public_line.empty() ? "Y: join " + v.public_line : std::string("OK: go to them. X: invite them"), w - px(16))
-                                           : std::string("They enter your code too."));
+    text(dim, x + px(8), y + px(40), yg ? fit(dim, "Their code or name. OK: go to their room", w - px(16))
+                                     : lobby ? fit(dim, !v.public_line.empty() ? "Y: join " + v.public_line : std::string("OK: go to them. X: invite them"), w - px(16))
+                                             : std::string("They enter your code too."));
     float yy = y + px(56);
     dl()->AddRectFilled(ImVec2(x + px(7), yy), ImVec2(x + w - px(7), yy + px(22)), IM_COL32(5, 7, 11, 255), px(3));
     dl()->AddRect(ImVec2(x + px(7), yy), ImVec2(x + w - px(7), yy + px(22)), kSlotLine, px(3));
@@ -1003,23 +1005,28 @@ void page_box(float x, float y, float w, const View& v) {
 // Z's word: under YouGame with its app, friends come in through the app's invite; with no app (the launcher
 // alone), by connect code as on Slippi (slippi_arena.cpp yg_by_code).
 bool app_invites() { return yougame::session() && yougame::friends_flow(); }
-const char* add_label() { return app_invites() ? "Invite a friend" : "Add a friend's code"; }
+// Under YouGame (owner 12-03: no Arena there) this card is the way to a friend's Friends room: their code or name.
+bool yg_join() { return yougame::session(); }
+const char* add_label() { return yg_join() ? "Type a code or name" : app_invites() ? "Invite a friend" : "Add a friend's code"; }
 
 // ---------------------------------------------------------------- input
 void send_act(Act a, uint8_t arg = 0, const std::string& text = {}) { ar::act(a, arg, text); }
 
 void type_key(char c) {
-  if (g.code.size() < 10) g.code += c;
+  if (g.code.size() < (yg_join() ? 16u : 10u)) g.code += c;
 }
 void submit_code() {
   std::string c = g.code;
   for (char& ch : c) ch = (char)std::toupper((unsigned char)ch);
-  if (c.find('#') == std::string::npos || c.size() < 3) return;
+  if (yg_join() ? c.size() < 3 : (c.find('#') == std::string::npos || c.size() < 3)) return;
   send_act(Act::AddCode, 0, c);
   g.page = Page::None;
   g.code.clear();
 }
-void open_code_page() { g.page = Page::Code; g.code.clear(); g.recent_pick = -1; g.key_row = 0; g.key_col = 0; load_recent(); ar::act(Act::SeekPublic); }
+void open_code_page() {
+  g.page = Page::Code; g.code.clear(); g.recent_pick = -1; g.key_row = 0; g.key_col = 0; load_recent();
+  if (!yg_join()) ar::act(Act::SeekPublic);
+}
 
 // The character select's hand reaches the panels: held against the left or right edge of the
 // screen for a moment it goes into that side's panel (out of a room, also just resting beside the
@@ -1092,7 +1099,8 @@ void press(Do what, const View& v) {
       // Under YouGame's app a friend comes in through its invite for the room, not a typed code; without the
       // app (launcher only), a connect code. On the Friends lobby's select the arena first takes the player to
       // its home, the online select.
-      if (yougame::session() && !v.active && ar::css_friends_lobby()) send_act(Act::FromFriends);
+      if (yg_join()) open_code_page();   // YouGame: their code or name, to their Friends room
+      else if (yougame::session() && !v.active && ar::css_friends_lobby()) send_act(Act::FromFriends);
       else if (!v.invite_from.empty()) { host::log("arena panel: join %s's lobby (invite)", v.invite_from.c_str()); send_act(Act::JoinInvite); }
       else if (app_invites()) send_act(Act::AddCode, 0, {});
       else open_code_page();
@@ -1973,7 +1981,7 @@ void draw_not_in_room(const Bars& b, const View& v) {
   // As the WARM UP box: its name centred, under it the way in, one face, the same inset top and bottom.
   const float cx = x + tw * .5f;
   const Ink name{Face::Bold, 15, kWhite};
-  text_center(name, cx, line_top(name, y + px(11), 18), v.my_code.empty() ? "ARENA" : "LOBBY");
+  text_center(name, cx, line_top(name, y + px(11), 18), yg_join() ? "JOIN" : v.my_code.empty() ? "ARENA" : "LOBBY");
   const float ry = y + th - px(11) - px(16);
   if (open) {
     Ink hk{Face::Body, 11.5f, IM_COL32(214, 220, 234, 255)};

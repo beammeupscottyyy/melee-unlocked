@@ -9,6 +9,7 @@
 #include <tlhelp32.h>
 #include <psapi.h>
 #include "yougame_link.h"
+#include "../runtime/hle/yougame_friends_room_contract.h"
 #include "yougame_update.h"
 #ifdef MELEE_SOURCE_PORT
 #include "replay_bar.h"
@@ -2087,6 +2088,19 @@ static int melee_main(int argc, char** argv) {
       launcher_room_invite = next();
       if (launcher_room_invite.size() < 6 || launcher_room_invite.size() > 12 ||
           launcher_room_invite.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos) return 2;
+      continue;
+    }
+    if (a == "--join-friends-room") {
+      const std::string code = next();
+      const int seats = std::atoi(next());
+      if (!::yougame::friends_room_contract::valid_join(code, seats)) return 2;
+      slippi::native_practice::submit_launcher_friends_join(code, seats);
+      continue;
+    }
+    if (a == "--create-friends-room") {
+      const std::string visibility = next();
+      if (visibility != "public" && visibility != "private") return 2;
+      slippi::native_practice::submit_launcher_friends_create(visibility == "public");
       continue;
     }
 #ifndef MELEE_NO_SLIPPI

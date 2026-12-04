@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define MU_HOST_API_VERSION 38
+#define MU_HOST_API_VERSION 40
 #define MU_GAME_API_VERSION 10
 #define MU_SLIPPI_RESPONSE_CAPACITY 4096u
 
@@ -464,6 +464,14 @@ typedef struct MuHostApi {
     /* Version 38. Voice chat (display only): nonzero while that player slot's voice is heard now (this player's own
      * while their microphone goes out). The name-tag pass draws a speaker above the tag (shim/mu_pro_tag_robot.c). */
     int32_t (*player_voice)(int32_t slot);
+    /* Version 39. Six-port control word for Triples (mu_controls.h). The lower 32 bits retain the
+     * version 34 layout; bytes 4 and 5 carry P5/P6. Older hosts keep using control_flags. */
+    uint64_t (*control_flags64)(void);
+    /* Version 40. A player tag Gecko code's own tag for a slot (display only): 0 none; 1 a name, printable
+     * ASCII in out (at most cap - 1 bytes and a NUL), which the game shows as its own name tag (white letters
+     * on the port's plate, in place of the P-number); 2 a teammate's heart and 3 an arrow, which the host
+     * draws where the tag is while the game hides its P-number marker. Asked each drawn frame. */
+    int32_t (*player_tag)(int32_t slot, char* out, int32_t cap);
 } MuHostApi;
 
 #define MU_TRIPLES_OPTION_TAGS        0x1u   /* P1-P6 markers stay up while five or six are alive */

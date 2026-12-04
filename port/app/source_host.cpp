@@ -444,6 +444,10 @@ bool g_retail_view = false;
 // same rule a skin from the Mods tab follows, so a skin behaves the same wherever it came from.
 // Every costume file of the loaded packs has a verdict here, served or not, for the log and the panel.
 std::vector<skins::Verdict> g_pack_skins;
+// A mod disc's costume that plays the disc's own costume online is drawn from its own file over those bones, as an
+// installed skin is (owner 11-28: "no more blocks ever"; Seimy 12-03: Animelee's skins showed standard online).
+// Keyed by the lower-case file name the game asks h_costume_visual for.
+std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> g_pack_costume_visual;
 std::unordered_set<int32_t> g_pack_skin_served;
 // A pack costume with the standard skeleton (a look-only pack such as a one-click mod look) also takes
 // the player's own Mods-tab skin: that skin was checked against the standard costume, which this file
@@ -669,6 +673,7 @@ void apply_detected_mods() {
 void compute_pack_skin_verdicts(const std::unordered_map<std::string, int32_t>& base_paths,
                                 const std::vector<FstFile>& base_fst) {
   g_pack_skins.clear();
+  g_pack_costume_visual.clear();
   g_pack_skin_served.clear();
   g_pack_online_entry.clear();
   g_pack_online_files.clear();
@@ -711,6 +716,13 @@ void compute_pack_skin_verdicts(const std::unordered_map<std::string, int32_t>& 
     } else if (pack == clean) {
       verdict.identical = verdict.served = true;
       verdict.reason = "same as the original file";
+    } else if (textures && file.path.size() > 2 &&
+               (file.path.rfind("if", 0) == 0 || file.path.find("/if") != std::string::npos)) {
+      // The match's interface (damage, stocks, timer: ifall and the other if files) is drawn by the same game
+      // code on every machine and never moves a fighter: its own look stays on online, any layout
+      // (Seimy 12-03: Animelee's HUD was swapped and counted as an "off" skin).
+      verdict.served = true;
+      verdict.reason = "interface looks";
     } else {
       std::string detail;
       verdict.served = costume ? host::cosmetics::costume_skeleton_matches(clean, pack, &detail)
@@ -765,9 +777,24 @@ void compute_pack_skin_verdicts(const std::unordered_map<std::string, int32_t>& 
       }
     }
     if (verdict.served && !g_pack_online_entry.count(verdict.entry)) g_pack_skin_served.insert(verdict.entry);
-    host::log("mods: cosmetic %s %s online (%s)", verdict.path.c_str(), verdict.served ? "stays on" : "swapped",
-              verdict.reason.c_str());
+    bool drawn = false;
+    if (costume && !verdict.served && !pack.empty() && !clean.empty()) {
+      std::string why;
+      if (host::cosmetics::costume_drawable_online(clean, pack, &why)) {
+        std::string key = file.path.substr(file.path.find_last_of("/\\") == std::string::npos ? 0 : file.path.find_last_of("/\\") + 1);
+        for (char& c : key) c = (char)std::tolower((unsigned char)c);
+        g_pack_costume_visual[key] = std::make_shared<const std::vector<uint8_t>>(pack);
+        drawn = true;
+        verdict.reason = "drawn over the standard bones";
+      } else {
+        host::log("mods: cosmetic %s cannot be drawn over the standard costume (%s)", verdict.path.c_str(), why.c_str());
+      }
+    }
+    host::log("mods: cosmetic %s %s online (%s)", verdict.path.c_str(),
+              verdict.served ? "stays on" : drawn ? "drawn over the disc's costume" : "swapped", verdict.reason.c_str());
     notes.push_back({verdict.path, verdict.layer, verdict.reason, verdict.served, verdict.identical});
+    notes.back().drawn = drawn;
+    notes.back().skin = costume || stage;
     g_pack_skins.push_back(std::move(verdict));
   }
 }
@@ -1206,6 +1233,32 @@ void load_mod_overlay() {
   // alias table itself is left whole, because its being empty or not is what decides the gameplay
   // profile above and how replays are tagged.
   if (!g_view_alias.empty()) compute_pack_skin_verdicts(base_paths, base_fst);
+  // Skins never block (owner 11-28, again 12-03: a disc with one green Falco skin was told in Direct that
+  // his friend "needs the same ISO"). When every file the mods change passed the look checks above
+  // (costume skeleton, stage gameplay, textures only, or byte-identical), the session is a look, as a
+  // verified Animelee disc is: online plays the standard game with these skins on, and no one needs
+  // the same disc. One changed file that is not proven visual (fighter data, code, an added file)
+  // keeps the mod build and its same-disc rule.
+  if (!g_cosmetic_pack && !g_training_only && !g_view_alias.empty() && !g_mod_overlay.files().empty() &&
+      g_mod_gameplay_profile == slippi::online::NativeGameplayProfile::OtherMod) {
+    size_t looks = 0, other = 0;
+    std::string first_other;
+    for (const auto& file : g_mod_overlay.files()) {
+      const auto it = g_paths.find(file.path);
+      const bool served = it != g_paths.end() &&
+                          (g_pack_skin_served.count(it->second) != 0 || g_pack_online_entry.count(it->second) != 0);
+      if (served) ++looks;
+      else { ++other; if (first_other.empty()) first_other = file.path; }
+    }
+    if (looks > 0 && other == 0) {
+      g_cosmetic_pack = true;
+      host::log("mods: every file these mods change is a look (%zu files); online plays the standard game with them on, "
+                "and opponents need no same disc", looks);
+    } else if (looks > 0) {
+      host::log("mods: %zu of %zu changed files are looks; %s is not, so online this is a mod build",
+                looks, looks + other, first_other.c_str());
+    }
+  }
 }
 
 // Serves a read inside the overlay range; false when the offset is ordinary disc.
@@ -5237,7 +5290,7 @@ slippi::NativeReplayStream g_replay_stream;
 // Tap jump off and tilt stick (controls.h, MuHostApi.control_flags): the game asks once as each match
 // starts. Playback plays what the replay recorded ("muControls"); otherwise this PC's choice offline or
 // the online agreement. Whatever the match plays goes into its recording.
-uint32_t g_replay_controls = 0;
+uint64_t g_replay_controls = 0;
 // Skins online (MuHostApi.costume_visual, shim/mu_skin_visual.c): the skin files the game draws over
 // the disc's costumes while online play runs those. They live in a 32 MB area of their own after the
 // 64 MB GX can address and Melee Maker's 32 MB cache: outside every game heap (the fighters' heap has
@@ -5297,10 +5350,41 @@ int32_t h_player_badge(int32_t slot) {
   return c == "HERO#984" || c == "HERO#461" ? 1 : 0;
 }
 
+int32_t h_player_tag(int32_t slot, char* out, int32_t cap) {
+  if (out && cap > 0) out[0] = 0;
+  std::string text;
+  int kind = gx::code_tag_for_slot(slot, &text);
+  // Tests only: MELEE_TEST_OWN_TAG=<slot>:<name|heart|arrow>[,<slot>:...] shows a code's tag offline.
+  if (const char* t = host::test_env::getenv("MELEE_TEST_OWN_TAG"); t && *t) {
+    kind = 0;
+    const std::string all = t;
+    for (size_t at = 0; at < all.size();) {
+      const size_t end = std::min(all.find(',', at), all.size());
+      const std::string one = all.substr(at, end - at);
+      at = end + 1;
+      if (one.size() < 3 || one[1] != ':' || one[0] - '0' != slot) continue;
+      text = one.substr(2);
+      kind = text == "heart" ? 2 : text == "arrow" ? 3 : 1;
+    }
+  }
+  if (kind == 1 && out && cap > 0) {
+    const size_t n = std::min(text.size(), (size_t)cap - 1);
+    std::memcpy(out, text.data(), n);
+    out[n] = 0;
+  }
+  return kind;
+}
+
 uint32_t h_costume_visual(const char* dat_name, uint32_t* size) {
   if (size) *size = 0;
   if (!dat_name || !size) return 0;
-  const auto bytes = host::cosmetics::costume_visual(std::string(dat_name, strnlen(dat_name, 64)));
+  auto bytes = host::cosmetics::costume_visual(std::string(dat_name, strnlen(dat_name, 64)));
+  // A mod disc's own costume, while the online view plays the disc's standard one (g_pack_costume_visual).
+  if (!bytes && mods::status().retail_view) {
+    std::string key(dat_name, strnlen(dat_name, 64));
+    for (char& c : key) c = (char)std::tolower((unsigned char)c);
+    if (const auto it = g_pack_costume_visual.find(key); it != g_pack_costume_visual.end()) bytes = it->second;
+  }
   if (!bytes || bytes->size() < 0x20 || bytes->size() > skin_visual::kArenaSize) return 0;
   const uint32_t at = (skin_visual::g_used + 31u) & ~31u;
   if (!skin_visual::map() || (uint64_t)at + bytes->size() > skin_visual::kArenaSize) {
@@ -5314,13 +5398,14 @@ uint32_t h_costume_visual(const char* dat_name, uint32_t* size) {
   return (uint32_t)(skin_visual::kArenaBase + at);
 }
 void h_costume_visual_reset() { skin_visual::g_used = 0; }
-uint32_t h_control_flags() {
-  uint32_t word = 0;
+uint64_t h_control_flags64() {
+  uint64_t word = 0;
   if (g_replaying) word = g_replay_controls;
-  else if (!yougame::console::console_active() && !yougame::tournament_active()) word = controls::match_word();
-  g_replay_stream.set_controls(word);
+  else if (!yougame::console::console_active() && !yougame::tournament_active()) word = controls::match_word64();
+  g_replay_stream.set_controls64(word);
   return word;
 }
+uint32_t h_control_flags() { return (uint32_t)h_control_flags64(); }
 bool g_replay_written = false;
 // Triples (MuHostApi version 35): the five- and six-player options (VIDEO > "Five and six players"), and
 // pads 5 and 6 from the same poll as ports 1-4. MELEE_TEST_TRIPLES_FLAGS=<n> (tests) replaces the options.
@@ -6039,6 +6124,8 @@ MuHostApi make_host() {
   h.costume_visual = h_costume_visual; h.costume_visual_reset = h_costume_visual_reset;   // version 36: skins drawn online
   h.player_badge = h_player_badge;   // version 37: the developer's DEV tag
   h.player_voice = h_player_voice;   // version 38: the speaker over a talking player's tag
+  h.control_flags64 = h_control_flags64;   // version 39: six-port Triples control options
+  h.player_tag = h_player_tag;   // version 40: the player tag code's name as the game's own name tag
   controls::set_engine_supported(true);   // the Source Port runs them (the Static Recomp never sets this)
   h.grid_color = h_grid_color;
   h.screen_shake_scale = h_screen_shake_scale;
@@ -6386,6 +6473,18 @@ uint32_t read_replay_feature_options(const char* path, int word = 0) {   // 0 "m
   const uint8_t* p = (const uint8_t*)&*(at + key_len);
   return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
+uint64_t read_replay_controls64(const char* path) {
+  std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+  std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  static const char key[] = "U\x0cmuControls64L";
+  const auto at = std::search(bytes.begin(), bytes.end(), key, key + sizeof key - 1);
+  if (at == bytes.end() || bytes.end() - at < (std::ptrdiff_t)(sizeof key - 1 + 8))
+    return read_replay_feature_options(path, 3);
+  const auto* p = (const uint8_t*)&*(at + sizeof key - 1);
+  uint64_t word = 0;
+  for (int i = 0; i < 8; ++i) word = (word << 8) | p[i];
+  return word;
+}
 std::string read_replay_mod_profile(const char* path) {
   std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
   std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -6415,8 +6514,9 @@ bool set_replay(const char* path) {
   g_replay_feature_options = read_replay_feature_options(path);
   g_replay_feature_options2 = read_replay_feature_options(path, 1);
   g_replay_feature_options3 = read_replay_feature_options(path, 2);
-  g_replay_controls = read_replay_feature_options(path, 3);
-  if (g_replay_controls) host::log("replay: recorded with control options %08X (tap jump, tilt stick)", g_replay_controls);
+  g_replay_controls = read_replay_controls64(path);
+  if (g_replay_controls) host::log("replay: recorded with control options %012llX (tap jump, tilt stick)",
+                                   (unsigned long long)g_replay_controls);
   if (host::gameplay::vanilla_only() &&
       (!g_replay_mod_profile.empty() || g_replay_feature_options || g_replay_feature_options2 ||
        (g_replay_feature_options3 & MU_GAME_OPTION3_CPU_ALL))) {

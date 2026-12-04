@@ -801,12 +801,72 @@ MU_EXCLUSIONS(practice_cpu,
 /* Pro AI name tag (ifnametag.c): the name of the pro a pro AI plays as on this CPU slot, in the game's
  * full-width text, else NULL. The game then shows it on the CPU's own grey tag in place of "CP". */
 int mu_player_badge(int slot);   /* shim/mu_entry.c: 1 the developer's account */
+int mu_player_tag(int slot, char* out, int cap);   /* shim/mu_entry.c: host API 40 */
+void* mu_nametag_gobj(int slot);                   /* if/ifnametag.c */
+
+/* A player tag Gecko code's tag (impx, chiakii 12-02: the name was drawn in the port colour over "P2", with
+ * no plate): 1 a name, which the game shows as its own name tag (white letters on the port's plate, in place
+ * of the P-number), 2 a teammate's heart and 3 an arrow, which take the P-number marker's place. Tied to the
+ * tag object it was asked with: the game makes the tag's text once, when it makes the tag. Display only. */
+static void* code_tag_owner[4];
+static int code_tag_kind[4];
+static char code_tag_sjis[4][68];
+static void code_tag_latch(int slot)
+{
+    void* owner;
+    char ascii[33];
+    int kind, n = 0;
+    const char* p;
+    if (slot < 0 || slot > 3) return;
+    owner = mu_nametag_gobj(slot);
+    if (owner == code_tag_owner[slot]) return;
+    code_tag_owner[slot] = owner;
+    code_tag_kind[slot] = 0;
+    code_tag_sjis[slot][0] = 0;
+    if (owner == NULL) return;
+    kind = mu_player_tag(slot, ascii, (int) sizeof ascii);
+    if (kind == 1) {
+        /* Full-width Shift JIS, as name tags are stored; characters the tag font lacks are left out. */
+        for (p = ascii; *p && n < 64; p++) {
+            const char c = *p;
+            unsigned code = c >= 'A' && c <= 'Z' ? 0x8260u + (unsigned) (c - 'A')
+                          : c >= 'a' && c <= 'z' ? 0x8281u + (unsigned) (c - 'a')
+                          : c >= '0' && c <= '9' ? 0x824Fu + (unsigned) (c - '0')
+                          : c == ' ' ? 0x8140u : c == '-' ? 0x817Cu : c == '_' ? 0x8151u : c == '.' ? 0x8144u
+                          : c == '!' ? 0x8149u : c == '?' ? 0x8148u : 0u;
+            if (code == 0u) continue;
+            code_tag_sjis[slot][n++] = (char) (code >> 8);
+            code_tag_sjis[slot][n++] = (char) code;
+        }
+        code_tag_sjis[slot][n] = 0;
+        code_tag_kind[slot] = n > 0 ? 1 : 0;
+    }
+}
+int mu_code_tag(int slot)
+{
+    int kind;
+    code_tag_latch(slot);
+    if (slot < 0 || slot > 3) return 0;
+    if (code_tag_kind[slot] == 1) return 1;   /* the name owns its text entry: fixed for the tag's life */
+    /* The heart and the arrow draw no text: asked each time (a teammate is known a frame or two after the
+     * tag is made). */
+    kind = mu_player_tag(slot, NULL, 0);
+    return kind == 2 || kind == 3 ? kind : 0;
+}
+/* Room after the name on the plate: the pro AI's robot, or the developer's DEV. A code's name has none. */
+int mu_tag_icon_room(int slot)
+{
+    if (slot < 0 || slot > 3) return 0;
+    return mu_player_badge(slot) == 1 || (Player_GetPlayerSlotType(slot) == Gm_PKind_Cpu && mu_code_tag(slot) != 1);
+}
+
 const char* mu_pro_tag_text(int slot)
 {
     /* The developer's tag (owner 11-29): its room on the plate, which shim/mu_pro_tag_robot.c fills with a
      * rainbow DEV. Three full-width spaces, so the plate is as wide as three letters. */
     static const char dev_room[] = {(char) 0x81, (char) 0x40, (char) 0x81, (char) 0x40, (char) 0x81, (char) 0x40, 0};
     if (slot >= 0 && slot <= 3 && mu_player_badge(slot) == 1) return dev_room;
+    if (mu_code_tag(slot) == 1) return code_tag_sjis[slot];
     /* Capitals, as Melee's own name tags are (name entry has no lower case). */
     static const char* const names[] = {"MANG0", "ZAIN", "", "CODY", "AMSA"};
     static char sjis[5][16];

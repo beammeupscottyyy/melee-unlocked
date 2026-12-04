@@ -103,7 +103,7 @@ uint64_t steady_ms() {
 }
 uint64_t (*g_clock)() = steady_ms;
 
-std::atomic<uint32_t> g_frozen{0};
+std::atomic<uint64_t> g_frozen{0};
 std::atomic<int> g_frozen_mode{-1};
 std::atomic<int> g_frozen_local{-1};
 std::atomic<bool> g_frozen_yougame{false};
@@ -133,9 +133,9 @@ void send_answer_locked(Peer& p, bool yes) {
   p.answer_sent = true;
   p.answered_seq = seq;
   p.answer_value = yes;
-  const wire::Message m{wire::kAnswer, (uint8_t)g.local, (uint8_t)p.who.port, seq, 0, yes};
+  const wire::Message m{g.state.version, wire::kAnswer, (uint8_t)g.local, (uint8_t)p.who.port, seq, 0, yes};
   wire::apply(g.state, m);
-  g.outgoing.push_back(wire::encode_answer((uint8_t)g.local, (uint8_t)p.who.port, seq, yes));
+  g.outgoing.push_back(wire::encode_answer(g.state.version, (uint8_t)g.local, (uint8_t)p.who.port, seq, yes));
   host::log("controls: answered %s to P%d's %s", yes ? "yes" : "no", p.who.port + 1, describe(g.state.bits[p.who.port]).c_str());
 }
 
@@ -176,9 +176,9 @@ void offer_locked() {
   g.offered = bits;
   g.seq = (uint8_t)(g.seq + 1);
   g.offer_sent = true;
-  const wire::Message m{wire::kOffer, (uint8_t)g.local, 0, g.seq, (uint8_t)bits, false};
+  const wire::Message m{g.state.version, wire::kOffer, (uint8_t)g.local, 0, g.seq, (uint8_t)bits, false};
   wire::apply(g.state, m);
-  g.outgoing.push_back(wire::encode_offer((uint8_t)g.local, g.seq, bits));
+  g.outgoing.push_back(wire::encode_offer(g.state.version, (uint8_t)g.local, g.seq, bits));
   host::log("controls: offering %s (offer %u)", describe(bits).c_str(), (unsigned)g.seq);
   // An own option that changed can turn a question into this player's own yes.
   for (auto& p : g.peers) if (p.mine == Answer::Ask) evaluate_locked(p);
@@ -221,35 +221,42 @@ void forget_all() {
 }
 
 uint32_t match_word() {
+  return (uint32_t)match_word64();
+}
+
+uint64_t match_word64() {
   if (!engine_supported() || host::gameplay::vanilla_only()) return 0;
   if (slippi::online::session_mode() >= 0) return g_frozen.load(std::memory_order_relaxed);
   // Offline the automatic L-cancel bit rides along too, so Start + D-pad Right can turn it off in a match.
   unsigned bits = own_bits() & MU_CONTROL_GAME_BITS;
   if (lcancel::automatic_enabled()) bits |= MU_CONTROL_AUTO_LCANCEL;
-  return bits * 0x01010101u;
+  return (uint64_t)bits * 0x010101010101ull;
 }
 
 bool lcancel_agreed() {
   const int local = g_frozen_local.load(std::memory_order_relaxed);
   return local >= 0 && g_frozen_yougame.load(std::memory_order_relaxed) &&
          policy::lcancel_needs_consent(g_frozen_mode.load(std::memory_order_relaxed), true) &&
-         (mu_controls_slot(g_frozen.load(std::memory_order_relaxed), local) & MU_CONTROL_AUTO_LCANCEL) != 0 &&
+         (mu_controls_slot64(g_frozen.load(std::memory_order_relaxed), local) & MU_CONTROL_AUTO_LCANCEL) != 0 &&
          slippi::online::session_mode() == g_frozen_mode.load(std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------- the exchange
-void session_begin(int local_port, const std::vector<Player>& others, int mode, bool yougame, bool ready) {
+void session_begin(int local_port, const std::vector<Player>& others, int mode, bool yougame, bool ready,
+                   uint8_t wire_version) {
   std::lock_guard<std::mutex> lk(g_mutex);
   g = Session{};
   g.ready = ready;
-  if (local_port < 0 || local_port >= wire::kPorts || others.empty() || !policy::exchange(mode, yougame)) return;
+  const int port_count = wire::ports(wire_version);
+  if (!port_count || local_port < 0 || local_port >= port_count || others.empty() || !policy::exchange(mode, yougame)) return;
   g.active = true;
   g.mode = mode;
   g.yougame = yougame;
   g.local = local_port;
+  g.state.version = wire_version;
   g.state.player[local_port] = true;
   for (const auto& o : others) {
-    if (o.port < 0 || o.port >= wire::kPorts || o.port == local_port || g.state.player[o.port]) continue;
+    if (o.port < 0 || o.port >= port_count || o.port == local_port || g.state.player[o.port]) continue;
     g.state.player[o.port] = true;
     Peer peer;
     peer.who = o;
@@ -278,7 +285,7 @@ void receive(const uint8_t* data, size_t size) {
   std::lock_guard<std::mutex> lk(g_mutex);
   if (!g.active) return;
   wire::Message m;
-  if (!wire::decode(data, size, &m) || m.sender == g.local || !g.state.player[m.sender]) {
+  if (!wire::decode(data, size, &m) || m.version != g.state.version || m.sender == g.local || !g.state.player[m.sender]) {
     host::log("controls: a malformed message was ignored");
     return;
   }
@@ -336,7 +343,8 @@ std::vector<std::vector<uint8_t>> before_selection(bool ready) {
 
 uint64_t fold_inputs(uint64_t inputs) {
   std::lock_guard<std::mutex> lk(g_mutex);
-  return wire::fold_inputs(inputs, g.active, g.active ? wire::decide(g.state) : 0);
+  return wire::fold_inputs(inputs, g.active, g.active ? g.state.version : wire::kVersion,
+                           g.active ? wire::decide(g.state) : 0);
 }
 
 bool settled() {
@@ -349,18 +357,20 @@ void match_started() {
   if (g.active) g.in_match = true;
 }
 
-void freeze(const int owner[4]) {
+void freeze(const int owner[6]) {
   std::lock_guard<std::mutex> lk(g_mutex);
-  uint32_t word = 0;
+  uint64_t word = 0;
   if (g.active) {
-    const uint32_t decided = wire::decide(g.state);
-    for (int i = 0; i < wire::kPorts; ++i)
-      if (owner[i] >= 0 && owner[i] < wire::kPorts) word = mu_controls_with_slot(word, i, mu_controls_slot(decided, owner[i]));
+    const int port_count = wire::ports(g.state.version);
+    const uint64_t decided = wire::decide(g.state);
+    for (int i = 0; i < wire::kPorts6; ++i)
+      if (owner[i] >= 0 && owner[i] < port_count)
+        word = mu_controls_with_slot64(word, i, mu_controls_slot64(decided, owner[i]));
   }
   if (word != g_frozen.load() || g_frozen_mode.load() != g.mode) {
     host::log("controls: this match plays %s", word ? "agreed control options" : "default controls");
-    for (int i = 0; i < wire::kPorts && word; ++i)
-      if (mu_controls_slot(word, i)) host::log("controls:   P%d %s", i + 1, describe(mu_controls_slot(word, i)).c_str());
+    for (int i = 0; i < wire::kPorts6 && word; ++i)
+      if (mu_controls_slot64(word, i)) host::log("controls:   P%d %s", i + 1, describe(mu_controls_slot64(word, i)).c_str());
   }
   g_frozen.store(word);
   g_frozen_mode.store(g.active ? g.mode : -1);
@@ -412,9 +422,9 @@ CssLine css_line() {
     if (!g.peers.empty()) line.port = g.peers[0].who.port;
     return line;
   }
-  const uint32_t word = wire::decide(g.state);
+  const uint64_t word = wire::decide(g.state);
   line.state = word ? Css::Agreed : Css::Defaults;
-  for (int i = 0; i < wire::kPorts; ++i) line.theirs |= policy::main_bits(mu_controls_slot(word, i));
+  for (int i = 0; i < wire::ports(g.state.version); ++i) line.theirs |= policy::main_bits(mu_controls_slot64(word, i));
   return line;
 }
 

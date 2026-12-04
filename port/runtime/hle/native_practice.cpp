@@ -1,6 +1,7 @@
 #include "test_env.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "native_practice.h"
+#include "yougame_friends_room_contract.h"
 #include "slippi_arena.h"
 #include "slippi_warmup.h"
 
@@ -284,16 +285,21 @@ void set_training_pick(int slot, int character, int costume) {
   host::wr8(at + 3, (uint8_t)(costume >= 0 && costume < kCostumes[character] ? costume : 0));
 }
 
-void write_event_backup() {
+// keep_pick: an online select opened from a menu or the launcher, not from Training. Only the pad port is
+// written; the fighter and costume stay the player's last online pick (saved by the select's decide). Writing
+// the reset practice state there put character 0, Captain Falcon, on every queue (ImpX 12-03).
+void write_event_backup(bool keep_pick = false) {
   if (!g_practice.valid) return;
   const SavedPlayer& p = g_practice.players[g_practice.local_slot];
   if (g_bridge) {
-    int32_t a[3] = {(int32_t)p.character, p.costume, g_practice.controller_port};
+    int32_t a[3] = {keep_pick ? -1 : (int32_t)p.character, p.costume, g_practice.controller_port};
     g_bridge(OP_SET_EVENT_BACKUP, a, 3);
     return;
   }
-  host::wr8(kEventBackup + 0, (uint8_t)p.character);
-  host::wr8(kEventBackup + 1, p.costume);
+  if (!keep_pick) {
+    host::wr8(kEventBackup + 0, (uint8_t)p.character);
+    host::wr8(kEventBackup + 1, p.costume);
+  }
   host::wr8(kEventBackup + 4, (uint8_t)g_practice.controller_port);
 }
 
@@ -501,6 +507,17 @@ void clear_search_metadata() {
 }
 
 std::atomic<bool> g_open_friends_select{false};
+
+enum class LauncherFriendsActionKind { None, Join, Create };
+struct LauncherFriendsAction {
+  LauncherFriendsActionKind kind = LauncherFriendsActionKind::None;
+  std::string room;
+  int seats = 0;
+  bool public_room = false;
+  std::chrono::steady_clock::time_point queued;
+};
+std::mutex g_launcher_friends_action_mutex;
+LauncherFriendsAction g_launcher_friends_action;
 
 void start_search(MatchMode mode, const std::string& connect_code) {
   if (g_lifecycle.phase() != Phase::Idle) return;
@@ -1886,6 +1903,15 @@ std::atomic<bool> g_arena_from_friends{false};
 void submit_arena_from_friends() { g_arena_from_friends.store(true); }
 std::atomic<bool> g_launcher_arena{false};
 void submit_launcher_arena() { g_launcher_arena.store(true); }
+void submit_launcher_friends_join(const std::string& room, int seats) {
+  if (!::yougame::friends_room_contract::valid_join(room, seats)) return;
+  std::lock_guard<std::mutex> lock(g_launcher_friends_action_mutex);
+  g_launcher_friends_action = {LauncherFriendsActionKind::Join, room, seats, false, std::chrono::steady_clock::now()};
+}
+void submit_launcher_friends_create(bool public_room) {
+  std::lock_guard<std::mutex> lock(g_launcher_friends_action_mutex);
+  g_launcher_friends_action = {LauncherFriendsActionKind::Create, {}, 4, public_room, std::chrono::steady_clock::now()};
+}
 
 void submit_warmup_return() {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -2108,7 +2134,7 @@ void tick() {
     g_practice.valid = true;
     g_practice.players[0].active = true;
     g_practice.players[0].character = 0;
-    write_event_backup();
+    write_event_backup(true);
     if (g_content_bridge) g_content_bridge(2, true);
     request_major(kOnlineMajor);
     host::log("launcher room: opening the arena character select");
@@ -2126,7 +2152,7 @@ void tick() {
       g_practice.valid = true;
       g_practice.players[0].active = true;
       g_practice.players[0].character = 0;
-      write_event_backup();
+      write_event_backup(true);
       if (g_content_bridge) g_content_bridge(2, true);
       request_major(kOnlineMajor);
       return;
@@ -2136,6 +2162,76 @@ void tick() {
   if (!yougame::active() && yougame::launcher() && !slippi::playback::enabled()) {
     if (major == 1) ++g_friend_menu_ticks;
     else g_friend_menu_ticks = 0;
+    slippi::online::typed_join_tick();
+    // Create/Join from the launcher uses the native Friends room path. Keep the request queued while
+    // a match, search, or another scene owns the game; the menu is the only safe handoff point.
+    LauncherFriendsAction friends_action;
+    {
+      std::lock_guard<std::mutex> lock(g_launcher_friends_action_mutex);
+      friends_action = g_launcher_friends_action;
+    }
+    if (friends_action.kind != LauncherFriendsActionKind::None) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now - friends_action.queued > std::chrono::minutes(2)) {
+        std::lock_guard<std::mutex> lock(g_launcher_friends_action_mutex);
+        if (g_launcher_friends_action.queued == friends_action.queued) g_launcher_friends_action = {};
+        host::log("launcher Friends room: request expired while the game was busy");
+      } else if (major == kOnlineMajor && g_lifecycle.phase() == Phase::Idle &&
+                 ((slippi::online::session_mode() < 0 && !slippi::online::arena_match_status().active) ||
+                  slippi::online::friends_lobby_between_matches())) {
+        // A Friends room's select holds its room's search: a typed code from it (or the launcher's Join) leaves
+        // that room on the way to the next one, never during its match or its setup.
+        host::log("launcher Friends room: leaving the idle online select before entering the room");
+        request_major(1);
+        return;
+      } else if (major == 1 && g_bridge && g_friend_menu_ticks >= 120 &&
+                 g_lifecycle.phase() == Phase::Idle && yougame::friends::menu_safe(major, minor)) {
+        const auto id = yougame::identity();
+        if (id.ok) {
+          bool consumed = false;
+          {
+            std::lock_guard<std::mutex> lock(g_launcher_friends_action_mutex);
+            if (g_launcher_friends_action.queued == friends_action.queued) {
+              g_launcher_friends_action = {};
+              consumed = true;
+            }
+          }
+          if (consumed) {
+            yougame::set_menu_service(1);
+            yougame::set_launcher_session(true);
+            yougame::friends::events.online_menu(false);
+            slippi::online::disarm_friends_lobby();
+            slippi::online::native_cleanup_match();
+            g_lifecycle = Lifecycle{};
+            clear_search_metadata();
+            set_online_mode(2);
+            g_practice = {};
+            g_practice.valid = true;
+            g_practice.players[0].active = true;
+            g_practice.players[0].character = 0;
+            write_event_backup(true);
+            if (g_content_bridge) g_content_bridge(2, true);
+            if (friends_action.kind == LauncherFriendsActionKind::Create)
+              yougame::set_friends_lobby_public(friends_action.public_room);
+            if (friends_action.kind == LauncherFriendsActionKind::Join && friends_action.seats == 2) {
+              std::string error;
+              if (!slippi::online::native_start_match(2, {}, 0, 0, &error, friends_action.room))
+                host::log("launcher Friends room: single match join failed (%s)", error.c_str());
+            } else {
+              slippi::online::arm_friends_lobby(friends_action.room, yougame::lobby::Profile::FriendsV2);
+            }
+            request_major(kOnlineMajor);
+            if (friends_action.kind == LauncherFriendsActionKind::Create)
+              host::log("launcher Friends room: creating %s room (4 seats)", friends_action.public_room ? "public" : "private");
+            else host::log("launcher Friends room: joining %s room (%d seats)", friends_action.room.c_str(), friends_action.seats);
+            return;
+          }
+        } else {
+          host::log("launcher Friends room: waiting for YouGame identity (%s)",
+                    id.error.empty() ? "not signed in" : id.error.c_str());
+        }
+      }
+    }
     // A Play button's Ranked or Unranked (--open-mode with --open-char): once its select has been up a moment, the
     // search starts with that character, locked in, as START there would (owner 12-01: "START searching").
     static int open_search_mode = -1, open_search_ticks = 0;
@@ -2160,10 +2256,9 @@ void tick() {
     // mode's select opens as its online menu row opens it. Ranked and Unranked go to their select; Doubles and Ranked
     // Doubles to the Doubles home (the row's press); Friends to the YouGame Friends select.
     static bool open_mode_done = false;
-    // A Play link while this game is already open (1.0.51): the launcher writes User/open-request.json
-    // ({"mode":"unranked","char":2,"at":<unix seconds>}) instead of starting a second game. Read once a second; on
-    // the main menu it runs as --open-mode does; on an idle online select the game steps back to the main menu first;
-    // during a search, a connection or a match it waits, and a request not run within 2 minutes is dropped.
+    // A launcher action while this game is already open: open-request.json can carry either a Play mode or a
+    // Friends room create/join. Read once a second; scene-changing actions wait for an idle main menu and expire
+    // after two minutes.
     static std::chrono::steady_clock::time_point next_request_poll{}, request_since{};
     static bool request_pending = false;
     const auto now_tp = std::chrono::steady_clock::now();
@@ -2176,16 +2271,35 @@ void tick() {
         std::remove("User/open-request.json");
         buf[got] = 0;
         char mode[24] = {};
+        char action[24] = {};
+        char room[16] = {};
         int ch = -1;
+        int seats = 0;
+        bool public_room = false;
         long long at = 0;
         const char* m = std::strstr(buf, "\"mode\"");   // "mode", then the colon and quote, spaces allowed
         if (m) { m += 6; while (*m == ' ' || *m == ':' || *m == '\"') ++m; std::sscanf(m, "%23[a-z-]", mode); }
+        if (const char* a = std::strstr(buf, "\"action\"")) { a += 8; while (*a == ' ' || *a == ':' || *a == '\"') ++a; std::sscanf(a, "%23[a-z-]", action); }
+        if (const char* r = std::strstr(buf, "\"room\"")) { r += 6; while (*r == ' ' || *r == ':' || *r == '\"') ++r; std::sscanf(r, "%15[a-z0-9]", room); }
+        if (const char* s = std::strstr(buf, "\"seats\":")) seats = std::atoi(s + 8);
+        if (const char* p = std::strstr(buf, "\"public\":")) public_room = std::strncmp(p + 9, "true", 4) == 0;
         if (const char* c = std::strstr(buf, "\"char\":")) ch = std::atoi(c + 7);
         if (const char* t = std::strstr(buf, "\"at\":")) at = std::atoll(t + 5);
         const long long age = (long long)std::time(nullptr) - at;
         const std::string want = mode;
         const bool known = want == "ranked" || want == "unranked" || want == "doubles" || want == "ranked-doubles" || want == "friends";
-        if (known && age >= -60 && age <= 60) {
+        const std::string request_action = action;
+        const bool friends_join = request_action == "friends-join" && std::strlen(room) >= 6 &&
+                                  std::strlen(room) <= 12 && ::yougame::friends_room_contract::valid_seats(seats) &&
+                                  std::strspn(room, "abcdefghijklmnopqrstuvwxyz0123456789") == std::strlen(room);
+        const bool friends_create = request_action == "friends-create";
+        if ((friends_join || friends_create) && age >= -60 && age <= 60) {
+          if (friends_join) submit_launcher_friends_join(room, seats);
+          else submit_launcher_friends_create(public_room);
+          request_pending = false;
+          open_mode_done = true;
+          host::log("launcher Friends room: a %s request reached this game", friends_join ? "join" : "create");
+        } else if (known && age >= -60 && age <= 60) {
           host::options.open_mode = want;
           host::options.open_char = ch >= 0 && ch <= 25 ? ch : -1;
           open_mode_done = false;
@@ -2193,7 +2307,8 @@ void tick() {
           request_since = now_tp;
           host::log("open mode: a Play link for %s reached this game (character %d)", want.c_str(), host::options.open_char);
         } else {
-          host::log("open mode: a Play link request was ignored (%s, %lld s old)", known ? "too old" : "unknown mode", age);
+          host::log("open mode: a launcher request was ignored (%s, %lld s old)",
+                    (known || friends_join || friends_create) ? "too old or invalid" : "unknown action", age);
         }
       }
     }
@@ -2239,7 +2354,7 @@ void tick() {
       g_practice.valid = true;
       g_practice.players[0].active = true;
       g_practice.players[0].character = 0;
-      write_event_backup();
+      write_event_backup(true);
       if (g_content_bridge) g_content_bridge(2, true);
       request_major(kOnlineMajor);
       return;
@@ -2261,7 +2376,7 @@ void tick() {
         g_practice.valid = true;
         g_practice.players[0].active = true;
         g_practice.players[0].character = 0;
-        write_event_backup();
+        write_event_backup(true);
         if (g_content_bridge) g_content_bridge(2, true);
         if (fallback != 3) slippi::arena::public_2v2_fallback(fallback == 1);
         request_major(kOnlineMajor);
@@ -2291,7 +2406,7 @@ void tick() {
       g_practice.valid = true;
       g_practice.players[0].active = true;
       g_practice.players[0].character = 0;
-      write_event_backup();
+      write_event_backup(true);
       if (g_content_bridge) g_content_bridge(2, true);
       request_major(kOnlineMajor);
       return;
@@ -2327,7 +2442,7 @@ void tick() {
       g_practice.valid = true;
       g_practice.players[0].active = true;
       g_practice.players[0].character = 0;
-      write_event_backup();
+      write_event_backup(true);
       if (g_content_bridge) g_content_bridge(2, true);
       slippi::online::arm_friends_lobby(test_lobby_room);
       request_major(kOnlineMajor);
@@ -2351,7 +2466,7 @@ void tick() {
         g_practice.valid = true;
         g_practice.players[0].active = true;
         g_practice.players[0].character = 0;
-        write_event_backup();
+        write_event_backup(true);
         if (g_content_bridge) g_content_bridge(2, true);
         // Tests (hidden runs): MELEE_TEST_DOUBLES_JOIN=<room> joins that friend's Doubles home as its seat 1 (a person
         // on another PC), as an accepted invite does.
@@ -2443,7 +2558,7 @@ void tick() {
         g_practice.valid = true;
         g_practice.players[0].active = true;
         g_practice.players[0].character = 0;
-        write_event_backup();
+        write_event_backup(true);
         if (g_content_bridge) g_content_bridge(2, true);
         slippi::arena::act(slippi::arena::Act::JoinYouGame, 0, room);
         request_major(kOnlineMajor);
@@ -2481,7 +2596,9 @@ void tick() {
         const int kind = room.empty() ? -1 : yougame::friends::events.room_kind(room);
         const bool doubles_guest = !room.empty() && (kind >= 0 ? kind == 2 : yougame::friends::events.join_doubles());
         const bool lobby_host = !doubles_host && picker_scene && host_friend && room.empty();
-        const bool lobby_guest = !doubles_guest && !room.empty() && (kind >= 0 ? kind == 1 : yougame::friends::events.join_players() == 4);
+        const bool lobby_guest = !doubles_guest && !room.empty() &&
+                                 (kind >= 0 ? kind == 1 : ::yougame::friends_room_contract::friends_lobby_seats(
+                                      yougame::friends::events.join_players()));
         const bool doubles = doubles_host || doubles_guest;
         if (doubles || lobby_host || lobby_guest) {
           host::log("%s: %s (%s)", doubles ? "doubles" : "friends lobby",
@@ -2497,9 +2614,9 @@ void tick() {
           g_practice.valid = true;
           g_practice.players[0].active = true;
           g_practice.players[0].character = 0;
-          write_event_backup();
+          write_event_backup(true);
           if (g_content_bridge) g_content_bridge(2, true);
-          slippi::online::arm_friends_lobby(room, doubles ? yougame::lobby::Profile::Doubles : yougame::lobby::Profile::Friends4,
+          slippi::online::arm_friends_lobby(room, doubles ? yougame::lobby::Profile::Doubles : yougame::lobby::Profile::FriendsV2,
                                             doubles_host && slippi::online::doubles_lobby_ranked());
           request_major(kOnlineMajor);   // the online major opens the 4-door select for an armed lobby
           return;
@@ -2559,7 +2676,7 @@ void tick() {
           g_practice.valid = true;
           g_practice.players[0].active = true;
           g_practice.players[0].character = 0;
-          write_event_backup();
+          write_event_backup(true);
           if (g_bridge) { int32_t a[1] = {yougame::friends::kFirstCssWinner}; g_bridge(OP_DIRECT_FIRST_MATCH, a, 1); }
           else {
             host::wr8(kDirectIsWinner, yougame::friends::kFirstCssWinner);

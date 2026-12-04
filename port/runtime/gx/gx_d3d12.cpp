@@ -1642,6 +1642,8 @@ void D3D12Backend::apply_fullscreen_mode() {
   BOOL was_exclusive = FALSE;
   swapchain_->GetFullscreenState(&was_exclusive, nullptr);
   fullscreen_state_.exclusive_active = was_exclusive != FALSE;
+  const bool restore_window_size = fullscreen_state_.should_restore_window_size(
+      opts_, was_exclusive != FALSE || host::window_is_fullscreen(), yougame::embedded());
   // Exclusive fullscreen needs a swap chain without the frame latency waitable object, and a swap
   // chain cannot change that after it is made. Making a second one for the same window in the
   // middle of a session was refused on players' machines ("Access is denied": the first one is
@@ -1656,7 +1658,10 @@ void D3D12Backend::apply_fullscreen_mode() {
   // RTX Remix draws in a window inside the game's: exclusive fullscreen runs as borderless with it.
   const bool want_exclusive = opts_.exclusive_fullscreen && !exclusive_deferred_ && !remix_boot_;
   if ((was_exclusive != FALSE) == want_exclusive) {
-    if (!want_exclusive) host::window_set_fullscreen(fullscreen_state_.borderless(opts_, exclusive_deferred_ || remix_boot_));
+    if (!want_exclusive) {
+      host::window_set_fullscreen(fullscreen_state_.borderless(opts_, exclusive_deferred_ || remix_boot_));
+      if (restore_window_size) host::window_set_client_size(opts_.window_w, opts_.window_h);
+    }
     return;
   }
   pause_frame_generation_for_resize();
@@ -1707,6 +1712,7 @@ void D3D12Backend::apply_fullscreen_mode() {
     }
   } else {
     host::window_set_fullscreen(opts_.fullscreen);
+    if (restore_window_size) host::window_set_client_size(opts_.window_w, opts_.window_h);
     RECT client{}; if (GetClientRect(hwnd_, &client)) { client_w_ = client.right; client_h_ = client.bottom; }
   }
   client_w_ = std::max(client_w_, 1); client_h_ = std::max(client_h_, 1);

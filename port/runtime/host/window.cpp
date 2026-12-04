@@ -1133,6 +1133,8 @@ std::atomic<uint64_t> g_pending_client_size{0};   // (w << 32) | h, 0 = nothing 
 // is applied from window_pump instead: PeekMessage only ever succeeds on the owning thread.
 void apply_client_size(int w, int h) {
   if (!g_hwnd || g_fullscreen || w < 320 || h < 240) return;
+  // A picked size on a maximized window: Windows keeps it maximized and ignores the new frame.
+  if (IsZoomed(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
   MONITORINFO info{sizeof(info)};
   if (GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &info)) {
     // A client area larger than the monitor's work area leaves the title bar off screen with no way

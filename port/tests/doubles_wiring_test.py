@@ -301,6 +301,7 @@ struct Backend {
 };
 json parse_or_empty(const std::string& s){return s.empty()?json::object():json::parse(s);}
 std::string listed_build_id(const std::string&){return "fixture-build";}
+std::string doubles_listed_build(const std::string&){return "fixture-build";}
 json reply(int,json result){return result;}
 json respond(json q){
  const std::string type="mpTicket",build_json="{}";Backend backend;

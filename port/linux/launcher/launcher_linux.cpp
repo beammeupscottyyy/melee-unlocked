@@ -12,6 +12,8 @@
 #include "launcher_replay_data.h"
 #include "launcher_crash_text.h"
 #include "launcher_lobby_p2p.h"
+#include "launcher_room_directory.h"
+#include "launcher_room_snapshot.h"
 #include "slippi_account.h"
 #include "updater.h"
 #include "launcher_yougame.h"
@@ -29,6 +31,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -659,6 +662,195 @@ std::atomic<bool> g_yg_save{false};
 std::atomic<bool> g_yg_busy{false};
 std::mutex g_yg_mutex;
 std::string g_yg_status;
+launcher::room_snapshot::Lobby current_game_friends_room() {
+  const fs::path path = fs::path(g_dir) / "User" / "lobby-now.json";
+  std::error_code ec;
+  const auto age = fs::file_time_type::clock::now() - fs::last_write_time(path, ec);
+  if (ec || age >= std::chrono::seconds(10)) return {};
+  std::ifstream input(path);
+  return input ? launcher::room_snapshot::parse(nlohmann::json::parse(input, nullptr, false))
+               : launcher::room_snapshot::Lobby{};
+}
+void game_friends_room_line() {
+  const auto room = current_game_friends_room();
+  if (!room.active) return;
+  ImGui::Separator();
+  ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.6f, 1), "%s", (room.name.empty() ? "Friends room" : room.name).c_str());
+  ImGui::SameLine(); ImGui::TextDisabled("%s", room.code.c_str());
+  std::string summary = room.host.empty() ? "Host unknown" : "Host " + room.host;
+  if (room.capacity > 0) summary += "  ·  " + std::to_string(room.members.size()) + "/" + std::to_string(room.capacity) + " players";
+  summary += "  ·  " + (room.mode == "teams" ? std::string("Teams") : room.mode == "squad" ? std::string("Squad Strike") : std::string("Singles"));
+  const nlohmann::json rules = nlohmann::json::parse(room.rules, nullptr, false);
+  if (rules.is_object()) {
+    summary += rules.value("mode", std::string()) == "time"
+        ? "  ·  " + std::to_string(rules.value("minutes", 0)) + " min"
+        : rules.count("stocks") ? "  ·  " + std::to_string(rules.value("stocks", 0)) + " stocks" : std::string();
+    summary += std::string("  ·  Friendly fire ") + (rules.value("friendlyFire", false) ? "on" : "off");
+  }
+  ImGui::TextWrapped("%s", summary.c_str());
+  std::string members;
+  for (const auto& m : room.members) {
+    if (!members.empty()) members += ", ";
+    members += m.name;
+    if (m.kind == "cpu") members += " (CPU)";
+    else if (m.kind == "local") members += " (Local " + std::to_string(m.local_index + 1) + ")";
+    if (room.mode == "teams") members += " (Team " + std::to_string(m.team + 1) + ")";
+  }
+  if (!members.empty()) ImGui::TextWrapped("Players: %s", members.c_str());
+  if (!room.status.empty()) ImGui::TextDisabled("%s", room.status.c_str());
+}
+
+std::mutex g_friends_rooms_mutex;
+std::vector<launcher::room_directory::Listing> g_friends_rooms;
+std::string g_friends_rooms_status;
+std::atomic<bool> g_friends_rooms_loading{false};
+std::chrono::steady_clock::time_point g_friends_rooms_last_refresh{};
+void refresh_friends_rooms() {
+  if (g_friends_rooms_loading.exchange(true)) return;
+  g_friends_rooms_last_refresh = std::chrono::steady_clock::now();
+  std::thread([] {
+    std::string body;
+    const int status = launcher::yougame::site_public_get(
+        "/api/games/melee-unlocked/social?part=rooms", &body);
+    const nlohmann::json answer = status == 200 ? nlohmann::json::parse(body, nullptr, false) : nlohmann::json();
+    std::vector<launcher::room_directory::Listing> rooms;
+    std::string message;
+    if (answer.is_object() && answer.count("rooms") && answer["rooms"].is_array()) {
+      rooms = launcher::room_directory::parse(answer["rooms"]);
+      message = rooms.empty() ? "No public Friends rooms are open." : std::to_string(rooms.size()) + " public Friends rooms.";
+    } else {
+      message = status == 0 ? "YouGame did not answer. Check your connection and refresh." : status == 200 ?
+                "YouGame returned an invalid public room list." :
+                "YouGame could not load the public rooms (HTTP " + std::to_string(status) + ").";
+    }
+    {
+      std::lock_guard<std::mutex> lock(g_friends_rooms_mutex);
+      if (status == 200) g_friends_rooms = std::move(rooms);
+      g_friends_rooms_status = std::move(message);
+    }
+    g_friends_rooms_loading.store(false);
+  }).detach();
+}
+
+bool hand_friends_room_to_game(bool join, const std::string& code, int seats, bool public_room) {
+  if (join && !::yougame::friends_room_contract::valid_join(code, seats)) return false;
+  const fs::path user_dir = fs::path(g_dir) / "User";
+  std::error_code ec;
+  fs::create_directories(user_dir, ec);
+  if (ec) return false;
+  const fs::path pending = user_dir / "open-request.json";
+  const fs::path temporary = user_dir / "open-request.json.tmp";
+  nlohmann::json request{{"action", join ? "friends-join" : "friends-create"},
+                         {"at", (long long)std::time(nullptr)}};
+  if (join) { request["room"] = code; request["seats"] = seats; }
+  else request["public"] = public_room;
+  {
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+    if (!output) return false;
+    output << request.dump() << '\n';
+    output.close();
+    if (!output) { fs::remove(temporary, ec); return false; }
+  }
+  fs::permissions(temporary, fs::perms::owner_read | fs::perms::owner_write,
+                  fs::perm_options::replace, ec);
+  if (ec) { fs::remove(temporary, ec); return false; }
+  fs::rename(temporary, pending, ec);
+  if (ec) { fs::remove(temporary, ec); return false; }
+  return true;
+}
+
+void start_friends_room(bool join, const std::string& code = {}, int seats = 4, bool public_room = false) {
+  if (!launcher::yougame::account().signed_in) {
+    status("Connect YouGame on the Play page before opening or joining a Friends room.");
+    return;
+  }
+  if (playing()) {
+    if (!hand_friends_room_to_game(join, code, seats, public_room)) {
+      status("The room request could not be sent to the running game.");
+      return;
+    }
+    status("Room request sent to the running game.");
+    return;
+  }
+  if (join) play({"--join-friends-room", code, std::to_string(seats)});
+  else play({"--create-friends-room", public_room ? "public" : "private"});
+}
+
+void page_friends() {
+  using launcher::room_directory::Listing;
+  if (g_friends_rooms_last_refresh.time_since_epoch().count() == 0 ||
+      std::chrono::steady_clock::now() - g_friends_rooms_last_refresh >= std::chrono::seconds(30))
+    refresh_friends_rooms();
+  const auto account = launcher::yougame::account();
+  ImGui::TextWrapped("Open or join a YouGame Friends room. The game handles room setup, character select, and match rules.");
+  ImGui::TextDisabled("Signed in as %s", account.signed_in ? account.name.c_str() : "not connected");
+  ImGui::BeginDisabled(!account.signed_in);
+  if (ImGui::Button("Create private room")) start_friends_room(false, {}, 4, false);
+  ImGui::SameLine();
+  if (ImGui::Button("Create public room")) start_friends_room(false, {}, 4, true);
+  ImGui::EndDisabled();
+
+  static char code[32] = {};
+  static int seats = 4;
+  const char* seat_options[] = {"2 seats", "4 seats", "6 seats"};
+  int seat_option = seats == 2 ? 0 : seats == 6 ? 2 : 1;
+  ImGui::SetNextItemWidth(240);
+  ImGui::InputTextWithHint("##friends-code", "Room code", code, sizeof code);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(130);
+  if (ImGui::Combo("##friends-seats", &seat_option, seat_options, 3)) seats = seat_option == 0 ? 2 : seat_option == 2 ? 6 : 4;
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!account.signed_in);
+  if (ImGui::Button("Join code")) {
+    std::string normalized(code);
+    for (char& c : normalized) c = (char)std::tolower((unsigned char)c);
+    if (!launcher::room_directory::valid_code(normalized)) status("Enter a Friends room code with 6 to 12 letters or numbers.");
+    else {
+      std::vector<Listing> rooms;
+      { std::lock_guard<std::mutex> lock(g_friends_rooms_mutex); rooms = g_friends_rooms; }
+      for (const Listing& room : rooms) if (room.code == normalized && room.supported) {
+        seats = ::yougame::friends_room_contract::launcher_join_seats(room.mode, room.size);
+        break;
+      }
+      start_friends_room(true, normalized, seats);
+    }
+  }
+  ImGui::EndDisabled();
+
+  ImGui::Separator();
+  ImGui::Text("Public rooms");
+  ImGui::SameLine();
+  ImGui::BeginDisabled(g_friends_rooms_loading.load());
+  if (ImGui::SmallButton(g_friends_rooms_loading.load() ? "Refreshing..." : "Refresh")) refresh_friends_rooms();
+  ImGui::EndDisabled();
+  ImGui::BeginChild("friends-rooms", ImVec2(0, 0), true);
+  std::vector<Listing> rooms;
+  std::string message;
+  { std::lock_guard<std::mutex> lock(g_friends_rooms_mutex); rooms = g_friends_rooms; message = g_friends_rooms_status; }
+  if (!message.empty()) ImGui::TextDisabled("%s", message.c_str());
+  for (const Listing& room : rooms) {
+    ImGui::PushID(room.code.c_str());
+    const char* mode = room.mode == "squad" ? "Squad Strike" :
+                       room.kind == launcher::room_directory::Kind::Teams ? "Teams" :
+                       room.kind == launcher::room_directory::Kind::FreeForAll ? "Free for all" :
+                       room.kind == launcher::room_directory::Kind::Singles ? "Singles" : room.mode.c_str();
+    ImGui::Text("%s  %s  %d/%d", room.name.empty() ? "Friends room" : room.name.c_str(), mode, room.players, room.size);
+    if (!room.host.empty()) ImGui::TextDisabled("Host: %s", room.host.c_str());
+    if (!room.rules.empty()) ImGui::TextDisabled("Rules: %s", room.rules.c_str());
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 90);
+    ImGui::BeginDisabled(!account.signed_in || !room.joinable());
+    if (ImGui::SmallButton(room.joinable() ? "Join" : room.players >= room.size ? "Full" : "Unavailable")) {
+      std::snprintf(code, sizeof code, "%s", room.code.c_str());
+      seats = ::yougame::friends_room_contract::launcher_join_seats(room.mode, room.size);
+      start_friends_room(true, room.code, seats);
+    }
+    ImGui::EndDisabled();
+    ImGui::Separator();
+    ImGui::PopID();
+  }
+  ImGui::EndChild();
+}
+
 void yougame_line() {
 #ifdef MELEE_YOUGAME_COMING_SOON
   ImGui::TextDisabled("YouGame online: coming soon");   // not open yet: nothing to connect
@@ -721,6 +913,7 @@ void yougame_line() {
     std::lock_guard<std::mutex> lock(g_yg_mutex);
     if (!g_yg_status.empty() && !a.signed_in) ImGui::TextWrapped("%s", g_yg_status.c_str());
   }
+  game_friends_room_line();
   if (g_yg_save.exchange(false)) save_ini();
 }
 
@@ -1088,6 +1281,20 @@ int main(int argc, char** argv) {
 #ifndef MELEE_YOUGAME_COMING_SOON
   if (std::string why; !launcher::yougame::start_bridge(&why)) std::fprintf(stderr, "yougame: bridge did not start (%s)\n", why.c_str());
   launcher::yougame::set_restart_older(yougame_restart_older);
+  // Restore the Linux launcher’s saved device-code sign-in on every start. Keep the refresh and
+  // account lookup off the UI thread; the saved refresh token remains in the owner-only file.
+  std::thread([] {
+    launcher::yougame::use_codeflow_source();
+    std::string why;
+    if (launcher::yougame::resume_token(&why)) {
+      g_yg_save.store(true);
+      std::lock_guard<std::mutex> lock(g_yg_mutex);
+      g_yg_status = "Connected.";
+    } else if (why != "no saved sign-in by code" && why != "already connected") {
+      std::lock_guard<std::mutex> lock(g_yg_mutex);
+      g_yg_status = "YouGame sign-in could not be restored: " + why;
+    }
+  }).detach();
   // Which builds YouGame allows: when it is on an older release, get that one beside this version
   // now, so the game's offer to restart in it is ready when a player takes it.
   std::thread([exe = game_exe(), lib = g_dir + "/melee_game.so"] {
@@ -1156,7 +1363,7 @@ int main(int argc, char** argv) {
     }
   }
   int page = 0;
-  const char* pages[] = {"Play", "Replays", "Mods", "Online", "Help"};
+  const char* pages[] = {"Play", "Replays", "Mods", "Friends", "Online", "Help"};
   bool running = true;
   while (running && !host::g_exit_requested.load()) {
     SDL_Event e;
@@ -1220,7 +1427,8 @@ int main(int argc, char** argv) {
       case 0: page_play(); break;
       case 1: page_replays(); break;
       case 2: page_mods(); break;
-      case 3: page_online(); break;
+      case 3: page_friends(); break;
+      case 4: page_online(); break;
       default: page_help(); break;
     }
     ImGui::EndChild();

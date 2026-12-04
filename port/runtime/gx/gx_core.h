@@ -350,6 +350,9 @@ void set_arcade_display(ArcadeSource source, uint32_t bits);
 // A player's hand-ported Gecko codes (user_gecko::hand_ports_of_codes), from the game thread: the online
 // ally indicators with the code's own tag, and the PAL stock row (kept by the HUD size slider).
 void set_code_ally_tag(bool on, const std::string& text, bool arrow);
+// That code's tag for a slot this frame (host API 40): 0 none, 1 a name (text: the code's, or YOU), 2 a teammate's
+// heart, 3 an arrow. Online matches only, as the code is.
+int code_tag_for_slot(int slot, std::string* text);
 void set_code_pal_stock(bool on);
 // Without the hitboxes and the combo counter while clean_replay_active(): the look's own picture
 // (its grid, its 2D camera) stays.

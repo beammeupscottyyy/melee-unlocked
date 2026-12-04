@@ -29,6 +29,7 @@ inline unsigned block_hint(const Control::View& v, bool armed) {
       case StartBlock::PickRequired: return MU_LOBBY_HINT_PICK;
       case StartBlock::NotReady: return MU_LOBBY_HINT_NOT_READY;
       case StartBlock::RankedHumans: return MU_LOBBY_HINT_RANKED_HUMANS;
+      case StartBlock::RulesSync: return MU_LOBBY_HINT_RULES_SYNC;
       default: return MU_LOBBY_HINT_OPENING;
     }
   }
@@ -52,6 +53,7 @@ inline unsigned block_hint(const Control::View& v, bool armed) {
     case StartBlock::HumansRequired: return MU_LOBBY_HINT_HUMANS;
     case StartBlock::Searching: return MU_LOBBY_HINT_SEARCHING;
     case StartBlock::RankedHumans: return MU_LOBBY_HINT_RANKED_HUMANS;
+    case StartBlock::RulesSync: return MU_LOBBY_HINT_RULES_SYNC;
   }
   return MU_LOBBY_HINT_NONE;
 }

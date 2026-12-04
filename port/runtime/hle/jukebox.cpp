@@ -424,11 +424,30 @@ bool resolve_music_pack_path(const std::string& disc_path, std::filesystem::path
     // A stage's alternate song with no music of its own plays from its main song's music, so a
     // folder made for a stage covers the whole stage.
     std::string main;
+    bool stage_song = false;
     { const std::string stem = lower(disc.stem().u8string());
       std::lock_guard<std::mutex> lock(g_alternates_mutex);
-      for (const auto& a : g_alternates) if (a.first == stem) { main = a.second; break; } }
-    if (main.empty()) return false;
-    return resolve_music_pack_path((disc.parent_path() / std::filesystem::u8path(main + ".hps")).generic_u8string(), out);
+      for (const auto& a : g_alternates) {
+        if (a.first == stem) { main = a.second; stage_song = true; break; }
+        if (a.second == stem) stage_song = true;
+      } }
+    if (!main.empty())
+      return resolve_music_pack_path((disc.parent_path() / std::filesystem::u8path(main + ".hps")).generic_u8string(), out);
+    // A pack's songs for every stage (MusicPacks/audio/@stages, the 20XX Hack Pack's own music: Zion 12-03): any
+    // stage song with no music of its own plays one of them at random. Menus and jingles keep their own.
+    if (!stage_song) return false;
+    std::filesystem::directory_iterator any(root / "audio" / "@stages", std::filesystem::directory_options::skip_permission_denied, ec);
+    for (std::filesystem::directory_iterator end; !ec && any != end; any.increment(ec)) {
+      std::error_code item_ec;
+      if (!any->is_regular_file(item_ec) || item_ec) continue;
+      const std::string ext = any->path().extension().string();
+      if (_stricmp(ext.c_str(), ".hps") == 0 || _stricmp(ext.c_str(), ".wav") == 0 ||
+          _stricmp(ext.c_str(), ".mp3") == 0 || _stricmp(ext.c_str(), ".m4a") == 0 ||
+          _stricmp(ext.c_str(), ".flac") == 0 || _stricmp(ext.c_str(), ".ogg") == 0)
+        tracks.push_back(any->path());
+    }
+    ec.clear();
+    if (tracks.empty()) return false;
   }
   std::sort(tracks.begin(), tracks.end());
   static std::atomic<uint32_t> seed{(uint32_t)GetTickCount() ^ 0x9E3779B9u};

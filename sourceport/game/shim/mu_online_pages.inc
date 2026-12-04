@@ -538,8 +538,9 @@ static const char* pages_row_words(int option)
     if (ranked_supported || slippi_submenu) return NULL;
     switch (option) {
     /* Over the local channel (split_friends) Friends is the app's friend flow, with the app's words. */
-    /* X opens the Lobbies page (mu_lobby_page.inc) where it can: said here, the row's own line */
-    case MU_SLP_OPT_FRIENDS: return split_friends() ? "Invite a friend to play." : split_layout() ? "Play a friend by code.   X: Lobbies" : "Play a friend by code.";
+
+    /* Under the launcher (owner 12-03, one route): this row opens your own room; friends type your code or name. */
+    case MU_SLP_OPT_FRIENDS: return split_friends() ? "Invite a friend to play." : split_layout() ? "Friends join you by code or name." : "Play a friend by code.";
 #ifdef MELEE_DOUBLES
     case MU_SLP_OPT_DOUBLES: return "Play 2v2, alone or with a friend.";
 #endif

@@ -262,7 +262,20 @@ class Renderer final : public gx::Backend {
     if (!context_) throw std::runtime_error(std::string("SDL OpenGL context: ") + SDL_GetError());
 #ifndef __APPLE__
     glewExperimental = GL_TRUE;
-    if (glewInit() != GLEW_OK || !GLEW_VERSION_4_5) throw std::runtime_error("OpenGL 4.5 is required");
+    const GLenum glew_status = glewInit();
+    // SDL can create a desktop GL context through EGL. GLEW loads GL first and then
+    // reports that there is no GLX display, which this renderer does not need.
+    if ((glew_status != GLEW_OK && glew_status != GLEW_ERROR_NO_GLX_DISPLAY) || !GLEW_VERSION_4_5) {
+      const auto* version = glGetString(GL_VERSION);
+      const auto* renderer = glGetString(GL_RENDERER);
+      const auto* error = glewGetErrorString(glew_status);
+      std::string reason = "OpenGL context initialization failed (OpenGL 4.5 required)";
+      if (version) reason += std::string(", version ") + reinterpret_cast<const char*>(version);
+      if (renderer) reason += std::string(", renderer ") + reinterpret_cast<const char*>(renderer);
+      if (error) reason += std::string(", GLEW ") + reinterpret_cast<const char*>(error);
+      SDL_GL_DeleteContext(context_);
+      throw std::runtime_error(reason);
+    }
 #endif
     glGetError(); // GLEW can probe an invalid legacy enum in a core context.
     SDL_GL_SetSwapInterval(vsync ? 1 : 0);

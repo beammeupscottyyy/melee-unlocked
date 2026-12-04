@@ -8,6 +8,8 @@
 #include "slippi_spectate.h"
 #include "slippi_playback.h"
 #include "slippi_online.h"
+#include "slippi_arena.h"
+#include "slippi_net.h"
 #include "yougame_link.h"
 #include "native_practice.h"
 #include "gecko_data.h"
@@ -25,6 +27,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <cstdio>
+#include <cmath>
 #include <atomic>
 #include <cstring>
 #include <ctime>
@@ -856,6 +859,55 @@ void init() {
 void request_widescreen(bool on) { g_widescreen_request.store(on ? 1 : 0); }
 bool widescreen() { return gecko::option_widescreen; }
 void request_fod_reflections(bool on) { g_fod_reflections_request.store(on ? 1 : 0); }
+// The Static Recomp runs Slippi's original CSS codes, which do not send the
+// Source Port's hand command. Read the same cursor coordinates from the guest.
+static void poll_static_arena() {
+  if (yougame::session() || playback::enabled() || host::mod_clean_mode()) return;
+  constexpr uint32_t kOnlineMode = 0x804D6640;     // Slippi's r13-0x5060
+  constexpr uint32_t kController = 0x804D6CF0;     // mnCharSel's controlling port
+  constexpr uint32_t kCursors = 0x804A0BC0;       // mnCharSel's CSSCursorData pointers
+  uint32_t major, minor, frame;
+  host::current_scene(&major, &minor, &frame);
+  const bool direct = major == 8 && minor == 0 && online::in_online_menus() &&
+                      host::rd8(kOnlineMode) == Matchmaking::DIRECT;
+  arena::set_css_mode(direct ? Matchmaking::DIRECT : -1);
+  bool have_hand = false;
+  if (direct) {
+    const uint8_t port = host::rd8(kController);
+    const uint32_t cursor = port < 4 ? host::rd32(kCursors + 4 * port) : 0;
+    if (cursor && host::try_ptr(cursor, 0x14) && host::rd8(cursor + 4) == port) {
+      const double x = ppc::float_bits_to_double(host::rd32(cursor + 0x0C));
+      const double y = ppc::float_bits_to_double(host::rd32(cursor + 0x10));
+      if (std::abs(x) <= 100.0 && std::abs(y) <= 100.0) {
+        arena::set_css_hand(static_cast<int16_t>(x * 10), static_cast<int16_t>(y * 10));
+        arena::set_css_port(port);
+        have_hand = true;
+      }
+    }
+  }
+  if (!have_hand) {
+    arena::set_css_hand(-1, -1);   // css_hand's packed missing-hand value
+    arena::set_css_port(-1);
+  }
+  arena::tick();
+
+  // The retail Direct CSS uses these bytes to decide who opens stage select.
+  // A new Arena pairing did not go through the guest's usual Direct search.
+  static uint32_t last_pairing = 0;
+  const uint32_t pairing = online::arena_pairing();
+  if (direct && pairing != last_pairing && arena::in_room()) {
+    const auto status = online::arena_match_status();
+    if (status.direct && status.state == Matchmaking::CONNECTION_SUCCESS) {
+      constexpr uint32_t kIsWinner = 0x804D6669;    // Slippi's r13-0x5037
+      constexpr uint32_t kChoseStage = 0x804D666A;  // Slippi's r13-0x5036
+      const bool picks_stage = !arena::locks_in_itself() && online::local_player_index() == 0;
+      host::wr8(kIsWinner, picks_stage ? 0 : 1);
+      host::wr8(kChoseStage, 0);
+      last_pairing = pairing;
+    }
+  }
+}
+
 void poll_options() {
   // Everything below acts on the translated guest: the optional codes live in its code table and
   // practice matchmaking drives its scene state at console addresses. The native game keeps both
@@ -884,8 +936,10 @@ void poll_options() {
     host::log("game mode: 0x%02X", now);
   }
   native_practice::tick();
+  poll_static_arena();
 }
 void shutdown() {
+  if (!host::game_image) arena::shutdown();
   if (g_file) { uint8_t empty[1]; write_to_file(empty, 0, "close"); }
   spectate::stop();   // end_game with dolphin_closed, as Dolphin's EXI device sends when it closes
   native_practice::shutdown(); online::shutdown();

@@ -65,6 +65,7 @@ void vulkan_forget_failed_starts() {}
 #include "exi_slippi.h"
 #endif
 #include "yougame_parity.h"
+#include "yougame_link.h"
 #include "window.h"
 #include "sim_work.h"
 #include "fullscreen_state.h"
@@ -833,8 +834,11 @@ class VulkanBackend final : public Backend {
 #ifdef _WIN32
     fg_presenter_wait();
 #endif
+    const bool restore_window_size = fullscreen_state_.should_restore_window_size(
+        opts_, host::window_is_fullscreen() || fullscreen_state_.exclusive_active, yougame::embedded());
     const bool want_window = opts_.fullscreen || opts_.exclusive_fullscreen;
     if (want_window != host::window_is_fullscreen()) host::window_set_fullscreen(want_window);
+    if (restore_window_size) host::window_set_client_size(opts_.window_w, opts_.window_h);
 #ifdef _WIN32
     if (opts_.exclusive_fullscreen && !fse_supported_ && !fse_logged_) {
       fse_logged_ = true;

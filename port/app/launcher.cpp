@@ -28,6 +28,7 @@
 #include <nlohmann/json.hpp>
 #include "launcher_mod_catalog.h"
 #include "mod_scan.h"
+#include "disc_music_export.h"   // the 20XX Hack Pack's music as a music pack (launcher_mods.inl)
 #include <array>
 #include <set>
 #include <sstream>
@@ -60,6 +61,7 @@
 #include "launcher_pad.h"
 #include "launcher_melee_assets.h"
 #include "launcher_melee_look.h"
+#include "../runtime/hle/yougame_friends_room_contract.h"
 #include "launcher_skin.h"
 #include "launcher_lobby_p2p.h"
 #include "launcher_yougame.h"
@@ -325,6 +327,26 @@ bool hand_link_to_running_game(const std::string& mode, int character) {
   if (IsIconic(game)) ShowWindow(game, SW_RESTORE);
   SetForegroundWindow(game);   // this launcher was just started by the click, so Windows lets it hand the front over
   log_line("link: %s handed to the game already open (no second game)", mode.c_str());
+  return true;
+}
+bool hand_friends_room_to_running_game(bool join, const std::string& code, int seats, bool public_room) {
+  if (join && !::yougame::friends_room_contract::valid_join(code, seats)) return false;
+  HWND game = running_game_window();
+  if (!game) return false;
+  const std::string dir = active_dir() + "\\User";
+  CreateDirectoryA(dir.c_str(), nullptr);
+  const std::string tmp = dir + "\\open-request.json.tmp", path = dir + "\\open-request.json";
+  FILE* f = std::fopen(tmp.c_str(), "wb");
+  if (!f) return false;
+  if (join) std::fprintf(f, "{\"action\":\"friends-join\",\"room\":\"%s\",\"seats\":%d,\"at\":%lld}\n",
+                         code.c_str(), seats, (long long)std::time(nullptr));
+  else std::fprintf(f, "{\"action\":\"friends-create\",\"public\":%s,\"at\":%lld}\n",
+                    public_room ? "true" : "false", (long long)std::time(nullptr));
+  std::fclose(f);
+  if (!MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return false;
+  if (IsIconic(game)) ShowWindow(game, SW_RESTORE);
+  SetForegroundWindow(game);
+  log_line("Friends room: %s request handed to the game already open", join ? "join" : "create");
   return true;
 }
 
@@ -3964,7 +3986,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
   launcher::yglobby::init(hwnd, {[](int what) {
     static const char* modes[3] = {"unranked", "ranked", "doubles"};
     if (what >= 0 && what < 3) g_open_mode_args = std::string(" --open-mode ") + modes[what];
-    if (what == 6) { const int want = launcher::yglobby::take_public_want(); g_open_mode_args = want ? " --public-lobby " + std::to_string(want) : std::string(" --open-mode friends"); }
+    if (what == 6) {
+      const bool public_room = launcher::yglobby::take_public_want() != 0;
+      if (g_playing || running_game_window()) {
+        if (!hand_friends_room_to_running_game(false, {}, 4, public_room))
+          log_line("Friends room: couldn't hand Create to the game already open");
+        return;
+      }
+      g_open_mode_args = public_room ? " --create-friends-room public" : " --create-friends-room private";
+    }
+    if (what == 8) {
+      int seats = 0;
+      const std::string code = launcher::yglobby::take_join_friends_room(&seats);
+      if (code.empty()) { log_line("Friends room: Join had no validated room code"); return; }
+      if (g_playing || running_game_window()) {
+        if (!hand_friends_room_to_running_game(true, code, seats, false))
+          log_line("Friends room: couldn't hand Join to the game already open");
+        return;
+      }
+      g_open_mode_args = " --join-friends-room " + code + " " + std::to_string(seats);
+    }
     if (what == 5) { const std::string code = launcher::yglobby::take_join_lobby(); if (!code.empty()) g_open_mode_args = " --join-lobby " + code; }
     // Challenge (owner 12-01): your lobby in the game, that player invited to it.
     if (what == 7) { const std::string code = launcher::yglobby::take_challenge(); g_open_mode_args = code.empty() ? std::string(" --open-mode friends") : " --invite-code " + code; }

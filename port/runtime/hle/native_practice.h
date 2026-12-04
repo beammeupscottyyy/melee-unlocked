@@ -106,6 +106,9 @@ bool take_open_fight_a_pro();
 void submit_arena_from_friends();
 // A launcher room starts on Direct's character select, before opening its arena.
 void submit_launcher_arena();
+// Launcher Friends room handoff. The room code is a YouGame room code; seats is 2 or 4.
+void submit_launcher_friends_join(const std::string& room, int seats);
+void submit_launcher_friends_create(bool public_room);
 // The main menu's cleanup came (the online select was left, or the player is passing through): true
 // when a search the player chose to keep goes on (slippi_online.cpp skips that cleanup then).
 bool keep_search_at_menu();

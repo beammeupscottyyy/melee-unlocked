@@ -6,6 +6,12 @@ namespace gx {
 struct FullscreenState {
   bool exclusive_active = false;
 
+  template<class Options>
+  bool should_restore_window_size(const Options& requested, bool was_fullscreen, bool embedded) const {
+    return was_fullscreen && !requested.fullscreen && !requested.exclusive_fullscreen &&
+           requested.window_pinned && !embedded;
+  }
+
   template<class TryExclusive>
   bool enter_exclusive(TryExclusive attempt) {
     exclusive_active = attempt();

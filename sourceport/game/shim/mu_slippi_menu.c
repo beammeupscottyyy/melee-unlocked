@@ -1052,6 +1052,12 @@ int mu_slippi_menu_enter(int previous_mode, unsigned char* menu_kind, unsigned c
             OSReport("online menu: boot opens the main menu (no online mode asked)\n");
             return 0;
         }
+        /* Signed in nowhere (no Slippi account, YouGame not signed in) and no mode asked for: the main menu, as
+         * the console boots, rather than an Online page with nothing to play (GitHub #147). */
+        if (slp.app_state != MU_SLP_APP_LOGGED_IN && !(yg_flags & YG_ROWS_OPEN) && !yg_open && !mu_online_p2p_menus()) {
+            OSReport("online menu: boot opens the main menu (not signed in to Slippi or YouGame)\n");
+            return 0;
+        }
         *menu_kind = MENU_KIND_8;
         *hovered = (u8) mu_slippi_first_unlocked();
         if (pages() && yg_open) {

@@ -11,6 +11,9 @@ namespace {
 void put32(std::vector<uint8_t>& out, uint32_t value) {
   for (int shift = 24; shift >= 0; shift -= 8) out.push_back(uint8_t(value >> shift));
 }
+void put64(std::vector<uint8_t>& out, uint64_t value) {
+  for (int i = 7; i >= 0; --i) out.push_back(uint8_t(value >> (8 * i)));
+}
 int32_t frame_number(const uint8_t* payload) {
   const uint32_t bits = uint32_t(payload[0]) << 24 | uint32_t(payload[1]) << 16 |
                         uint32_t(payload[2]) << 8 | payload[3];
@@ -27,8 +30,8 @@ bool NativeReplayStream::begin(const std::vector<uint8_t>& start,
                              const std::vector<uint8_t>& codes) {
   std::string mod_profile = std::move(mod_profile_);   // set for the match about to start
   EventSink sink = std::move(sink_);
-  const uint32_t feature_options = feature_options_, feature_options2 = feature_options2_,
-                 feature_options3 = feature_options3_, controls = controls_;
+  const uint32_t feature_options = feature_options_, feature_options2 = feature_options2_, feature_options3 = feature_options3_;
+  const uint64_t controls = controls_;
   *this = NativeReplayStream{};
   mod_profile_ = std::move(mod_profile);
   sink_ = std::move(sink);
@@ -58,8 +61,8 @@ bool NativeReplayStream::begin_slippi(const std::vector<uint8_t>& start,
                                       const std::vector<uint8_t>& codes, int64_t start_time) {
   std::string mod_profile = std::move(mod_profile_);   // set for the match about to start
   EventSink sink = std::move(sink_);
-  const uint32_t feature_options = feature_options_, feature_options2 = feature_options2_,
-                 feature_options3 = feature_options3_, controls = controls_;
+  const uint32_t feature_options = feature_options_, feature_options2 = feature_options2_, feature_options3 = feature_options3_;
+  const uint64_t controls = controls_;
   *this = NativeReplayStream{};
   mod_profile_ = std::move(mod_profile);
   sink_ = std::move(sink);
@@ -171,7 +174,8 @@ std::vector<uint8_t> NativeReplayStream::encode() const {
     if (feature_options_) { text("muOptions"); out.push_back('l'); put32(out, feature_options_); }
     if (feature_options2_) { text("muOptions2"); out.push_back('l'); put32(out, feature_options2_); }
     if (feature_options3_) { text("muOptions3"); out.push_back('l'); put32(out, feature_options3_); }
-    if (controls_) { text("muControls"); out.push_back('l'); put32(out, controls_); }
+    if (controls_) { text("muControls"); out.push_back('l'); put32(out, uint32_t(controls_)); }
+    if (controls_ >> 32) { text("muControls64"); out.push_back('L'); put64(out, controls_); }
     out.push_back('}'); out.push_back('}');
     return out;
   }
@@ -202,7 +206,12 @@ std::vector<uint8_t> NativeReplayStream::encode() const {
   if (controls_) {
     const std::string key = "muControls";
     out.push_back('U'); out.push_back(uint8_t(key.size())); out.insert(out.end(), key.begin(), key.end());
-    out.push_back('l'); put32(out, controls_);
+    out.push_back('l'); put32(out, uint32_t(controls_));
+  }
+  if (controls_ >> 32) {
+    const std::string key = "muControls64";
+    out.push_back('U'); out.push_back(uint8_t(key.size())); out.insert(out.end(), key.begin(), key.end());
+    out.push_back('L'); put64(out, controls_);
   }
   out.push_back('}'); out.push_back('}');
   return out;

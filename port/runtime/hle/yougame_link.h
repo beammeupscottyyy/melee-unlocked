@@ -123,6 +123,9 @@ bool sign_in_escape();
 bool session();
 // The online menu's choice, before its character select: true for a YouGame row. Ignored in the app.
 void set_launcher_session(bool yougame);
+void set_friends_lobby_public(bool public_room);
+void reset_friends_lobby_visibility();
+bool friends_lobby_public();
 // YouGame's friend flow can run in this game: the Friends row holds a room and opens YouGame's friend
 // picker and the Friends lobby, and an invite's join push takes the player into the friend's room. Always
 // in the app (active()); for a game started on its own, while the local channel to a running YouGame app
@@ -443,6 +446,8 @@ bool take_doubles_fallback_close();   // the Doubles home's select leaves (once)
 // made by its host and joined from an invite. It carries the arena's own messages; each game between two (or
 // four) of its players is found in the same room (Search::arena_fighters). Any thread.
 namespace arena_room {
+// Namespaces rooms reached by player code with the same key used for room admission.
+std::string code_scope();
 // Opens it in the background: `code` empty makes a new room that this player hosts, else joins that room.
 void open(const std::string& code);
 // 0 closed, 1 opening, 2 open, -1 failed or lost (`error` says why).

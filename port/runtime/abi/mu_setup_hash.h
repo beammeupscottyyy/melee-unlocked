@@ -57,6 +57,14 @@ static inline uint64_t mu_fnv64_u32(uint64_t h, uint32_t v)
                                 (unsigned char) (v >> 8), (unsigned char) v};
     return mu_fnv64(h, b, 4);
 }
+static inline uint64_t mu_fnv64_u64(uint64_t h, uint64_t v)
+{
+    const unsigned char b[8] = {(unsigned char) (v >> 56), (unsigned char) (v >> 48),
+                                (unsigned char) (v >> 40), (unsigned char) (v >> 32),
+                                (unsigned char) (v >> 24), (unsigned char) (v >> 16),
+                                (unsigned char) (v >> 8), (unsigned char) v};
+    return mu_fnv64(h, b, 8);
+}
 /* A length, then the bytes: two fields can never run into each other. */
 static inline uint64_t mu_fnv64_bytes(uint64_t h, const void* data, size_t size)
 {

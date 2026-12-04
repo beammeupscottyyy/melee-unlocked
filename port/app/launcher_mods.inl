@@ -570,6 +570,28 @@ void request_view() {
 // supported yet" for as long as the new scan takes to read the disc again.
 std::atomic<int> g_scans_running{0};
 bool scanning() { return g_scans_running.load() > 0; }
+// The 20XX Hack Pack's own music in every mode, online too (Zion 12-03): once per installed disc, its songs that
+// differ from the standard disc go to MusicPacks/audio (host/disc_music_export.h), which the game plays everywhere.
+// Background work; a marker per disc hash keeps it to once. The player's own files there stay.
+void hackpack_music_once() {
+  const auto mods = installed();
+  const auto hp = mods.find("hackpack");
+  if (hp == mods.end() || hp->second.path.empty() || g_iso.empty() || hp->second.hash.size() < 16) return;
+  const fs::path packs = fs::u8path(g_dir) / "MusicPacks";
+  const fs::path marker = packs / (".music-from-hackpack-" + hp->second.hash.substr(0, 16));
+  std::error_code ec;
+  if (fs::exists(marker, ec)) return;
+  static std::atomic<bool> running{false};
+  if (running.exchange(true)) return;
+  std::thread([disc = hp->second.path, iso = g_iso, packs, marker] {
+    const auto r = host::disc_music::export_music(disc, iso, packs);
+    if (r.ok) {
+      std::ofstream(marker) << r.copied << " copied, " << r.kept << " kept, " << r.same << " same\n";
+      if (r.copied) set_status("hackpack", "The 20XX Hack Pack's music now plays in every mode, online too.");
+    }
+    running = false;
+  }).detach();
+}
 void scan_installed() {
   struct Running { Running() { ++g_scans_running; post_refresh(); } ~Running() { --g_scans_running; post_refresh(); } } running;
   source_port::mods::ScanOptions options;
@@ -594,6 +616,7 @@ void scan_installed() {
   source_port::mods::write_detected_json(options.mods_dir / ".cache/detected.json", found, options.source_port);
   post_refresh();
   if (g_main) InvalidateRect(g_main, nullptr, FALSE);
+  hackpack_music_once();
 }
 void rescan() { std::lock_guard<std::mutex> lock(g_install_mutex); scan_installed(); }
 // The one whole-disc mod switched On (ACE, Akaneia, an m-ex build, a code mod): the big PLAY starts it the way its Mods

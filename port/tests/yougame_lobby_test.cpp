@@ -44,6 +44,23 @@ static Session::Options opts(const std::string& me, bool hello = true, int delay
   o.input_delay = delay;
   return o;
 }
+static void sync_rules_x_for_test(Session& s) {
+  if (!s.is_host() || s.doubles()) return;
+  const auto& state = s.state();
+  const std::string host_id = state.seats[(size_t)state.host].id;
+  s.set_host_connection("test-" + host_id);
+  json participants = json::array();
+  for (const auto& seat : state.seats) if (seat.kind == Kind::Human && !seat.id.empty())
+    participants.push_back({{"id", seat.id}, {"connectionId", "test-" + seat.id}, {"localIndex", 0}});
+  s.set_room_participants(participants);
+  Session::RulesX defaults{{0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0}};
+  CHECK(s.set_rules_x(defaults));
+  for (const auto& seat : state.seats) if (seat.kind == Kind::Human && seat.id != s.state().seats[(size_t)state.host].id) {
+    json ack = {{"t", "msg"}, {"from", "test-" + seat.id},
+                {"d", {{"kind", "mu-rules-x-ack"}, {"v", 1}, {"id", seat.id}, {"rev", 1}}}};
+    s.receive(ack);
+  }
+}
 
 int main() {
   uint64_t now = 100000;
@@ -114,11 +131,109 @@ int main() {
   {
     Session s(opts("b", false));
     s.receive(state(4, 0, {seat_human(0, "a", true), seat_human(1, "b", true), seat_open(2), seat_open(3)}));
+    s.set_host_connection("conn-a");
+    s.set_room_participants(json::array({
+        {{"id", "a"}, {"connectionId", "conn-a"}, {"localIndex", 0}},
+        {{"id", "b"}, {"connectionId", "conn-b"}, {"localIndex", 0}},
+    }));
     CHECK(s.my_seat() == 1 && !s.is_host());
     CHECK(!s.set_rules(Rules{}) && !s.set_cpu(2, 3) && !s.start(0));
     CHECK(s.can_start() == StartBlock::NotHost);
     CHECK(s.pick(Pick{1, 1, 0}));               // own picks are anyone's
     CHECK(lobby_frames(s.due(now)).size() == 1);
+
+    Session::RulesX host_rules{{0xFF, 1, 2, 3, 4, 5, 6, 7, 8, 10, 0}};
+    const auto rules_msg = [&](const char* from, const char* id) {
+      json x = json::array();
+      for (uint8_t b : host_rules) x.push_back(b);
+      return json{{"t", "msg"}, {"from", from}, {"d", {{"kind", "mu-rules-x"}, {"v", Session::kRulesXProtocol},
+                                                               {"id", id}, {"rev", 1}, {"x", x}}}};
+    };
+    CHECK(s.receive(rules_msg("conn-b", "a")));   // a member cannot spoof the host in d.id
+    CHECK(s.due(now).empty());                         // no acknowledgement for forged settings
+    json malformed_from = rules_msg("conn-a", "a");
+    malformed_from["from"] = 7;
+    CHECK(s.receive(malformed_from));                 // malformed room metadata is ignored safely
+    CHECK(s.due(now).empty());                         // malformed sender metadata is ignored
+    CHECK(s.receive(rules_msg("conn-a", "b")));   // host connection must identify its host seat
+    CHECK(s.due(now).empty());                         // mismatched host-seat ID is ignored
+    CHECK(s.receive(rules_msg("conn-a", "a")));
+    auto ack = s.due(now);
+    CHECK(ack.size() == 1 && ack[0]["d"]["kind"] == "mu-rules-x-ack" && ack[0]["d"]["rev"] == 1);
+    s.set_host_connection("conn-b");                // host migration clears the old host's cached rules
+    s.receive(state(5, 1, {seat_human(0, "a", true), seat_human(1, "b", true), seat_open(2), seat_open(3)}));
+
+    const auto chat_msg = [](const char* from, const char* id) {
+      return json{{"t", "msg"}, {"from", from}, {"d", {{"kind", "mu-chat"}, {"v", 1}, {"id", id}, {"b", json::array({65})}}}};
+    };
+    CHECK(s.receive(chat_msg("conn-a", "b")));       // a room member cannot send a line as another participant
+    CHECK(s.take_chat_lines().empty());
+    CHECK(s.receive(chat_msg("conn-a", "a")));
+    const auto chat = s.take_chat_lines();
+    CHECK(chat.size() == 1 && chat[0].id == "a" && chat[0].name == "a" && chat[0].bytes[0] == 65);
+  }
+
+  // ---- item settings use a numbered host snapshot, acknowledged by every remote seat before Start ----
+  {
+    Session::Options host_opts = opts("a", false); host_opts.connection_id = "conn-a";
+    Session host(host_opts);
+    const json st = state(4, 0, {seat_human(0, "a", true), seat_human(1, "b", true), seat_open(2), seat_open(3)});
+    host.receive(st); host.set_host_connection("conn-a");
+    const json participants = json::array({
+        {{"id", "a"}, {"connectionId", "conn-a"}, {"localIndex", 0}},
+        {{"id", "b"}, {"connectionId", "conn-b"}, {"localIndex", 0}},
+    });
+    host.set_room_participants(participants);
+    Session::RulesX first{{0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0}};
+    CHECK(host.can_start() == StartBlock::RulesSync && !host.start(0));
+    CHECK(host.set_rules_x(first));
+    auto update = host.due(now);
+    CHECK(update.size() == 1 && update[0]["d"]["kind"] == "mu-rules-x" &&
+          update[0]["d"]["v"] == Session::kRulesXProtocol && update[0]["d"]["rev"] == 1);
+
+    Session::Options guest_opts = opts("b", false); guest_opts.connection_id = "conn-b";
+    Session guest(guest_opts);
+    guest.receive(st); guest.set_host_connection("conn-a"); guest.set_room_participants(participants);
+    update[0]["from"] = "conn-a";                 // Rooms adds the authenticated sender connection
+    CHECK(guest.receive(update[0]));
+    auto ack = guest.due(now);
+    CHECK(ack.size() == 1 && ack[0]["d"]["kind"] == "mu-rules-x-ack" && ack[0]["d"]["rev"] == 1);
+
+    const json forged = {{"t", "msg"}, {"from", "conn-else"},
+                         {"d", {{"kind", "mu-rules-x-ack"}, {"v", 1}, {"id", "b"}, {"rev", 1}}}};
+    host.receive(forged);
+    CHECK(host.can_start() == StartBlock::RulesSync);
+    json spoofed_id = ack[0]; spoofed_id["from"] = "conn-b"; spoofed_id["d"]["id"] = "a";
+    host.receive(spoofed_id);
+    CHECK(host.can_start() == StartBlock::RulesSync);
+
+    json accepted_ack = ack[0]; accepted_ack["from"] = "conn-b";
+    host.receive(accepted_ack);
+    CHECK(host.can_start() == StartBlock::None);
+    Session::RulesX changed{{3, 1, 2, 3, 4, 5, 6, 7, 8, 15, 0}};
+    CHECK(host.set_rules_x(changed) && host.can_start() == StartBlock::RulesSync);
+    host.receive(accepted_ack);                        // the previous revision no longer counts
+    CHECK(host.can_start() == StartBlock::RulesSync);
+    update = host.due(now + 1);
+    CHECK(update.size() == 1 && update[0]["d"]["rev"] == 2);
+    update[0]["from"] = "conn-a";
+    guest.receive(update[0]);
+    ack = guest.due(now + 1);
+    CHECK(ack.size() == 1 && ack[0]["d"]["rev"] == 2);
+    accepted_ack = ack[0]; accepted_ack["from"] = "conn-b";
+    host.receive(accepted_ack);
+    CHECK(host.can_start() == StartBlock::None && host.start(0));
+    json setup = {{"t", "yg.mu.lobby"}, {"v", 1}, {"op", "setup"}, {"rev", 4}, {"matchId", "m-rules"}, {"seed", 5},
+                  {"seats", {{{"seat", 0}, {"port", 0}, {"kind", "human"}, {"id", "a"}, {"name", "a"}, {"char", 2}, {"color", 0}, {"team", 0}},
+                             {{"seat", 1}, {"port", 1}, {"kind", "human"}, {"id", "b"}, {"name", "b"}, {"char", 2}, {"color", 0}, {"team", 0}}}},
+                  {"rules", {{"teams", false}, {"friendlyFire", false}, {"mode", "stock"}, {"stocks", 4}, {"minutes", 8}, {"pause", false}}},
+                  {"stage", 28}};
+    CHECK(guest.receive(setup));
+    Session::RulesX guest_frozen{}; int64_t guest_frozen_rev = 0;
+    CHECK(guest.rules_x_for_setup(&guest_frozen, &guest_frozen_rev) && guest_frozen == changed && guest_frozen_rev == 2);
+    Session::RulesX frozen{}; int64_t frozen_rev = 0;
+    CHECK(host.rules_x_for_setup(&frozen, &frozen_rev) && frozen == changed && frozen_rev == 2);
+    CHECK(host.can_start() == StartBlock::MatchActive && !host.set_rules_x(first));
   }
 
   // ---- revision: rules, seat and CPU picks go again on the new rev; start never does ----
@@ -140,6 +255,7 @@ int main() {
     CHECK(lobby_frames(s.due(now)).size() == 2);
     // Start on a stale rev: refused, not resent (the host presses again on the new roster).
     s.receive(state(20, 0, {seat_human(0, "a", true), seat_cpu(1, 5, true), seat_human(2, "c", true), seat_open(3)}));
+    sync_rules_x_for_test(s);
     CHECK(s.start(0));
     out = lobby_frames(s.due(now));
     CHECK(out.size() == 1 && out[0]["op"] == "start" && out[0]["rev"] == 20 && out[0]["stage"] == "random");
@@ -171,6 +287,7 @@ int main() {
     CHECK(!s.start(31));
     CHECK(known_refusal("humans_required"));
     s.receive(state(5, 0, {seat_human(0, "a", true), seat_cpu(1, 3, true), seat_human(2, "b", true), seat_open(3)}));
+    sync_rules_x_for_test(s);
     CHECK(s.can_start() == StartBlock::None);            // two humans and a CPU may start
     CHECK(!s.start(21) && !s.start(26) && !s.start(1));
     // Teams on, everyone on one team: greyed out (Rooms: teams_required).
@@ -188,6 +305,7 @@ int main() {
   {
     Session s(opts("a", false, 2));
     s.receive(state(4, 0, {seat_human(0, "a", true), seat_cpu(1, 5, true), seat_human(2, "c", true), seat_open(3)}));
+    sync_rules_x_for_test(s);
     CHECK(s.start(0));
     auto out = lobby_frames(s.due(now));
     CHECK(out.size() == 1 && out[0]["inputDelay"] == 2);
@@ -195,15 +313,15 @@ int main() {
     out = lobby_frames(s.due(now));
     CHECK(out.size() == 1 && out[0]["op"] == "start" && !out[0].count("inputDelay") && out[0]["rev"] == 4);
     CHECK(!s.input_delay_supported());
-    CHECK(s.start(0));
-    out = lobby_frames(s.due(now));
-    CHECK(out.size() == 1 && !out[0].count("inputDelay"));
+    CHECK(s.can_start() == StartBlock::MatchActive && !s.start(0));   // the fallback Start is already in flight
+    CHECK(lobby_frames(s.due(now)).empty());
   }
 
   // ---- digest_missing: hello again ----
   {
     Session s(opts("a"));
     s.receive(state(4, 0, {seat_human(0, "a", true), seat_cpu(1, 5, true), seat_human(2, "c", true), seat_open(3)}));
+    sync_rules_x_for_test(s);
     CHECK(lobby_frames(s.due(now)).size() == 1);   // the first hello
     CHECK(s.start(0));
     s.due(now);
@@ -218,6 +336,7 @@ int main() {
     const auto seats = std::vector<json>{seat_human(0, "a", true), seat_cpu(1, 5, true), seat_human(2, "c", true), seat_open(3)};
     Session host(opts("a", false));
     host.receive(state(4, 0, seats));
+    sync_rules_x_for_test(host);
     host.due(now);
     CHECK(host.stage_select(true));
     auto out = lobby_frames(host.due(now));
@@ -258,6 +377,7 @@ int main() {
     Session s(opts("a", false));
     json st = state(4, 0, {seat_human(0, "a", true), seat_human(1, "b", true), seat_open(2), seat_open(3)});
     s.receive(st);
+    sync_rules_x_for_test(s);
     CHECK(s.can_start() == StartBlock::None);         // a room before hello shows no ready at all
     st["rev"] = 5; st["seats"][0]["ready"] = true;
     s.receive(st);
@@ -443,6 +563,7 @@ int main() {
     CHECK(!s.has_setup());
     json back = st; back["rev"] = 6;                    // Rooms clears it: the lobby is open again
     s.receive(back);
+    sync_rules_x_for_test(s);
     CHECK(!s.has_setup() && s.lobby_open() && s.state().seats[1].picked && s.can_start() == StartBlock::None);
     CHECK(s.start(0));
     json next = setup; next["matchId"] = "m2"; next["rev"] = 6; next["stage"] = 31;
@@ -475,6 +596,7 @@ int main() {
     CHECK(s.has_setup() && s.setup().rules.minutes == 0 && !s.began());
     json dropped = st; dropped["rev"] = 5;             // Rooms called the match off before anyone's splash
     s.receive(dropped);
+    sync_rules_x_for_test(s);
     CHECK(!s.has_setup() && s.lobby_open() && s.can_start() == StartBlock::None);
     CHECK(s.start(0));
     json again = setup; again["matchId"] = "m2"; again["rev"] = 5;
@@ -524,6 +646,7 @@ int main() {
     json open = st; open["rev"] = 6;                   // Rooms dropped it: the select is open again
     s.receive(open);
     CHECK(s.lobby_open() && !s.has_setup());
+    if (host) sync_rules_x_for_test(s);
     CHECK(s.can_start() == (host ? StartBlock::None : StartBlock::NotHost));
   }
   // ---- the call-off survives a host who moves before frame 1, and a re-joined socket ----
@@ -559,6 +682,7 @@ int main() {
     CHECK(call_offs(g) == 0);                                    // once
     json open = st; open["rev"] = 8; open["host"] = 1;
     g.receive(open);                                             // Rooms let it go: cleared
+    sync_rules_x_for_test(g);
     CHECK(g.pending_call_off().empty() && g.lobby_open() && g.can_start() == StartBlock::None);
     json next = setup; next["matchId"] = "m2"; next["rev"] = 8;
     json frozen2 = next;
@@ -630,10 +754,11 @@ int main() {
     Session s(opts("a", false));
     Control c;
     s.receive(state(4, 0, {seat_human(0, "a", true), seat_cpu(1, 5, true), seat_human(2, "c", true), seat_open(3)}));
+    sync_rules_x_for_test(s);
     c.post([](Session& x) { x.start(0); });
     CHECK(!c.view().known);
     c.run(s);
-    CHECK(c.view().known && c.view().host && c.view().my_seat == 0 && c.view().start == StartBlock::None);
+    CHECK(c.view().known && c.view().host && c.view().my_seat == 0 && c.view().start == StartBlock::MatchActive);
     auto out = lobby_frames(s.due(now));
     CHECK(out.size() == 1 && out[0]["op"] == "start");
   }
@@ -727,6 +852,7 @@ int main() {
     std::vector<json> seats;
     for (int k = 0; k < 6; ++k) seats.push_back(seat_human(k, std::string(1, char('a' + k)), true, k < 3 ? 0 : 1));
     CHECK(s.receive(state(1, 0, seats, true)));
+    sync_rules_x_for_test(s);
     CHECK(s.can_start() == StartBlock::None);
     for (auto& j : seats) j["pick"]["team"] = 0;
     CHECK(s.receive(state(2, 0, seats, true)));

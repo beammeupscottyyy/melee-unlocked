@@ -60,6 +60,14 @@ class DiscImageReader {
     if (!find_file(name, &offset, &size) || size != expected) return false;
     return read_bytes(offset, size, out);
   }
+  // The disc's whole file table (for listing its files, disc_fst_paths.h). False when it cannot be read.
+  bool file_table(std::vector<uint8_t>* out) {
+    uint32_t ignored = 0;
+    (void) find_file("", &ignored, &ignored);   // loads the table; no name matches a control byte
+    if (fst_.empty() || !out) return false;
+    *out = fst_;
+    return true;
+  }
   bool read_dol(size_t expected, std::vector<uint8_t>& out) {
     return open() && read_bytes(dol_offset_, expected, out);
   }

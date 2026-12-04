@@ -9,6 +9,9 @@
 #include "../runtime/hle/lobby_code.h"
 #include "launcher_yglobby.h"
 #include "launcher_room.h"
+#include "launcher_room_directory.h"
+#include "launcher_identity_resolver.h"
+#include "launcher_room_sharing.h"
 #include <commctrl.h>
 #include "launcher_theme.h"
 #include "launcher_yougame.h"
@@ -149,8 +152,18 @@ struct Snapshot {   // what the worker last learned
 };
 std::mutex g_live_mx;
 Snapshot g_live_state;
+std::mutex g_public_rooms_mx;
+std::set<std::string> g_public_room_codes;
+ULONGLONG g_public_rooms_at = 0;
 std::atomic<bool> g_worker_quit{false}, g_reopened{true};
 std::thread g_worker;
+
+bool public_room_listed(const std::string& code) {
+  std::lock_guard<std::mutex> lock(g_public_rooms_mx);
+  const ULONGLONG now = GetTickCount64();
+  return launcher::room_sharing::directory_confirms_public(code, g_public_room_codes,
+      g_public_rooms_at && now >= g_public_rooms_at && now - g_public_rooms_at < 45000);
+}
 
 int queue_of(const std::string& key) {   // "<mode>:<queue>" -> 0 unranked, 1 ranked, 2 2v2
   if (key.find("team") != std::string::npos || key.find("doubles") != std::string::npos) return 2;
@@ -182,19 +195,18 @@ void parse_counts(const json& c, Data& d) {
 void parse_rooms(const json& rooms, Data& d) {
   if (!rooms.is_array()) return;
   d.rooms.clear();
-  for (const auto& r : rooms) {
-    if (!r.is_object() || str(r, "code").empty()) continue;
-    Room x; x.code = wide(str(r, "code"));
-    if (str(r, "mode") != "mu-launcher") continue;
-    x.name = wide(str(r, "name")); if (x.name.empty()) x.name = L"Room " + x.code;
-    x.host = wide(str(r, "host")); x.rules = wide(str(r, "rules"));
-    const std::string mode = str(r, "mode"); x.size = num(r, "size", 2); x.players = num(r, "players", 1);
-    x.mode = mode.find("team") != std::string::npos ? 1 : (x.size > 2 && mode.find("single") == std::string::npos) ? 2 : 0;
-    x.in_game = str(r, "state") == "in_game"; x.viewers = num(r, "viewers"); x.build = build_of(r);
-    const std::string code = str(r, "code");
-    if (code.size() == 12 && code[0] == 'm' && code[1] >= '0' && code[1] <= '3') x.build = code[1]-'0';
+  std::set<std::string> public_codes;
+  for (const auto& entry : launcher::room_directory::parse(rooms)) {
+    Room x; x.code = wide(entry.code);
+    x.name = wide(entry.name); if (x.name.empty()) x.name = L"Friends room";
+    x.host = wide(entry.host); x.rules = wide(entry.rules); x.native_mode = wide(entry.mode);
+    x.size = entry.size; x.players = entry.players; x.supported = entry.supported;
+    x.mode = entry.kind == launcher::room_directory::Kind::Teams ? 1 :
+             entry.kind == launcher::room_directory::Kind::FreeForAll ? 2 : 0;
     d.rooms.push_back(x);
+    public_codes.insert(entry.code);
   }
+  { std::lock_guard<std::mutex> lock(g_public_rooms_mx); g_public_room_codes = std::move(public_codes); g_public_rooms_at = GetTickCount64(); }
   d.known = true;
 }
 // ---------------------------------------------------------------------------------------------- mains
@@ -208,13 +220,57 @@ std::map<std::string, int> g_seen_mains;   // lower-case name or code -> last ch
 std::map<std::string, int> g_playing;      // username -> the character they are playing now (playing:<user>, fresh only)
 std::map<std::string, std::string> g_name_codes;   // folded username -> their YouGame code (code:<user>, resolve_name)
 std::map<std::string, std::string> g_searching;    // username -> "Ranked" etc. while they search (search:<user>, fresh only)
-// Owner 12-01: the join box takes "the username of the host or anyone in the lobby". lobby:<user> = [the lobby's host
-// code, unix seconds], fresh for 3 minutes, written by each player's own launcher from its game's lobby-now.json.
+// The public player world has no access control. lobby:<user> is accepted only for a room confirmed by a fresh
+// YouGame public-room listing; legacy entries without the public marker are ignored.
 std::map<std::string, std::string> g_member_lobby;  // folded username -> the host code of the lobby they are in
+std::map<std::string, int> g_member_lobby_size;     // folded username -> the room's native Friends capacity
+std::map<std::string, std::string> g_member_lobby_mode; // folded username -> the room mode
 std::string lobby_now_host();                       // this PC's game: the host code of its open lobby, "" when none
+int lobby_now_size();
+std::string lobby_now_mode();
+bool lobby_now_public(const std::string& code);
+int room_member_join_seats(const std::string& code) {
+  std::lock_guard<std::mutex> lock(g_mains_mx);
+  for (const auto& entry : g_member_lobby)
+    if (entry.second == code) {
+      const auto size = g_member_lobby_size.find(entry.first);
+      const auto mode = g_member_lobby_mode.find(entry.first);
+      if (size != g_member_lobby_size.end() && mode != g_member_lobby_mode.end() &&
+          ::yougame::friends_room_contract::declared_mode(mode->second))
+        return ::yougame::friends_room_contract::launcher_join_seats(mode->second, size->second);
+    }
+  return 0;
+}
+std::string g_my_username;              // YouGame's username for you ("friend": "you")
+void add_shared_room_members(Data& data) {
+  std::lock_guard<std::mutex> lock(g_mains_mx);
+  std::map<std::string, std::wstring> names;
+  for (const auto& player : data.players) {
+    std::string username;
+    for (wchar_t c : player.code) username += c < 128 ? (char)c : '?';
+    if (!username.empty()) names[lobby_code::fold(username)] = player.name.empty() ? player.code : player.name;
+  }
+  if (!g_my_username.empty() && data.me_known && !data.me.name.empty()) names[lobby_code::fold(g_my_username)] = data.me.name;
+  for (auto& room : data.rooms) {
+    std::string code;
+    for (wchar_t c : room.code) code += c < 128 ? (char)c : '?';
+    const std::string folded_code = lobby_code::fold(code);
+    std::set<std::string> seen;
+    room.member_names.clear();
+    if (!room.host.empty()) {
+      std::string host;
+      for (wchar_t c : room.host) host += c < 128 ? (char)c : '?';
+      if (!host.empty()) { room.member_names.push_back(room.host); seen.insert(lobby_code::fold(host)); }
+    }
+    for (const auto& member : g_member_lobby) {
+      if (lobby_code::fold(member.second) != folded_code || !seen.insert(member.first).second) continue;
+      const auto name = names.find(member.first);
+      room.member_names.push_back(name == names.end() ? std::wstring(member.first.begin(), member.first.end()) : name->second);
+    }
+  }
+}
 std::function<int()> g_playing_probe;      // set_playing_probe
 int g_playing_mine = -1;                   // what this launcher last shared (-1 nothing)
-std::string g_my_username;              // YouGame's username for you ("friend": "you")
 std::atomic<bool> g_mains_busy{false}, g_mains_dirty{true};
 std::atomic<ULONGLONG> g_mains_next{0};
 void note_my_username(const std::string& u) { if (u.empty()) return; std::lock_guard<std::mutex> lock(g_mains_mx); if (g_my_username != u) { g_my_username = u; g_mains_dirty = true; } }
@@ -338,31 +394,38 @@ bool visit_mains_world(bool staging, const std::string& version) {
         }
         std::lock_guard<std::mutex> lock(g_mains_mx); g_searching = std::move(found);
       }
-      // In a lobby now: lobby:<user> = [host code, unix seconds] (resolve_name: any member's name finds the lobby).
+      // Public room only: [Friends room code, unix seconds, native seat count, mode, true].
       {
         const long long unix_s = (long long)std::time(nullptr);
         std::map<std::string, std::string> in;
+        std::map<std::string, int> seats;
+        std::map<std::string, std::string> modes;
         if (st.is_object()) for (auto e = st.begin(); e != st.end(); ++e) {
-          if (e.key().rfind("lobby:", 0) != 0 || !e.value().is_array() || e.value().size() < 2) continue;
-          if (!e.value()[0].is_string() || !e.value()[1].is_number_integer()) continue;
-          const long long at = e.value()[1].get<long long>();
-          const std::string host = e.value()[0].get<std::string>();
-          if (!host.empty() && unix_s - at < 180 && at - unix_s < 60) in[lobby_code::fold(e.key().substr(6))] = host;
+          if (e.key().rfind("lobby:", 0) != 0) continue;
+          launcher::room_sharing::Room shared;
+          if (!launcher::room_sharing::parse_entry(e.value(), unix_s, &shared) || !public_room_listed(shared.code)) continue;
+          const std::string user = lobby_code::fold(e.key().substr(6));
+          in[user] = shared.code;
+          seats[user] = shared.size;
+          modes[user] = shared.mode;
         }
         if (!me.empty()) {
-          const std::string host = lobby_now_host(), key = "lobby:" + me;
-          const json want = host.empty() ? json::array() : json::array({host, unix_s});
+          const std::string room = lobby_now_host(), key = "lobby:" + me;
+          const int size = lobby_now_size();
+          const std::string mode = lobby_now_mode();
+          const json want = launcher::room_sharing::make_entry(!room.empty(), lobby_now_public(room), room, unix_s, size, mode);
           const json have = st.is_object() && st.count(key) ? st[key] : json();
           const bool stale = have.is_array() && have.size() >= 2 && have[1].is_number_integer() && unix_s - have[1].get<long long>() > 60;
-          const bool same = have.is_array() && !have.empty() && !want.empty() && have[0] == want[0];
-          if (host.empty() ? have.is_array() && !have.empty() : !same || stale) {
+          const bool same = have.is_array() && have.size() >= 5 && !want.empty() && have[0] == want[0] && have[2] == want[2] && have[3] == want[3] && have[4] == true;
+          if (want.empty() ? have.is_array() && !have.empty() : !same || stale) {
             const std::string out = json{{"t", "set"}, {"d", {{key, want}}}, {"id", 6}}.dump();
             if (WinHttpWebSocketSend(ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (PVOID)out.data(), (DWORD)out.size()) == NO_ERROR)
               for (int i = 0; i < 20 && receive(msg); ++i) { const json m = json::parse(msg, nullptr, false); if (m.is_object() && m.value("t", std::string()) == "ack") break; }
           }
-          if (host.empty()) in.erase(lobby_code::fold(me)); else in[lobby_code::fold(me)] = host;
+          if (want.empty()) { in.erase(lobby_code::fold(me)); seats.erase(lobby_code::fold(me)); modes.erase(lobby_code::fold(me)); }
+          else { in[lobby_code::fold(me)] = room; seats[lobby_code::fold(me)] = size; modes[lobby_code::fold(me)] = mode; }
         }
-        std::lock_guard<std::mutex> lock(g_mains_mx); g_member_lobby = std::move(in);
+        std::lock_guard<std::mutex> lock(g_mains_mx); g_member_lobby = std::move(in); g_member_lobby_size = std::move(seats); g_member_lobby_mode = std::move(modes);
       }
       // Signed in through the app, the list's own row may carry no username: the account's code is the same key,
       // so your last character still reaches everyone's list (it was never written then).
@@ -431,7 +494,52 @@ std::string lobby_now_host() {
   const json j = f ? json::parse(f, nullptr, false) : json();
   return j.is_object() && j.value("active", false) ? j.value("code", std::string()) : std::string();
 }
+int lobby_now_size() {
+  std::wstring file; { std::lock_guard<std::mutex> lk(g_board_mx); file = g_board_file; }
+  const size_t slash = file.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) return 0;
+  const std::filesystem::path path(file.substr(0, slash + 1) + L"lobby-now.json");
+  std::error_code ec;
+  const auto age = std::filesystem::file_time_type::clock::now() - std::filesystem::last_write_time(path, ec);
+  if (ec || age > std::chrono::seconds(10)) return 0;
+  std::ifstream f(path);
+  const json j = f ? json::parse(f, nullptr, false) : json();
+  const int size = j.is_object() && j.value("active", false) ? j.value("size", 0) : 0;
+  return ::yougame::friends_room_contract::valid_seats(size) ? size : 0;
+}
+std::string lobby_now_mode() {
+  std::wstring file; { std::lock_guard<std::mutex> lk(g_board_mx); file = g_board_file; }
+  const size_t slash = file.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) return {};
+  const std::filesystem::path path(file.substr(0, slash + 1) + L"lobby-now.json");
+  std::error_code ec;
+  const auto age = std::filesystem::file_time_type::clock::now() - std::filesystem::last_write_time(path, ec);
+  if (ec || age > std::chrono::seconds(10)) return {};
+  std::ifstream f(path);
+  const json j = f ? json::parse(f, nullptr, false) : json();
+  if (!j.is_object() || !j.value("active", false)) return {};
+  const std::string native_mode = j.value("native_mode", std::string());
+  if (::yougame::friends_room_contract::declared_mode(native_mode)) return native_mode;
+  // Older game builds wrote the display mode only. Preserve their ordinary Friends room sharing.
+  const std::string display_mode = j.value("mode", std::string());
+  return display_mode == "singles" ? display_mode : std::string();
+}
+bool lobby_now_public(const std::string& code) {
+  if (!public_room_listed(code)) return false;
+  std::wstring file; { std::lock_guard<std::mutex> lk(g_board_mx); file = g_board_file; }
+  const size_t slash = file.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) return false;
+  const std::filesystem::path path(file.substr(0, slash + 1) + L"lobby-now.json");
+  std::error_code ec;
+  const auto age = std::filesystem::file_time_type::clock::now() - std::filesystem::last_write_time(path, ec);
+  if (ec || age > std::chrono::seconds(10)) return false;
+  std::ifstream f(path);
+  const json j = f ? json::parse(f, nullptr, false) : json();
+  return launcher::room_snapshot::bool_value(j, "active") && launcher::room_snapshot::bool_value(j, "public");
+}
 std::string g_join_lobby;          // the board lobby Join was pressed on (the host's code)
+std::string g_join_friends_room;
+int g_join_friends_players = 0;
 std::vector<Room> g_board;          // the last read
 ULONGLONG g_board_next = 0;
 std::string board_room() {          // slippi::arena::arena_by_code_room("MU#PUBLIC")
@@ -530,9 +638,8 @@ void merge_board(Data& d, const std::string& version) {
   }
   std::lock_guard<std::mutex> lk(g_board_mx);
   if (g_board.empty()) return;
-  d.rooms.erase(std::remove_if(d.rooms.begin(), d.rooms.end(), [](const Room& r) { return r.host.empty() && r.name.rfind(L"Room ", 0) == 0; }), d.rooms.end());
-  d.rooms.insert(d.rooms.begin(), g_board.begin(), g_board.end());
-  // Who hosts one (owner 11-29: "show me In a party instead of in a match", with ask to join): their row says it.
+  // The old Slippi Arena board remains available to Slippi's own menu. The YouGame Friends list only shows
+  // YouGame's native public room directory.
   auto low = [](std::wstring s) { for (auto& c : s) c = (wchar_t)towlower(c); return s; };
   for (Player& p : d.players)
     for (const Room& b : g_board)
@@ -900,6 +1007,7 @@ void work(std::string version) {
     if (now < next_round) continue;
     next_round = now + kEvery;
     Snapshot l; { std::lock_guard<std::mutex> lock(g_live_mx); l = g_live_state; }
+    const auto acc = launcher::yougame::account();
     const bool rank_wanted = !l.rank_known;
     trace("round: start");
     // 1. the public lobby read
@@ -913,14 +1021,16 @@ void work(std::string version) {
       const json c = st == 200 ? json::parse(body, nullptr, false) : json();
       if (c.is_object()) {
         parse_counts(c, l.data); l.data.known = true; l.lobby = SRC_OK;
-        std::string rb; const int rs = https_get(host, base + L"rooms", &rb);
+        std::string rb;
+        int rs = acc.signed_in ? launcher::yougame::site_get(std::string("/api/games/") + kSlug + "/social?part=rooms", &rb)
+                               : https_get(host, base + L"rooms", &rb);
+        if (rs != 200 && acc.signed_in) rs = https_get(host, base + L"rooms", &rb);
         trace("round: public rooms status %d", rs);
         if (const json r = rs == 200 ? json::parse(rb, nullptr, false) : json(); r.is_object()) parse_rooms(r.value("rooms", json()), l.data);
       } else { l.lobby = st == 0 ? SRC_OFFLINE : SRC_NOT_YET; next_lobby = now + kBackoff; }
     }
     // 2. you, your rank and your friends, with the launcher's own sign-in
     trace("round: account?");
-    const auto acc = launcher::yougame::account();
     trace("round: account signed in %d app %d", acc.signed_in, acc.app);
     if (acc.signed_in) {
       l.data.me_known = true; l.data.me.name = wide(acc.name); l.data.me.code = wide(acc.code);
@@ -998,8 +1108,9 @@ void work(std::string version) {
     }
     merge_board(l.data, version);
     trace("round: publish lobby %d", l.lobby);
-    publish(l);
     maybe_visit_mains(staging, version);
+    add_shared_room_members(l.data);
+    publish(l);
     if (fetch_pictures(l.data.players, 8)) publish(l);   // pictures that just loaded
   }
 }
@@ -1022,7 +1133,7 @@ bool g_tracking = false;
 
 enum Act { A_TAB_ONLINE, A_TAB_FRIENDS, A_ELO, A_LIVE_WATCH, A_PLAY, A_TAB_ROOMS, A_TAB_LIVE, A_FILTER,
            A_PUBLIC, A_PRIVATE, A_CREATE, A_CODE_JOIN, A_ROOM, A_LIVE_ROW, A_PLAYER_WATCH, A_MY_MAIN, A_SIGN_IN,
-           A_ROOM_START, A_ROOM_INVITE, A_ROOM_LEAVE, A_ROOM_COPY };
+           A_ROOM_START, A_ROOM_INVITE, A_ROOM_LEAVE, A_ROOM_COPY, A_GAME_ROOM_COPY };
 struct Hit { RECT r; int act, arg; };
 std::vector<Hit> g_hits;
 
@@ -1408,6 +1519,19 @@ void place_code(RECT r) {
   if (!IsWindowVisible(g_code)) ShowWindow(g_code, SW_SHOWNA);
 }
 
+std::wstring lobby_rules_label(const std::string& raw) {
+  const json rules = json::parse(raw, nullptr, false);
+  if (!rules.is_object()) return {};
+  std::wstring out;
+  auto add = [&](const std::wstring& part) { if (!part.empty()) out += (out.empty() ? L"" : L" \u00B7 ") + part; };
+  if (rules.value("squad", false)) add(L"Squad Strike");
+  else add(rules.value("teams", false) ? L"Teams" : L"Singles");
+  if (rules.value("mode", std::string()) == "time") add(std::to_wstring(rules.value("minutes", 0)) + L" min");
+  else if (rules.count("stocks")) add(std::to_wstring(rules.value("stocks", 0)) + L" stocks");
+  add(std::wstring(L"Friendly fire ") + (rules.value("friendlyFire", false) ? L"on" : L"off"));
+  if (rules.count("pause")) add(std::wstring(L"pause ") + (rules.value("pause", false) ? L"on" : L"off"));
+  return out;
+}
 void rooms_panel(HDC dc, const Data& d, RECT p) {
   frame(dc, p, C_PANEL, C_SEP, 10);
   const int x0 = p.left + S(14), x1 = p.right - S(14);
@@ -1415,9 +1539,9 @@ void rooms_panel(HDC dc, const Data& d, RECT p) {
   if (!room.code.empty() || !room.error.empty()) {
     if (g_code) ShowWindow(g_code, SW_HIDE);
     int y = p.top + S(14);
-    text(dc, wide(room.name.empty() ? "Room" : room.name), rc(x0, y, x1-x0, S(26)), g_f.bold, C_TEXT);
+    text(dc, wide(room.name.empty() ? "Friends room" : room.name), rc(x0, y, x1-x0, S(26)), g_f.bold, C_TEXT);
     y += S(32);
-    text(dc, wide(std::string(launcher::room::variant_name(room.variant)) + "  " + room.code),
+    text(dc, wide(std::string("Friends room  ") + room.code),
          rc(x0, y, x1-x0, S(24)), g_f.body, C_DIM);
     y += S(36);
     for (const auto& member : room.members) {
@@ -1442,7 +1566,7 @@ void rooms_panel(HDC dc, const Data& d, RECT p) {
     return;
   }
   int x = x0; const int ty = p.top + S(10);
-  const std::wstring tabs[2] = {L"Public rooms" + (d.known ? L" " + std::to_wstring(d.rooms.size()) : L""), L"Live games" + (d.known ? L" " + std::to_wstring(d.live.size()) : L"")};
+  const std::wstring tabs[2] = {L"Friends rooms" + (d.known ? L" " + std::to_wstring(d.rooms.size()) : L""), L"Live games" + (d.known ? L" " + std::to_wstring(d.live.size()) : L"")};
   for (int i = 0; i < 2; ++i) {
     const int iw = i == 1 ? width_of(dc, g_f.icon_small, kEye) + S(7) : 0, w = iw + width_of(dc, g_f.bold, tabs[i]);
     const COLORREF c = g_rooms_tab == i ? RGB(255, 255, 255) : C_DIM;
@@ -1455,8 +1579,7 @@ void rooms_panel(HDC dc, const Data& d, RECT p) {
   if (g_rooms_tab == 0) {
     // Standard \u00B7 [Room code  Join] \u00B7 [Public][Private], then Create room
     x = x0;
-    text(dc, kRules, rc(x, y, S(16), S(30)), g_f.icon_small, C_DIM); x += S(20);
-    text(dc, L"Standard", rc(x, y, S(60), S(30)), g_f.body, C_DIM); x += width_of(dc, g_f.body, L"Standard") + S(12);
+    text(dc, L"Friends", rc(x, y, S(56), S(30)), g_f.body, C_DIM); x += S(64);
     const int segW = S(178), codeW = std::max(S(150), x1 - segW - S(10) - x);
     RECT box = rc(x, y, codeW, S(30)); frame(dc, box, C_FIELD, C_FIELD_BORDER, 7);
     RECT join = rc(box.right - S(4) - S(44), y + S(4), S(44), S(22)); button(dc, join, L"Join", false, A_CODE_JOIN);
@@ -1464,16 +1587,41 @@ void rooms_panel(HDC dc, const Data& d, RECT p) {
     RECT pub = rc(x1 - segW, y, (segW - S(6)) / 2, S(30)), pri = rc(pub.right + S(6), y, (segW - S(6)) / 2, S(30));
     button(dc, pub, L"Public", g_public, A_PUBLIC); button(dc, pri, L"Private", !g_public, A_PRIVATE, 0, kLock);
     y += S(38);
-    // Your lobby in the game, on top (owner 12-01: the same lobby, the same info, in the launcher and the game).
-    if (const GameLobby lobby = game_lobby(); lobby.active) {
-      std::wstring who;
-      for (const auto& m : lobby.members) who += (who.empty() ? L"" : L", ") + wide(m);
-      text(dc, wide(lobby.name) + L" \u00B7 Code " + wide(lobby.short_code), rc(x0, y, x1 - x0, S(20)), g_f.bold, C_OK);
-      text(dc, who + (lobby.inviting.empty() ? L"" : L" \u00B7 Inviting " + wide(lobby.inviting)) +
-                   (lobby.status.empty() ? L"" : L" \u00B7 " + wide(lobby.status)),
-           rc(x0, y + S(20), x1 - x0, S(18)), g_f.sm, C_DIM);
-      y += S(44);
-      fill(dc, rc(x0, y - S(4), x1 - x0, 1), C_SEP);
+    // Your room in the game, on top (owner 12-01: the same lobby, the same info, in the launcher and the game), as a
+    // room row in the list's own columns (owner 12-03: it looked "so much worse and not native like the public room").
+    const GameLobby lobby = game_lobby();
+    const std::wstring own_code = lobby.active ? wide(lobby.code) : std::wstring();
+    if (lobby.active) {
+      const int h = S(48), cy = y + h / 2;
+      const int bx = x1 - S(60), sx = bx - S(8) - S(6) - S(66), mx = sx - S(8) - S(56), nx = x0 + S(56) + S(8);
+      fill(dc, rc(x0 - S(4), y + S(2), x1 - x0 + S(8), h - S(4)), C_FIELD);
+      int ix = x0;
+      for (const auto& m : lobby.members) {
+        if (ix > x0 + S(42)) break;
+        const std::wstring letter = m.name.empty() ? L"?" : std::wstring(1, (wchar_t)std::toupper((unsigned char)m.name[0]));
+        chip(dc, rc(ix, cy - S(8), S(14), S(16)), letter, C_CHIP, C_CHIP_TEXT, g_f.tiny);
+        ix += S(15);
+      }
+      text(dc, lobby.name.empty() ? std::wstring(L"Your room") : wide(lobby.name), RECT{nx, cy - S(17), mx - S(8), cy}, g_f.bold, C_TEXT);
+      std::vector<Run> sub;
+      if (!lobby.host.empty()) sub.push_back({wide(lobby.host), g_f.sm, C_DIM});
+      if (!own_code.empty()) { sub.push_back({lobby.host.empty() ? L"Code " : L" \u00B7 Code ", g_f.sm, C_DIM}); sub.push_back({own_code, g_f.sm, C_TEXT}); }
+      if (!lobby.inviting.empty()) sub.push_back({L" \u00B7 Inviting " + wide(lobby.inviting), g_f.sm, C_DIM});
+      runs(dc, sub, nx, cy + S(1), S(16), mx - S(8));
+      const wchar_t* mode = lobby.native_mode == "squad" || lobby.mode == "squad" ? L"Squad Strike" : lobby.mode == "teams" ? L"Teams" : L"Friends";
+      const int mw = chip_w(dc, mode, g_f.tiny); chip(dc, rc(mx + (S(56) - mw) / 2, cy - S(17), mw, S(17)), mode, C_CHIP, C_CHIP_TEXT, g_f.tiny);
+      std::wstring short_rules;   // the column fits a word or two, as the public rows' "Standard"
+      if (const auto rules = nlohmann::json::parse(lobby.rules, nullptr, false); rules.is_object())
+        short_rules = rules.value("mode", std::string()) == "time" ? std::to_wstring(rules.value("minutes", 0)) + L" min"
+                    : rules.count("stocks") ? std::to_wstring(rules.value("stocks", 0)) + L" stocks" : std::wstring();
+      text(dc, short_rules, rc(mx - S(4), cy + S(2), S(64), S(15)), g_f.sm, C_DIM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+      text(dc, lobby.in_match ? L"In game" : L"Your room", rc(sx, cy - S(17), S(66), S(16)), g_f.body, lobby.in_match ? C_AMBER : C_OK);
+      if (lobby.capacity > 0)
+        text(dc, std::to_wstring(lobby.members.size()) + L"/" + std::to_wstring(lobby.capacity) + L" players", rc(sx, cy + S(1), S(70), S(15)), g_f.sm, C_DIM);
+      if (!own_code.empty()) button(dc, rc(bx, cy - S(13), S(60), S(26)), L"Share", true, A_GAME_ROOM_COPY);
+      y += h;
+      fill(dc, rc(x0, y - S(1), x1 - x0, 1), C_SEP);
+      y += S(6);
     }
     button(dc, rc(x0, y, S(108), S(30)), L"Create room", true, A_CREATE);
     y += S(40);
@@ -1489,27 +1637,31 @@ void rooms_panel(HDC dc, const Data& d, RECT p) {
       const Room& r = d.rooms[i]; const int h = S(48);
       if (y + h > p.bottom - S(8)) break;
       ++sc.fit;
+      if (!own_code.empty() && r.code == own_code) continue;   // your room is the row above
       if (i > sc.skip) fill(dc, rc(x0, y, x1 - x0, 1), C_SEP);
       const int cy = y + h / 2;
       // columns: characters 56 | name 1fr | mode 56 | status 66 | button 60
       const int bx = x1 - S(60), sx = bx - S(8) - S(6) - S(66), mx = sx - S(8) - S(56), nx = x0 + S(56) + S(8);
       int ix = x0; for (int c : r.members) { stock(dc, c, ix, cy - S(7), 14); ix += S(14); }
       text(dc, r.name, RECT{nx, cy - S(17), mx - S(8), cy}, g_f.bold, C_TEXT);
-      std::vector<Run> sub = {{r.host, g_f.sm, C_DIM}};
-      {   // its short code, the same as the game's Lobbies page shows (owner 12-01: "visible lobby code")
+      std::vector<Run> sub;
+      if (!r.host.empty()) sub.push_back({r.host, g_f.sm, C_DIM});
+      {   // The full room code is needed by the native Friends join path.
         std::string narrow; for (wchar_t w : r.code) narrow += w < 128 ? (char)w : '?';
-        const std::string s3 = lobby_code::short_code(narrow);
-        if (!s3.empty()) { sub.push_back({L" \u00B7 Code ", g_f.sm, C_DIM}); sub.push_back({std::wstring(s3.begin(), s3.end()), g_f.sm, C_TEXT}); }
+        if (!narrow.empty()) { sub.push_back({r.host.empty() ? L"Code " : L" \u00B7 Code ", g_f.sm, C_DIM}); sub.push_back({std::wstring(narrow.begin(), narrow.end()), g_f.sm, C_TEXT}); }
       }
       if (r.build) { sub.push_back({L" \u00B7 ", g_f.sm, C_DIM}); sub.push_back({kBuildName[r.build], g_f.sm, kBuildColor[r.build]}); }
       runs(dc, sub, nx, cy + S(1), S(16), mx - S(8));
-      const wchar_t* mode = r.mode == 0 ? L"1v1" : r.mode == 1 ? L"Teams" : L"FFA";
+      const wchar_t* mode = !r.supported ? L"Unsupported" : r.native_mode == L"squad" ? L"Squad Strike" :
+                            r.mode == 0 ? (r.size > 2 ? L"Friends" : L"Singles") :
+                            r.mode == 1 ? L"Teams" : L"FFA";
       const int mw = chip_w(dc, mode, g_f.tiny); chip(dc, rc(mx + (S(56) - mw) / 2, cy - S(17), mw, S(17)), mode, C_CHIP, C_CHIP_TEXT, g_f.tiny);
       text(dc, r.rules, rc(mx - S(4), cy + S(2), S(64), S(15)), g_f.sm, C_DIM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-      text(dc, r.in_game ? L"In game" : L"Waiting", rc(sx, cy - S(17), S(66), S(16)), g_f.body, r.in_game ? C_AMBER : C_OK);
+      text(dc, r.supported ? L"Open seat" : L"Unsupported", rc(sx, cy - S(17), S(66), S(16)), g_f.body, r.supported ? C_OK : C_AMBER);
       text(dc, r.in_game ? std::to_wstring(r.viewers) + L" watching" : std::to_wstring(r.players) + L"/" + std::to_wstring(r.size) + L" players", rc(sx, cy + S(1), S(70), S(15)), g_f.sm, C_DIM);
       RECT b = rc(bx, cy - S(13), S(60), S(26));
-      if (r.in_game) button(dc, b, L"Watch", false, A_ROOM, i, nullptr, true);
+      if (!r.supported) { frame(dc, b, C_BTN, C_BTN_BORDER, 7); text(dc, L"Unsupported", b, g_f.btn, C_FAINT, DT_CENTER | DT_VCENTER | DT_SINGLELINE); }
+      else if (r.in_game) button(dc, b, L"Watch", false, A_ROOM, i, nullptr, true);
       else if (r.players >= r.size) { frame(dc, b, C_BTN, C_BTN_BORDER, 7); text(dc, L"Full", b, g_f.btn, C_FAINT, DT_CENTER | DT_VCENTER | DT_SINGLELINE); }
       else button(dc, b, L"Join", true, A_ROOM, i);
       y += h;
@@ -1635,38 +1787,35 @@ void act(int a, int arg) {
       }
       return;
     }
+    case A_GAME_ROOM_COPY: {   // your game room's code, for a friend to type in Join
+      const GameLobby lobby = game_lobby();
+      const std::wstring value = wide(lobby.short_code.empty() ? lobby.code : lobby.short_code);
+      if (value.empty()) { toast(L"Your room has no code yet."); return; }
+      bool copied = false;
+      if (OpenClipboard(g_window)) {
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (value.size()+1)*sizeof(wchar_t));
+        if (memory) { void* data = GlobalLock(memory); memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));
+          GlobalUnlock(memory); EmptyClipboard(); copied = SetClipboardData(CF_UNICODETEXT,memory) != nullptr; if (!copied) GlobalFree(memory); }
+        CloseClipboard();
+      }
+      toast(copied ? L"Room code copied. Your friend types it in Join." : L"Could not copy the room code.");
+      return;
+    }
     case A_CREATE:
       if (repeat_press()) return;
       create_room(g_public); return;
-    case A_CODE_JOIN: case A_ROOM: {   // YouGame's own invite link: YouGame starts the game into that room
+    case A_CODE_JOIN: case A_ROOM: {
       std::wstring code;
-      if (a == A_ROOM && arg >= 0 && arg < (int)d.rooms.size()) code = d.rooms[arg].code;
-      // A lobby from the board (its code is the host's, NAME#123): the game goes to it, as its Lobbies page does.
-      if (a == A_ROOM && code.find(L'#') != std::wstring::npos) {
-        if (repeat_press()) return;
-        { std::lock_guard<std::mutex> lk(g_board_mx); g_join_lobby = std::string(code.begin(), code.end()); }
-        if (g_cb.play) g_cb.play(5);
-        toast(L"Starting the game..."); return;
+      int seats = 0;
+      if (a == A_ROOM && arg >= 0 && arg < (int)d.rooms.size()) {
+        const Room& selected = d.rooms[arg];
+        if (!selected.supported) { toast(L"This Friends room uses a seat layout this build cannot join yet."); return; }
+        code = selected.code;
+        seats = ::yougame::friends_room_contract::launcher_join_seats(narrow_ascii(selected.native_mode), selected.size);
       }
-      if (a == A_CODE_JOIN && g_code) { wchar_t b[32] = {}; GetWindowTextW(g_code, b, 31); code = b; }
-      if (code.empty()) { toast(L"Type a lobby code, a player code or a name first."); return; }
-      if (a == A_CODE_JOIN) {
-        // A lobby's 3-letter code, its creator's name, a friend's name or their player code (owner 12-01): that
-        // player's lobby, as Join on the board does.
-        std::string typed; for (wchar_t w : code) typed += w < 128 ? (char)w : '?';
-        const std::string host = resolve_name(typed);
-        if (!host.empty()) {
-          if (repeat_press()) return;
-          { std::lock_guard<std::mutex> lk(g_board_mx); g_join_lobby = host; }
-          if (g_cb.play) g_cb.play(5);
-          toast(L"Starting the game..."); return;
-        }
-        if (typed.size() <= 5) { toast(L"No lobby or player called " + code + L"."); return; }
-      }
-      code = room_code(code);
-      if (code.empty()) { toast(L"A room code is 6 to 12 letters or numbers."); return; }
-      if (repeat_press()) return;
-      join(code); return;
+      if (a == A_CODE_JOIN && g_code) { wchar_t b[80] = {}; GetWindowTextW(g_code, b, 79); code = b; }
+      if (code.empty()) { toast(L"Type a Friends room code or the username of someone in that room."); return; }
+      join(code, seats); return;
     }
     case A_LIVE_WATCH: case A_LIVE_ROW: {   // YouGame's own watch page for that match
       if (repeat_press()) return;
@@ -1735,6 +1884,72 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(w, m, wp, lp);
 }
 
+std::vector<launcher::identity_resolver::Person> known_players() {
+  Data snapshot;
+  { std::lock_guard<std::mutex> lock(g_live_mx); snapshot = g_live_state.data; }
+  std::map<std::string, std::string> codes, rooms;
+  std::map<std::string, int> sizes;
+  std::string me;
+  {
+    std::lock_guard<std::mutex> lock(g_mains_mx);
+    codes = g_name_codes;
+    rooms = g_member_lobby;
+    sizes = g_member_lobby_size;
+    me = g_my_username;
+  }
+  auto narrow = [](const std::wstring& value) {
+    std::string out;
+    for (wchar_t c : value) out += c < 128 ? static_cast<char>(c) : '?';
+    return out;
+  };
+  std::vector<launcher::identity_resolver::Person> people;
+  std::set<std::string> seen;
+  auto add = [&](const std::string& username, const std::string& display) {
+    const std::string key = lobby_code::fold(username);
+    const auto code = codes.find(key);
+    if (key.empty() || code == codes.end() || code->second.empty() || !seen.insert(key).second) return;
+    launcher::identity_resolver::Person person;
+    person.username = username;
+    person.display_name = display.empty() ? username : display;
+    person.connect_code = code->second;
+    if (const auto room = rooms.find(key); room != rooms.end()) person.room_code = room->second;
+    if (const auto size = sizes.find(key); size != sizes.end()) person.room_size = size->second;
+    people.push_back(std::move(person));
+  };
+  for (const Player& player : snapshot.players) add(narrow(player.code), narrow(player.name));
+  if (!me.empty() && snapshot.me_known) add(me, narrow(snapshot.me.name));
+  for (const auto& [username, code] : codes) { (void)code; add(username, username); }
+  return people;
+}
+
+int choose_player(const std::vector<launcher::identity_resolver::Person>& people) {
+  if (people.size() < 2 || people.size() > 64) return -1;
+  std::vector<std::wstring> labels;
+  labels.reserve(people.size());
+  for (const auto& person : people)
+    labels.push_back(wide(person.display_name.empty() ? person.username : person.display_name) +
+                     L"  (@" + wide(person.username) + L")");
+  std::vector<TASKDIALOG_BUTTON> buttons;
+  buttons.reserve(people.size());
+  for (size_t i = 0; i < labels.size(); ++i)
+    buttons.push_back({1000 + static_cast<int>(i), labels[i].c_str()});
+  TASKDIALOGCONFIG config{};
+  config.cbSize = sizeof config;
+  config.hwndParent = g_owner ? g_owner : g_window;
+  config.dwFlags = TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ALLOW_DIALOG_CANCELLATION;
+  config.pszWindowTitle = L"Join a Friends room";
+  config.pszMainIcon = TD_INFORMATION_ICON;
+  config.pszMainInstruction = L"Several players match that name.";
+  config.pszContent = L"Choose the YouGame account whose current public Friends room you want to join.";
+  config.cButtons = static_cast<UINT>(buttons.size());
+  config.pButtons = buttons.data();
+  config.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+  config.nDefaultButton = IDCANCEL;
+  int button = IDCANCEL;
+  if (FAILED(TaskDialogIndirect(&config, &button, nullptr, nullptr))) return -1;
+  return button >= 1000 && static_cast<size_t>(button - 1000) < people.size() ? button - 1000 : -1;
+}
+
 }  // namespace
 
 // What a player typed where a code goes (owner 12-01): a player code as it is; else a lobby's short code or its
@@ -1743,7 +1958,6 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 std::string resolve_name(const std::string& input, bool* lobby) {
   const std::string typed = lobby_code::typed_text(input);
   if (lobby) *lobby = false;
-  if (lobby_code::is_connect_code(typed)) return typed;
   const std::string f = lobby_code::fold(typed);
   if (f.empty()) return {};
   auto narrow = [](const std::wstring& w) { std::string o; for (wchar_t c : w) o += c < 128 ? (char)c : '?'; return o; };
@@ -1755,13 +1969,29 @@ std::string resolve_name(const std::string& input, bool* lobby) {
       if ((f.size() == 3 && lobby_code::short_code(code) == f) || lobby_code::fold(narrow(r.host)) == f) { if (lobby) *lobby = true; return code; }
     }
   }
+  if (const std::wstring direct = room_code(wide(typed)); !direct.empty()) {
+    const Data snapshot = current();
+    for (const Room& room : snapshot.rooms) if (room.code == direct) {
+      std::string code; for (wchar_t c : direct) code += static_cast<char>(c);
+      return code;
+    }
+  }
+  const auto people = launcher::identity_resolver::matches(typed, known_players());
+  if (people.size() == 1) {
+    if (!people.front().room_code.empty()) {
+      if (lobby) *lobby = true;
+      return people.front().room_code;
+    }
+    return people.front().connect_code;
+  }
+  if (people.size() > 1) return {};
   std::lock_guard<std::mutex> lock(g_mains_mx);
   // Anyone in a lobby (owner 12-01): their name goes to that lobby, not to them.
   if (auto it = g_member_lobby.find(f); it != g_member_lobby.end()) { if (lobby) *lobby = true; return it->second; }
   if (auto it = g_name_codes.find(f); it != g_name_codes.end()) return it->second;
   if (f.size() == 3)
     for (const auto& [name, code] : g_name_codes) if (lobby_code::short_code(code) == f) return code;
-  return {};
+  return lobby_code::is_connect_code(typed) ? typed : std::string();
 }
 std::string resolve_online_name(const std::string& typed, bool* lobby) {
   if (const auto code = resolve_name(typed, lobby); !code.empty()) return code;
@@ -1772,7 +2002,13 @@ std::string resolve_online_name(const std::string& typed, bool* lobby) {
     Sleep(50);
     if (const auto code = resolve_name(typed, lobby); !code.empty()) return code;
   }
-  return resolve_name(typed, lobby);
+  if (const std::string code = resolve_name(typed, lobby); !code.empty()) return code;
+  const auto people = launcher::identity_resolver::matches(typed, known_players());
+  if (people.size() > 1) {
+    const int selected = choose_player(people);
+    if (selected >= 0) return resolve_name(people[(size_t)selected].username, lobby);
+  }
+  return {};
 }
 std::string code_access_token(bool force) { return code_access_token_impl(force); }
 
@@ -1798,8 +2034,8 @@ void open() {
                                g_owner, nullptr, GetModuleHandleW(nullptr), nullptr);
     g_code = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, g_window, nullptr, GetModuleHandleW(nullptr), nullptr);
     fonts(); SendMessageW(g_code, WM_SETFONT, (WPARAM)g_f.body, FALSE);
-    SendMessageW(g_code, EM_SETCUEBANNER, TRUE, (LPARAM)L"Code or name");
-    SendMessageW(g_code, EM_LIMITTEXT, 16, 0);
+    SendMessageW(g_code, EM_SETCUEBANNER, TRUE, (LPARAM)L"Friends room code or username");
+    SendMessageW(g_code, EM_LIMITTEXT, 64, 0);
     SetWindowSubclass(g_code, [](HWND e, UINT m, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) -> LRESULT {
       // the launcher's dialog loop keeps Enter for itself unless the box asks for it
       if (m == WM_GETDLGCODE && lp && ((MSG*)lp)->message == WM_KEYDOWN && ((MSG*)lp)->wParam == VK_RETURN) return DLGC_WANTALLKEYS;
@@ -2098,44 +2334,62 @@ bool repeat_press() {
   const bool repeat = last && now - last < 1000; if (!repeat) last = now; return repeat;
 }
 void refresh() { publish_view(); }
-void join(const std::wstring& code_in) {
-  if (code_in.find(L'#') != std::wstring::npos) {   // a lobby from the board (the host's code): the game goes to it
-    { std::lock_guard<std::mutex> lk(g_board_mx); g_join_lobby = std::string(code_in.begin(), code_in.end()); }
-    if (g_cb.play) g_cb.play(5);
+void join(const std::wstring& code_in, int players) {
+  std::string typed;
+  for (wchar_t c : code_in) {
+    if (c > 127) { toast(L"Use a YouGame username or Friends room code."); return; }
+    typed += (char)c;
+  }
+  const auto matches = launcher::identity_resolver::matches(typed, known_players());
+  if (matches.size() > 1) {
+    const int selected = choose_player(matches);
+    if (selected < 0) { toast(L"Several players match that name. Enter a unique YouGame username or connect code."); return; }
+    join(wide(matches[(size_t)selected].username), players);
     return;
   }
-  const std::wstring code = room_code(code_in);
-  if (!code.empty()) {
-    launcher::room::open(std::string(code.begin(), code.end()), 0, false);
-    PostMessageW(g_owner, WM_APP+70, 0, 0);
-    open();
+  bool in_room = false;
+  std::string code = resolve_name(typed, &in_room);
+  if (code.empty()) code = typed;
+  if (code.find('#') != std::string::npos) {
+    // A player's code (owner 12-03, one route): their own Friends room, the one the game opens for them
+    // (friends_room_contract::home_room). Never a lookup that ends in "no room".
+    std::string upper = code;
+    for (char& ch : upper) ch = (char)std::toupper((unsigned char)ch);
+    const std::string mine = launcher::yougame::account().code;
+    std::string mine_upper = mine;
+    for (char& ch : mine_upper) ch = (char)std::toupper((unsigned char)ch);
+    if (!mine_upper.empty() && upper == mine_upper) { toast(L"That is your own code. Your friend types it to join you."); return; }
+    code = ::yougame::friends_room_contract::home_room(upper);
+    players = 6;
   }
+  const std::wstring normalized = room_code(wide(code));
+  if (normalized.empty()) { toast(L"A Friends room code is 6 to 12 letters or numbers."); return; }
+  code.clear(); for (wchar_t c : normalized) code += static_cast<char>(c);
+  if (!::yougame::friends_room_contract::valid_seats(players)) {
+    const Data snapshot = current();
+    for (const auto& room : snapshot.rooms) if (room.code == normalized) {
+      if (!room.supported) { toast(L"This Friends room's mode is not supported by this build yet."); return; }
+      players = ::yougame::friends_room_contract::launcher_join_seats(narrow_ascii(room.native_mode), room.size);
+      break;
+    }
+  }
+  if (!::yougame::friends_room_contract::valid_seats(players))
+    players = room_member_join_seats(code);
+  if (!::yougame::friends_room_contract::valid_seats(players)) {
+    toast(L"Room details are not available yet. Choose a listed Friends room or join from the game's Friends menu.");
+    return;
+  }
+  if (repeat_press()) return;
+  { std::lock_guard<std::mutex> lk(g_board_mx); g_join_friends_room = code; g_join_friends_players = players; }
+  if (g_cb.play) g_cb.play(8);
+  toast(L"Joining the Friends room...");
 }
 void watch(const std::wstring& code) { if (!code.empty()) open_yougame(L"/g/" + wide(kSlug) + L"/watch/" + code); }
-// Create room: the game's own Lobby, the one its YouGame Friends screen opens on your code (owner 11-29: the same
-// lobby, the same name, everywhere). Public: listed on the board for what you pick, so it shows as "<you>'s lobby" in
-// every launcher and on the game's Lobbies page. Private: friends join by your code.
+// Create a native YouGame Friends room through the same game coordinator used by game-side Friends rooms.
 int g_public_want = 0;
 int take_public_want() { return std::exchange(g_public_want, 0); }
 void create_room(bool is_public) {
-  // One click (owner 11-30: "creating room is clunky"): a public room opens at once as a free-for-all; the host
-  // changes what it plays inside the room. The old Free-for-all / 2v2 / 3v3 menu is kept below, unused.
-  int want = is_public ? 3 : 0;
-  if (false) {
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, 3, L"Free-for-all");
-    AppendMenuW(menu, MF_STRING, 1, L"2v2");
-    AppendMenuW(menu, MF_STRING, 2, L"3v3");
-    POINT point{}; GetCursorPos(&point);
-    // The pressed-button look (1.0.48) acts on the press while holding the mouse: a menu opened then closed at once
-    // and Create room did nothing (player report 11-30). Let go of the mouse and be in front first.
-    ReleaseCapture();
-    if (g_owner) SetForegroundWindow(g_owner);
-    want = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0, g_owner, nullptr);
-    if (g_owner) PostMessageW(g_owner, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-    if (!want) return;
-  }
+  int want = is_public ? 1 : 0;
   g_public_want = want;
   if (g_cb.play) g_cb.play(6);
 }
@@ -2171,17 +2425,17 @@ GameLobby game_lobby() {
     std::ifstream f(path);
     // Older than 10 s: the game that wrote it is gone (it rewrites the file every 3 s while a lobby is open).
     const json j = f && !ec && age < std::chrono::seconds(10) ? json::parse(f, nullptr, false) : json();
-    if (j.is_object() && j.value("active", false)) {
-      out.active = true; out.hosting = j.value("hosting", false);
-      out.name = j.value("name", std::string()); out.code = j.value("code", std::string()); out.short_code = j.value("short", std::string());
-      out.inviting = j.value("inviting", std::string()); out.status = j.value("status", std::string());
-      if (j.count("members") && j["members"].is_array()) for (const auto& m : j["members"]) if (m.is_string()) out.members.push_back(m.get<std::string>());
-    }
+    out = launcher::room_snapshot::parse(j);
   }
   cached = out;
   return cached;
 }
 std::string take_join_lobby() { std::lock_guard<std::mutex> lk(g_board_mx); return std::exchange(g_join_lobby, std::string()); }
+std::string take_join_friends_room(int* players) {
+  std::lock_guard<std::mutex> lk(g_board_mx);
+  if (players) *players = std::exchange(g_join_friends_players, 0);
+  return std::exchange(g_join_friends_room, std::string());
+}
 void set_sign_in(std::function<void()> f) { g_cb.sign_in = std::move(f); }
 void set_board_file(const std::wstring& path) { std::lock_guard<std::mutex> lk(g_board_mx); g_board_file = path; }
 void set_my_main(int character, bool picked) {

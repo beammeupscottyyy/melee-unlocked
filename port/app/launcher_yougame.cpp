@@ -2,6 +2,7 @@
 #include "launcher_yougame.h"
 #include "launcher_yougame_app.h"
 #include "launcher_yougame_web.h"
+#include "../runtime/hle/yougame_friends_room_contract.h"
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -887,6 +888,15 @@ bool resume_web(std::string* why) {
 int site_get(const std::string& path, std::string* body) {
   try { const Reply r = site("GET", path, ""); if (body) *body = r.body; return r.status; } catch (...) { return 0; }
 }
+int site_public_get(const std::string& path, std::string* body) {
+  try {
+    Env e;
+    { std::lock_guard<std::mutex> lock(g_mutex); e = effective_env(g_env); }
+    const Reply r = http("GET", e.site + path, {"Accept: application/json"}, "");
+    if (body) *body = r.body;
+    return r.status;
+  } catch (...) { return 0; }
+}
 bool staging_env() { std::lock_guard<std::mutex> lock(g_mutex); return g_env.id == "staging"; }
 std::string site_url() { std::lock_guard<std::mutex> lock(g_mutex); return g_env.site; }
 
@@ -1542,14 +1552,27 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
                               q.count("friends") && q["friends"].is_object();
       if ((players != 2 && players != 4 && !friends_v2) || compatibility.empty() || compatibility.size() > 64)
         return reply(200, {{"ok", false}, {"error", "Bad request"}});
-      const std::string code = backend.room_code ? backend.room_code() : new_room_code();
+      // A Friends v2 hold names the player's own room (friends_room_contract::home_room): friends who type
+      // this player's code or name join it. Any other hold gets a new code as before.
+      const std::string asked = friends_v2 && q.count("room") && q["room"].is_string() ? q["room"].get<std::string>() : std::string();
+      const std::string code = ::yougame::friends_room_contract::valid_code(asked) ? asked
+                             : backend.room_code ? backend.room_code() : new_room_code();
       json body{{"slug", kSlug}, {"player_id", backend.player_id()}, {"name", a.name}, {"anonymous", false},
                 {"players", players}, {"mode", players == 2 ? "teams" : "singles"}, {"queue", "private"}, {"room", code},
                 {"lobby", {{"version", 1}, {"minPlayers", 2}, {"maxLocalPlayers", 1}, {"compatibility", compatibility}}},
                 {"build", parse_or_empty(build_json)}};
       if (const std::string nb = listed_build_id(parse_or_empty(build_json).value("version", std::string())); !nb.empty())
         body["native_build"] = nb;
-      if (friends_v2) body["lobby"]["friends"] = q["friends"];
+      if (friends_v2) {
+        body["lobby"]["friends"] = q["friends"];
+        // V2's first declared mode is the mode the held room opens in. Do not label its ticket with
+        // the legacy "singles" mode: the room validates the ticket against the declaration.
+        const auto modes = q["friends"].find("modes");
+        if (modes != q["friends"].end() && modes->is_array() && !modes->empty() &&
+            modes->front().is_object() && modes->front().count("id") && modes->front()["id"].is_string())
+          body["mode"] = modes->front()["id"];
+      }
+      if (q.count("public") && q["public"].is_boolean()) body["public"] = q["public"];
       // Six seats (Triples, yougame_friends.h lobby_hold): passed on in the room's lobby for YouGame to grant or refuse.
       if (players == 4 && q.value("seats", 0) == 6) body["lobby"]["seats"] = 6;
       // Launcher copies have no YouGame links of their own (the app's): said on the ticket for YouGame, and by
@@ -1630,6 +1653,12 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
         body["native_build"] = doubles_listed_build(parse_or_empty(build_json).value("version", std::string()));
         if (q.count("partySearch") && !q["partySearch"].is_null()) body["party_search"]=q["partySearch"];
         for (const char* key : {"mu_doubles","party_room","party","local_players","local_partner","lobby","queue"})
+          if (q.count(key)) body[key]=q[key];
+      } else if (ranked && q.value("mode", std::string()) == "teams" && q.count("partySearch") && q.count("party_room")) {
+        // Ranked Doubles: the four-player search profile (no native-home marker, which the site keeps for unranked)
+        // still names the home's search, or the home's queue closes it (teams_generation, production 12-03).
+        body["party_search"] = q["partySearch"];
+        for (const char* key : {"party_room","party","local_players","local_partner"})
           if (q.count(key)) body[key]=q[key];
       }
 #endif

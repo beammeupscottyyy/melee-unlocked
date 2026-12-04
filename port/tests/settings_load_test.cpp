@@ -60,6 +60,19 @@ std::filesystem::path test_dir() {
 }
 
 int main() {
+  gx::FullscreenState fullscreen;
+  gx::RenderOptions display_options;
+  display_options.window_pinned = true;
+  display_options.window_w = 1280;
+  display_options.window_h = 720;
+  CHECK(fullscreen.should_restore_window_size(display_options, true, false));
+  CHECK(!fullscreen.should_restore_window_size(display_options, false, false));
+  CHECK(!fullscreen.should_restore_window_size(display_options, true, true));
+  display_options.fullscreen = true;
+  CHECK(!fullscreen.should_restore_window_size(display_options, true, false));
+  display_options.fullscreen = false;
+  display_options.window_pinned = false;
+  CHECK(!fullscreen.should_restore_window_size(display_options, true, false));
   // The Slippi version gate's comparison: numeric per part, not text.
   CHECK(slippi::version_newer("3.6.5", "3.6.4") && slippi::version_newer("3.6.10", "3.6.4") && slippi::version_newer("3.7.0", "3.6.9"));
   CHECK(slippi::version_newer("4.0", "3.9.9") && slippi::version_newer("3.6.4.1", "3.6.4"));

@@ -8,6 +8,7 @@
 // sample data instead, marked "Preview" in the header, to try the page.
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "launcher_room_snapshot.h"
 #include <windows.h>
 #include <functional>
 #include <map>
@@ -23,7 +24,9 @@ struct Player { std::wstring name, code; int main = -1; bool in_match = false, f
                 bool you = false;
                 std::wstring party;      // the host code of the public lobby they host (the board), or empty
                 std::wstring searching; };   // "Ranked" etc. while they search (search:<user>), empty otherwise
-struct Room { std::wstring name, host, rules; std::vector<int> members; int mode = 0; int players = 1, size = 2; bool in_game = false; int viewers = 0; int build = 0; std::wstring code; };
+struct Room { std::wstring name, host, rules; std::vector<int> members; int mode = 0; int players = 1, size = 2;
+              bool in_game = false; int viewers = 0; int build = 0; std::wstring code;
+              bool supported = true; std::wstring native_mode; std::vector<std::wstring> member_names; };
 struct Side { int main; std::wstring name; };
 struct Live { std::vector<Side> a, b; int kind = 0; std::wstring what, game; int viewers = 0; int build = 0; std::wstring code; };
 struct Data {
@@ -43,7 +46,7 @@ struct Data {
 };
 
 struct Callbacks {
-  std::function<void(int what)> play;    // 0 unranked, 1 ranked, 2 2v2, 3 a public room, 4 a private room: start the game
+  std::function<void(int what)> play;    // 0 unranked, 1 ranked, 2 2v2, 6 create Friends room, 8 join Friends room
   std::function<void()> changed;         // a setting the launcher saves (Show Elo) changed
   std::string version;                   // this launcher's version, said in hello to the YouGame app
   std::function<void()> sign_in;          // the launcher's own YouGame sign-in window (set after init)
@@ -82,15 +85,17 @@ void set_seen_mains(std::map<std::string, int> seen);   // other players' last c
 // as playing:<username> in the player-mains world, so everyone's list shows it beside you while you are in a match.
 void set_playing_probe(std::function<int()> probe);
 std::string take_join_lobby();
+std::string take_join_friends_room(int* players);
 // Challenge on a player (owner 12-01: "make a real room and invite the person I'm challenging"): their code from the names
 // the launchers share, then the game starts with this player's lobby open and that player invited (play(7)). False when
 // their code is not known (the lobby still opens; they type its code). take_challenge: the code for play(7).
 bool challenge(const std::string& username, std::wstring* say);
 std::string take_challenge();
 // This player's lobby in the game (User/lobby-now.json, written by the game): the same lobby both launcher looks show.
-struct GameLobby { bool active = false, hosting = false; std::string name, code, short_code, inviting, status; std::vector<std::string> members; };
+using GameLobbyMember = launcher::room_snapshot::Member;
+using GameLobby = launcher::room_snapshot::Lobby;
 GameLobby game_lobby();
-int take_public_want();   // play(6): Create room's kind (1 2v2, 2 3v3, 3 FFA; 0 a private lobby)   // play(5): the host code of the board lobby to join
+int take_public_want();   // play(6): 1 public, 0 private
 void set_sign_in(std::function<void()> f);
 void set_board_file(const std::wstring& path);   // the game User/lobby-board.txt: the key of the public lobbies board
 void set_my_main(int character, bool picked = false);   // main=N in launcher.ini when picked (-1: none); else a guess from your replays
@@ -107,7 +112,7 @@ bool pick_main(HWND owner, POINT screen);   // the character menu; true when the
 Data current();
 int source_state();
 void attach_view(HWND view);   // the worker also runs while this window is in view, and posts WM_APP + 1 to it
-void join(const std::wstring& code);
+void join(const std::wstring& code, int players = 0);
 void watch(const std::wstring& code);
 void create_room(bool is_public);
 void play(int queue);

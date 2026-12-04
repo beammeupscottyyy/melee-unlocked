@@ -55,7 +55,7 @@ bool g_tracking = false;
 std::wstring g_toast; ULONGLONG g_toast_until = 0;
 ULONG_PTR g_gdiplus = 0;
 
-enum Act { A_BUILD_MENU, A_PLAYER_MENU, A_ADD_TYPED, A_SIGN_IN, A_STATUS, A_RAIL_ART, A_WATCH_PLAYER, A_NAV, A_PLAY_OFFLINE, A_QUEUE, A_JOIN_CODE, A_CREATE, A_ROOM, A_WATCH, A_RAIL_TAB, A_ELO, A_TOOL, A_ME, A_MY_MAIN, A_LEAVE_ROOM, A_PLAY_LISTED, A_JOIN_PARTY };
+enum Act { A_BUILD_MENU, A_PLAYER_MENU, A_ADD_TYPED, A_SIGN_IN, A_STATUS, A_RAIL_ART, A_WATCH_PLAYER, A_NAV, A_PLAY_OFFLINE, A_QUEUE, A_JOIN_CODE, A_CREATE, A_ROOM, A_WATCH, A_RAIL_TAB, A_ELO, A_TOOL, A_ME, A_MY_MAIN, A_LEAVE_ROOM, A_PLAY_LISTED, A_JOIN_PARTY, A_COPY_ROOM };
 std::function<std::wstring(const std::string&)> g_play_listed;   // set_play_listed
 struct Hit { RECT r; int act, arg; };
 std::vector<Hit> g_hits;
@@ -457,19 +457,46 @@ void play_page(HDC dc, const launcher::yglobby::Data& d, double bottom) {
     tx(dc, L"Standard", sx, 247.5, g_f13, P.text2); icon(dc, I_RULES, sx - 5 - 17, 247.5, 17, P.text2); }
   hline(dc, 245, 285, 718, P.soft_page);
   double y = 286;
-  // Your lobby in the game, on top (owner 12-01: "the same lobby in the launcher with them invited, the same info
-  // both places"): its name and code, who is in, who is invited, what it is doing.
-  if (const auto lobby = launcher::yglobby::game_lobby(); lobby.active) {
-    auto w = [](const std::string& v) { return std::wstring(v.begin(), v.end()); };
-    mt(dc, w(lobby.name), 265, y + 10.8, 19, kOk, 380);
-    std::wstring sub = L"Code " + w(lobby.short_code) + L" (or " + w(lobby.code) + L")";
-    std::wstring who;
-    for (const auto& m : lobby.members) who += (who.empty() ? L"" : L", ") + w(m);
-    if (!who.empty()) sub += std::wstring(kDot) + who;
-    if (!lobby.inviting.empty()) sub += std::wstring(kDot) + L"Inviting " + w(lobby.inviting);
-    tx(dc, sub, 265, y + 29.6, g_f12, P.text2, 560);
-    tx(dc, std::to_wstring(lobby.members.size()) + L" in", 759, y + 18, g_f13, P.text2, 32, DT_RIGHT);
-    tx(dc, w(lobby.status.empty() ? std::string("In the game") : lobby.status).substr(0, 18), 803, y + 18, g_f13, kOk, 150);
+  // Your room in the game, on top (owner 12-01: "the same lobby in the launcher with them invited, the same info
+  // both places"), drawn as a room row like every public one (owner 12-03: the three lines of small text "look so
+  // much worse and not native like the public room"): who is in, name, host, mode and rules, count, state, Share.
+  const auto lobby = launcher::yglobby::game_lobby();
+  std::wstring own_code;
+  if (lobby.active) {
+    auto w = [](const std::string& v) {
+      if (v.empty()) return std::wstring();
+      const int n = MultiByteToWideChar(CP_UTF8, 0, v.data(), (int)v.size(), nullptr, 0);
+      if (n <= 0) return std::wstring(v.begin(), v.end());
+      std::wstring out((size_t)n, L'\0');
+      MultiByteToWideChar(CP_UTF8, 0, v.data(), (int)v.size(), out.data(), n);
+      return out;
+    };
+    own_code = w(lobby.code);
+    fill_box(dc, 246, y + 1, 716, 52, 6, P.raised);
+    double ix = 261;
+    for (const auto& m : lobby.members) { if (ix > 340) break; avatar(dc, -1, ix, y + 15.5, 22, std::string(), w(m.name)); ix += 24; }
+    if (lobby.members.empty()) avatar(dc, -1, ix, y + 15.5, 22);
+    mt(dc, lobby.name.empty() ? std::wstring(L"Your room") : w(lobby.name), 365, y + 10.8, 19, RGB(240, 240, 240), 380);
+    double sx = 365; const double sy = y + 29.6;
+    const std::wstring host = lobby.host.empty() ? own_code : w(lobby.host);
+    sx += tx(dc, host, sx, sy, g_f12, P.dim) * 96.0 / dpi();
+    sx += tx(dc, std::wstring(kDot) + L"Friends", sx, sy, g_f12, kOk) * 96.0 / dpi();
+    const std::wstring mode = lobby.native_mode == "squad" || lobby.mode == "squad" ? L"Squad Strike"
+                            : lobby.mode == "teams" ? L"Teams" : lobby.native_mode == "ffa" ? L"FFA" : L"1v1";
+    sx += tx(dc, std::wstring(kDot) + mode, sx, sy, g_f12, P.dim) * 96.0 / dpi();
+    std::wstring rules_text;
+    const nlohmann::json rules = nlohmann::json::parse(lobby.rules, nullptr, false);
+    if (rules.is_object()) {
+      if (rules.value("mode", std::string()) == "time") rules_text = std::to_wstring(rules.value("minutes", 0)) + L" min";
+      else if (rules.count("stocks")) rules_text = std::to_wstring(rules.value("stocks", 0)) + L" stocks";
+      if (lobby.mode == "teams") rules_text += rules.value("friendlyFire", false) ? L", friendly fire" : L", no friendly fire";
+    }
+    if (!rules_text.empty()) { sx += tx(dc, kDot, sx, sy, g_f12, P.dim) * 96.0 / dpi(); icon(dc, I_RULES, sx, sy + 2, 11, P.dim); sx += 11 + tx(dc, L" " + rules_text, sx + 11, sy, g_f12, P.dim) * 96.0 / dpi(); }
+    if (!lobby.inviting.empty()) tx(dc, std::wstring(kDot) + L"Inviting " + w(lobby.inviting), sx, sy, g_f12, P.dim, std::max(1.0, 740 - sx));
+    const int players = (int)lobby.members.size();
+    if (lobby.capacity > 0) tx(dc, std::to_wstring(players) + L"/" + std::to_wstring(lobby.capacity), 759, y + 18, g_f13, P.text2, 32, DT_RIGHT);
+    tx(dc, lobby.in_match ? L"In game" : L"Waiting", 803, y + 18, g_f13, lobby.in_match ? kAmber : kOk);
+    if (!own_code.empty()) outline_button(dc, 883, y + 11.5, 64, 30, L"Share", true, false, A_COPY_ROOM, 0);
     y += 54;
     hline(dc, 245, y - 1, 718, P.soft_page);
   }
@@ -482,15 +509,19 @@ void play_page(HDC dc, const launcher::yglobby::Data& d, double bottom) {
   Scroll& s = g_list_scroll; s.area = R(244, 286, 720, rb - 286); s.total = (int)d.rooms.size(); s.skip = std::clamp(s.skip, 0, std::max(0, s.total - 1)); s.fit = 0;
   for (int i = s.skip; i < (int)d.rooms.size(); ++i) {
     const auto& r = d.rooms[i]; if (y + 54 > rb - 2) break;
+    if (!own_code.empty() && r.code == own_code) { ++s.fit; continue; }   // your room is the row above
     ++s.fit;
     if (i > s.skip) hline(dc, 245, y - 1, 718, P.soft_page);
     double ix = 261; for (int m : r.members) { if (ix > 340) break; avatar(dc, m, ix, y + 15.5, 22); ix += 24; }
+    if (r.members.empty())   // YouGame sent no member list: one person icon per player, the host's letter first
+      for (int k = 0; k < std::max(1, r.players) && ix <= 340; ++k, ix += 24)
+        avatar(dc, -1, ix, y + 15.5, 22, std::string(), k == 0 ? (r.host.empty() ? r.name : r.host) : std::wstring());
     mt(dc, r.name, 365, y + 10.8, 19, RGB(240, 240, 240), 380);
     // host \u00B7 build \u00B7 mode \u00B7 [rules] rules
     double sx = 365; const double sy = y + 29.6;
     sx += text_w(dc, g_f12, (r.host.empty() ? r.code : r.host)) * 96.0 / dpi(); tx(dc, r.host.empty() ? r.code : r.host, 365, sy, g_f12, P.dim);
     if (r.build > 0 && r.build < 4) { sx += tx(dc, kDot, sx, sy, g_f12, P.dim) * 96.0 / dpi(); sx += tx(dc, kBuild[r.build], sx, sy, g_f12, kBuildCol[r.build]) * 96.0 / dpi(); }
-    sx += tx(dc, std::wstring(kDot) + (r.mode == 1 ? L"Teams" : r.mode == 2 ? L"FFA" : L"1v1"), sx, sy, g_f12, P.dim) * 96.0 / dpi();
+    sx += tx(dc, std::wstring(kDot) + (r.native_mode == L"squad" ? L"Squad Strike" : r.mode == 1 ? L"Teams" : r.mode == 2 ? L"FFA" : L"1v1"), sx, sy, g_f12, P.dim) * 96.0 / dpi();
     if (!r.rules.empty()) { sx += tx(dc, kDot, sx, sy, g_f12, P.dim) * 96.0 / dpi(); icon(dc, I_RULES, sx, sy + 2, 11, P.dim); tx(dc, L" " + r.rules, sx + 11, sy, g_f12, P.dim); }
     tx(dc, std::to_wstring(r.players) + L"/" + std::to_wstring(r.size), 759, y + 18, g_f13, P.text2, 32, DT_RIGHT);
     tx(dc, r.in_game ? L"In game" : L"Waiting", 803, y + 18, g_f13, r.in_game ? kAmber : kOk);
@@ -841,6 +872,24 @@ void act(int a, int arg) {
     case A_QUEUE: if (launcher::yglobby::repeat_press()) return; launcher::yglobby::play(arg); toast(L"Starting the game..."); return;
     case A_CREATE: if (launcher::yglobby::repeat_press()) return; launcher::yglobby::create_room(true); return;
     case A_LEAVE_ROOM: launcher::room::leave(); toast(L"You left the room."); InvalidateRect(g_window, nullptr, FALSE); return;
+    case A_COPY_ROOM: {   // your game room's code, to paste to a friend (they type it in Join)
+      const auto lobby = launcher::yglobby::game_lobby();
+      const std::string& code = lobby.short_code.empty() ? lobby.code : lobby.short_code;
+      if (!lobby.active || code.empty()) { toast(L"Your room has no code yet."); return; }
+      const std::wstring text(code.begin(), code.end());
+      bool copied = false;
+      if (OpenClipboard(g_window)) {
+        EmptyClipboard();
+        if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t))) {
+          std::memcpy(GlobalLock(mem), text.c_str(), (text.size() + 1) * sizeof(wchar_t)); GlobalUnlock(mem);
+          copied = SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+          if (!copied) GlobalFree(mem);
+        }
+        CloseClipboard();
+      }
+      toast(copied ? L"Room code copied. Your friend types it in Join." : L"Could not copy the room code.");
+      return;
+    }
     case A_JOIN_CODE: { wchar_t b[32] = {}; if (g_code) GetWindowTextW(g_code, b, 31); if (!b[0]) { toast(L"Type a lobby code or a name first."); return; }
       // A lobby code (a player's code, NAME#123): the game opens that player's lobby.
       if (std::wstring typed(b); typed.find(L'#') != std::wstring::npos) {

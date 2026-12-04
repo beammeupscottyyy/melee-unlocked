@@ -1069,8 +1069,10 @@ Detected identify_disc(const fs::path& file, Detected d, const ScanOptions& opti
     d.copy = true;
     const std::string changed = !base ? std::string("changed files")
                                       : std::to_string(diff.changed) + (diff.changed == 1 ? " changed file" : " changed files");
-    d.message = "A copy of Melee with " + changed + ", not a mod. It stays off unless you switch it on: while it is on, "
-                "online your game is a mod build and plays only with people on the same disc.";
+    // 1.0.57: a disc whose every change is a look (costumes, stage looks, textures) plays anyone online; only
+    // other changes make a mod build (source_host.cpp, after the look checks).
+    d.message = "A copy of Melee with " + changed + ", not a mod. It stays off unless you switch it on. Online, its "
+                "skins show for you and you play anyone; a change that is not a look needs players on the same disc.";
   }
   return d;
 }

@@ -31,6 +31,22 @@ void answer(wire::State& s, int from, int about, uint8_t seq, bool yes) {
   const auto bytes = wire::encode_answer((uint8_t)from, (uint8_t)about, seq, yes);
   if (wire::decode(bytes.data(), bytes.size(), &m)) wire::apply(s, m);
 }
+wire::State players6(std::initializer_list<int> ports) {
+  wire::State s;
+  s.version = wire::kVersion6;
+  for (int p : ports) s.player[p] = true;
+  return s;
+}
+void offer6(wire::State& s, int port, uint8_t seq, unsigned bits) {
+  wire::Message m;
+  const auto bytes = wire::encode_offer(wire::kVersion6, (uint8_t)port, seq, bits);
+  if (wire::decode(bytes.data(), bytes.size(), &m)) wire::apply(s, m);
+}
+void answer6(wire::State& s, int from, int about, uint8_t seq, bool yes) {
+  wire::Message m;
+  const auto bytes = wire::encode_answer(wire::kVersion6, (uint8_t)from, (uint8_t)about, seq, yes);
+  if (wire::decode(bytes.data(), bytes.size(), &m)) wire::apply(s, m);
+}
 }  // namespace
 
 int main() {
@@ -48,6 +64,31 @@ int main() {
       else CHECK(bits == 0);
       CHECK(!(bits & LC));
     }
+  }
+  ++groups;
+
+  // 4c. Version 2 admits P5/P6 only after the six-seat capability is negotiated; version 1 still
+  // refuses those ports and retains its four-port decision shape.
+  {
+    const auto old_port = wire::encode_offer(wire::kVersion, 4, 1, TJ);
+    wire::Message m;
+    CHECK(!wire::decode(old_port.data(), old_port.size(), &m));
+    auto s = players6({0, 1, 2, 3, 4, 5});
+    offer6(s, 0, 1, 0); offer6(s, 1, 1, 0); offer6(s, 2, 1, 0);
+    offer6(s, 3, 1, 0); offer6(s, 4, 1, TJ); offer6(s, 5, 1, TS);
+    CHECK(!wire::settled(s));
+    for (int p = 0; p < 6; ++p) {
+      if (p != 4) answer6(s, p, 4, 1, true);
+      if (p != 5) answer6(s, p, 5, 1, true);
+    }
+    CHECK(wire::settled(s));
+    const uint64_t word6 = wire::decide(s);
+    CHECK(mu_controls_slot64(word6, 4) == TJ && mu_controls_slot64(word6, 5) == TS);
+    const uint64_t legacy_fold = mu_fnv64_u32(mu_fnv64_bytes(7, "mu-controls-1", 13), (uint32_t)word6);
+    CHECK(wire::fold_inputs(7, true, wire::kVersion, word6) == legacy_fold);
+    CHECK(wire::fold_inputs(7, true, wire::kVersion6, word6) !=
+          wire::fold_inputs(7, true, wire::kVersion6, word6 ^ (uint64_t(TJ) << 40)));
+    CHECK(wire::fold_inputs(7, true, word6) == wire::fold_inputs(7, true, (uint32_t)word6));
   }
   ++groups;
 
@@ -159,7 +200,7 @@ int main() {
   {
     wire::Message m;
     auto o = wire::encode_offer(1, 7, TS);
-    std::vector<uint8_t> bad = o; bad[3] = 2;                                CHECK(!wire::decode(bad.data(), bad.size(), &m));   // version
+    std::vector<uint8_t> bad = o; bad[3] = 3;                                CHECK(!wire::decode(bad.data(), bad.size(), &m));   // unsupported version
     bad = o; bad[0] = 'X';                                                   CHECK(!wire::decode(bad.data(), bad.size(), &m));   // magic
     bad = o; bad[5] = 4;                                                     CHECK(!wire::decode(bad.data(), bad.size(), &m));   // port
     bad = o; bad[7] = DA;                                                    CHECK(!wire::decode(bad.data(), bad.size(), &m));   // unnormalized bits

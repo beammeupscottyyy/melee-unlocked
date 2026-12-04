@@ -7607,6 +7607,21 @@ bool online_active() {
   const OnlineProbe probe = g_online_probe.load();
   return probe && probe();
 }
+bool costume_drawable_online(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& candidate, std::string* detail) {
+  std::string why;
+  if (!costume_online_matches(clean, candidate, &why)) { if (detail) *detail = why; return false; }
+  uint32_t standard = 0, bones = 0;
+  if (costume_parts_fit(clean, candidate, &standard, &bones) == CostumeParts::Differ) {
+    if (detail) *detail = "the skin's bones do not line up with the fighter's";
+    return false;
+  }
+  if (costume_missing_texture_anim(clean, candidate) >= 0) {
+    if (detail) *detail = "it lacks a texture animation the disc's costume has";
+    return false;
+  }
+  if (detail) *detail = why;
+  return true;
+}
 std::shared_ptr<const std::vector<uint8_t>> costume_visual(const std::string& file_name) {
   // Offline the skin is the costume itself, except one whose bones do not fill the fighter's parts
   // table: the disc's costume plays and the skin is drawn over it there too.

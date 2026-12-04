@@ -113,6 +113,8 @@ class HostWiring(unittest.TestCase):
         self.assertLess(sel.index('controls::before_selection'), sel.index('WriteSelections(*spac'))
         self.assertIn('if (mid == NP_MSG_MU_CONTROLS) {', net)
         self.assertIn('remote_build_[pidx].controls = has_caps4 && (caps4 & MU_BUILD_CAPS4_CONTROLS) != 0;', net)
+        self.assertIn('remote_build_[pidx].controls6 = has_caps5 && (caps5 & MU_BUILD_CAPS5_CONTROLS6) != 0;', net)
+        self.assertIn('(version6 && !remote_build_[i].controls6)', net)
         # 1.0.33: the arena stage pick bit rides the same byte, whatever the controls say.
         self.assertIn('*p << (uint8_t)((controls::advertise() ? MU_BUILD_CAPS4_CONTROLS | MU_BUILD_CAPS4_20XX103 : 0) | MU_BUILD_CAPS4_ARENA_STAGE_PICK |', net)
 
@@ -126,13 +128,15 @@ class HostWiring(unittest.TestCase):
         self.assertIn('controls::session_end();', online)
 
     def test_host_api_and_replays(self):
-        self.assertIn('#define MU_HOST_API_VERSION 38', (HOST / 'abi/mu_host.h').read_text(encoding='utf-8'))
+        self.assertIn('#define MU_HOST_API_VERSION 40', (HOST / 'abi/mu_host.h').read_text(encoding='utf-8'))
         host = (ROOT / 'port/app/source_host.cpp').read_text(encoding='utf-8')
         self.assertIn('h.control_flags = h_control_flags;', host)
+        self.assertIn('h.control_flags64 = h_control_flags64;', host)
         self.assertIn('if (g_replaying) word = g_replay_controls;', host)
-        self.assertIn('g_replay_stream.set_controls(word);', host)
+        self.assertIn('g_replay_stream.set_controls64(word);', host)
         stream = (HOST / 'hle/native_replay_stream.cpp').read_text(encoding='utf-8')
         self.assertEqual(stream.count('"muControls"'), 2)
+        self.assertEqual(stream.count('"muControls64"'), 2)
 
     def test_settings_rows_and_keys(self):
         settings = (HOST / 'gx/pc_settings.cpp').read_text(encoding='utf-8')

@@ -375,6 +375,145 @@ int adapter_read(uint8_t* data, int length, int* got, unsigned timeout_ms) {
 
 bool g_detached_kernel = false;   // Linux: the kernel driver this game let go of, given back on close
 
+// The libusb route's queued reads (see reader_thread). Callbacks run inside libusb's event handling, on whichever
+// thread holds it: this reader, or the rumble writer during its own transfer. libusb lets one thread at a time
+// handle events, so callbacks never overlap; a report finished on the writer is handed to the reader.
+struct ReadQueue;
+struct QueuedRead {
+  ReadQueue* queue = nullptr;
+  libusb_transfer* transfer = nullptr;
+  std::atomic<bool> busy{false};
+  uint8_t buffer[64] = {};
+};
+struct ReadQueue {
+  static constexpr int kDepth = 4;
+  QueuedRead reads[kDepth];
+  std::atomic<bool> stopping{false}, lost{false}, stalled{false};
+  std::atomic<int> failures{0};
+  std::mutex done_mutex;
+  std::vector<std::vector<uint8_t>> done;
+  std::thread::id reader;
+  void (*deliver)(void* ctx, const uint8_t* data, int size) = nullptr;
+  void* ctx = nullptr;
+};
+
+bool submit_read(QueuedRead& r) {
+  if (r.queue->stopping.load()) return false;
+  r.busy.store(true);
+  const int rc = libusb_submit_transfer(r.transfer);
+  if (rc != 0) {
+    r.busy.store(false);
+    if (rc == LIBUSB_ERROR_NO_DEVICE) r.queue->lost.store(true);
+    return false;
+  }
+  return true;
+}
+
+void LIBUSB_CALL read_finished(libusb_transfer* t) {
+  QueuedRead& r = *static_cast<QueuedRead*>(t->user_data);
+  ReadQueue& q = *r.queue;
+  r.busy.store(false);
+  if (t->status == LIBUSB_TRANSFER_COMPLETED) {
+    q.failures.store(0);
+    uint8_t report[64];
+    const int got = t->actual_length < (int)sizeof report ? t->actual_length : (int)sizeof report;
+    std::memcpy(report, t->buffer, (size_t)got);
+    submit_read(r);   // queued again first: the controller keeps a read waiting for its next poll
+    if (std::this_thread::get_id() == q.reader) q.deliver(q.ctx, report, got);
+    else {
+      std::lock_guard<std::mutex> lock(q.done_mutex);
+      if (q.done.size() < 64) q.done.emplace_back(report, report + got);
+    }
+    return;
+  }
+  if (t->status == LIBUSB_TRANSFER_CANCELLED || q.stopping.load()) return;
+  if (t->status == LIBUSB_TRANSFER_NO_DEVICE) { q.lost.store(true); return; }
+  if (t->status == LIBUSB_TRANSFER_STALL) { q.stalled.store(true); return; }   // queued again once the halt is cleared
+  if (q.failures.fetch_add(1) + 1 > 20) { q.lost.store(true); return; }
+  submit_read(r);
+}
+
+template <class SendStart, class TakeReport, class StaleCheck, class TimePoint>
+bool queued_reads(SendStart& send_start, TakeReport& take_report, StaleCheck& stale_check, const TimePoint& last_report) {
+  // On the heap: a read the controller never gives back still points at it, so then it is never freed.
+  ReadQueue* queue = new ReadQueue;
+  ReadQueue& q = *queue;
+  q.reader = std::this_thread::get_id();
+  q.ctx = &take_report;
+  q.deliver = [](void* ctx, const uint8_t* data, int size) { (*static_cast<TakeReport*>(ctx))(data, size); };
+  for (auto& r : q.reads) {
+    r.queue = &q;
+    r.transfer = libusb_alloc_transfer(0);
+    if (!r.transfer) {
+      for (auto& f : q.reads) if (f.transfer) libusb_free_transfer(f.transfer);
+      delete queue;
+      log("gc adapter: queued reads unavailable (no transfer); reading one at a time");
+      return false;
+    }
+    libusb_fill_interrupt_transfer(r.transfer, g_dev, g_ep_in, r.buffer, 37, read_finished, &r, 0);
+  }
+  auto pending = [&] { int n = 0; for (auto& r : q.reads) n += r.busy.load() ? 1 : 0; return n; };
+  auto pump = [&](int ms) {
+    timeval tv{0, ms * 1000};
+    libusb_handle_events_timeout_completed(g_ctx, &tv, nullptr);
+    std::vector<std::vector<uint8_t>> done;
+    { std::lock_guard<std::mutex> lock(q.done_mutex); done.swap(q.done); }
+    for (const auto& d : done) take_report(d.data(), (int)d.size());
+  };
+  // Every read back from the controller, so the halt can be cleared or the transfers freed.
+  auto drain = [&] {
+    q.stopping.store(true);
+    for (auto& r : q.reads) if (r.busy.load()) libusb_cancel_transfer(r.transfer);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (pending() > 0 && std::chrono::steady_clock::now() < until) pump(20);
+    q.stopping.store(false);
+    return pending() == 0;
+  };
+  auto fill = [&] { for (auto& r : q.reads) if (!r.busy.load()) submit_read(r); };
+  fill();
+  if (pending() == 0) {
+    for (auto& r : q.reads) libusb_free_transfer(r.transfer);
+    delete queue;
+    log("gc adapter: queued reads unavailable (submit refused); reading one at a time");
+    return false;
+  }
+  log("gc adapter: %d reads queued at a time", pending());
+  auto quiet_since = std::chrono::steady_clock::now();
+  bool drained = true;
+  while (g_running.load() && direct_adapter_allowed()) {
+    stale_check();
+    pump(100);
+    if (q.lost.load()) { log("gc adapter: read failed, adapter disconnected"); break; }
+    if (q.stalled.exchange(false)) {
+      if (!drain()) { drained = false; break; }
+      libusb_clear_halt(g_dev, g_ep_in);
+      fill();
+      continue;
+    }
+    if (pending() < ReadQueue::kDepth) fill();
+    const auto now = std::chrono::steady_clock::now();
+    if (last_report > quiet_since) quiet_since = last_report;
+    // Connected but not streaming (an adapter left mid-stream by a crash): clear the pipe and ask it to start
+    // again about once a second, as the one-read loop does.
+    if (now - quiet_since >= std::chrono::seconds(1)) {
+      quiet_since = now;
+      if (!drain()) { drained = false; break; }
+      libusb_clear_halt(g_dev, g_ep_in);
+      send_start();
+      fill();
+      if (!g_logged_restart) { log("gc adapter: no reports yet, clearing the pipe and re-sending start"); g_logged_restart = true; }
+    }
+  }
+  if (drained) drained = drain();
+  q.stopping.store(true);
+  // A read the controller never gave back cannot be freed safely; it and its queue are left allocated instead.
+  if (drained) {
+    for (auto& r : q.reads) libusb_free_transfer(r.transfer);
+    delete queue;
+  } else log("gc adapter: queued reads did not all return; left allocated");
+  return true;
+}
+
 void reader_thread() {
   if (!direct_adapter_allowed()) return;
   // The adapter is polled as fast as this thread asks again. The simulation and render threads run
@@ -403,11 +542,32 @@ void reader_thread() {
   const int rumble_rc = adapter_write(rumble_off, sizeof rumble_off, &rumble_wrote, 100);
   if (rumble_rc != 0 || rumble_wrote != sizeof rumble_off)
     log("gc adapter: initial rumble reset failed (%s, wrote %d)", libusb_error_name(rumble_rc), rumble_wrote);
-  int failures = 0, silent = 0;
   auto poll_window_start = std::chrono::steady_clock::now();
   auto last_report = poll_window_start;
   unsigned reports_in_window = 0;
-  while (g_running.load() && direct_adapter_allowed()) {
+  auto take_report = [&](const uint8_t* buf, int got) {
+    if (got != 37 || buf[0] != 0x21) return;
+    const auto received = std::chrono::steady_clock::now();
+    last_report = received;
+    if (lagtest_flash_mode() == 1) {
+      // Any socket: X white, A black (the lag test holds one, then the other).
+      uint8_t held = 0;
+      for (int port = 0; port < 4; ++port) if (buf[1 + port * 9] & 0x30) held |= buf[2 + port * 9];
+      if (held & 0x04) lagtest_flash_report(1); else if (held & 0x01) lagtest_flash_report(0);
+    }
+    if (++reports_in_window == 50) {
+      const double seconds = std::chrono::duration<double>(received - poll_window_start).count();
+      g_poll_rate_hz.store(seconds > 0.0 ? 50.0 / seconds : 0.0, std::memory_order_relaxed);
+      poll_window_start = received;
+      reports_in_window = 0;
+    }
+    std::lock_guard<std::mutex> lk(g_mutex);
+    std::memcpy(g_report, buf, 37);
+    g_report_time = received;
+    g_have_report = true;
+    phob_process(buf, received);
+  };
+  auto stale_check = [&] {
     const auto now = std::chrono::steady_clock::now();
     if (now - last_report >= std::chrono::milliseconds(500)) {
       g_poll_rate_hz.store(0.0, std::memory_order_relaxed);
@@ -416,32 +576,27 @@ void reader_thread() {
       std::lock_guard<std::mutex> lk(g_mutex);
       g_have_report = false;
     }
+  };
+  // libusb: several reads queued with the USB controller at once (Alan 12-03: the Lossless adapter showed 500 Hz,
+  // and Reset Adapter did not bring 1000 back). With one read at a time, the next was queued only after the last
+  // one came back; when that was late for the controller's next 1 ms poll, the poll was skipped, and a run of
+  // skips is the halved rate. Windows' own HID driver keeps reads queued the same way. Each finished read is
+  // queued again before its report is handed on. Falls back to one read at a time if transfers cannot be set up.
+  if (g_dev && g_ctx && queued_reads(send_start, take_report, stale_check, last_report)) {
+    g_poll_rate_hz.store(0.0, std::memory_order_relaxed);
+    g_running.store(false);
+    g_rumble_wake.notify_all();
+    return;
+  }
+  int failures = 0, silent = 0;
+  while (g_running.load() && direct_adapter_allowed()) {
+    stale_check();
     uint8_t buf[37];
     int got = 0;
     const int rc = adapter_read(buf, (int)sizeof buf, &got, 100);
     if (rc == 0) {
       failures = 0; silent = 0;
-      if (got == 37 && buf[0] == 0x21) {
-        const auto received = std::chrono::steady_clock::now();
-        last_report = received;
-        if (lagtest_flash_mode() == 1) {
-          // Any socket: X white, A black (the lag test holds one, then the other).
-          uint8_t held = 0;
-          for (int port = 0; port < 4; ++port) if (buf[1 + port * 9] & 0x30) held |= buf[2 + port * 9];
-          if (held & 0x04) lagtest_flash_report(1); else if (held & 0x01) lagtest_flash_report(0);
-        }
-        if (++reports_in_window == 50) {
-          const double seconds = std::chrono::duration<double>(received - poll_window_start).count();
-          g_poll_rate_hz.store(seconds > 0.0 ? 50.0 / seconds : 0.0, std::memory_order_relaxed);
-          poll_window_start = received;
-          reports_in_window = 0;
-        }
-        std::lock_guard<std::mutex> lk(g_mutex);
-        std::memcpy(g_report, buf, 37);
-        g_report_time = received;
-        g_have_report = true;
-        phob_process(buf, received);
-      }
+      take_report(buf, got);
     } else {
       if (rc == LIBUSB_ERROR_TIMEOUT) {
         // A timeout used to loop forever without counting, so an adapter that was connected but not

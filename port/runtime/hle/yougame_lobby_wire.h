@@ -1,5 +1,5 @@
-// The Friends lobby's room frames (Rooms rooms/src/mu-lobby.ts, frozen v1), for the 4-player Friends
-// lobby and the 2-seat Doubles home (Profile below): the game's side of the codec. Outgoing frames are checked exactly as Rooms checks them (validMuFrame: the envelope, each
+// The Friends lobby's room frames (Rooms rooms/src/mu-lobby.ts), for legacy Friends v1, declared Friends v2,
+// and the 2-seat Doubles home (Profile below): the game's side of the codec. Outgoing frames are checked exactly as Rooms checks them (validMuFrame: the envelope, each
 // op's own keys and nothing else, the ranges), and never go out over 1,024 characters. Incoming frames
 // are read strictly where the game relies on a field, and tolerantly elsewhere: Rooms may add keys
 // (settingsDigest, cardDigest, inputDelay) before or after this build ships, and a key the game does
@@ -11,13 +11,13 @@
 //   start {inputDelay 1-9}              frozen into setup (default 2 when absent)
 //   setup seats[].settingsDigest/cardDigest, setup.inputDelay
 //
-// Six seats (Triples, also optional): the room hold and the guest's ticket ask for lobby.seats 6
-// (yougame_friends.h). A Rooms that seats six answers with a state of six seats; one that does not
-// keeps four, exactly as before. Every Friends state is read as 4 or 6 seats; seats and ports 0-5.
+// Friends v2 declares its six seats, teams and modes in the ticket; it does not use the legacy v1 seats hint.
+// Legacy Friends v1 state remains readable for compatibility, with four or six seats.
 #pragma once
 #include <nlohmann/json.hpp>
 #include <array>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -45,9 +45,74 @@ inline constexpr std::array<int, 5> kDoublesStages = {{3, 8, 28, 31, 32}};
 // places the match). Doubles' rules are fixed (stock 4, 8 minutes, teams on, friendly fire on, pause
 // off), its start carries no stage (Rooms draws kDoublesStages[seed % 5]) and no input delay (2), and
 // it adds `cancel` (stop the search) and the state's `searching`.
-enum class Profile { Friends4, Doubles };
+enum class Profile { Friends4, FriendsV2, Doubles };
 inline constexpr int kDoublesSeats = 2;
-inline constexpr int seats_of(Profile p) { return p == Profile::Doubles ? kDoublesSeats : kSeats; }
+inline constexpr int seats_of(Profile p) { return p == Profile::Doubles ? kDoublesSeats : p == Profile::FriendsV2 ? kSeatsMax : kSeats; }
+inline constexpr bool friends_v2(Profile p) { return p == Profile::FriendsV2; }
+inline bool integer_at(const json& o, const char* key, int64_t lo, int64_t hi);
+struct Rules;
+
+struct FriendsMode {
+  std::string id;
+  int min_players = 2, max_players = 6;
+  bool teams = false, squad = false;
+};
+struct FriendsDeclaration {
+  int teams = 3, fighters = 4;
+  std::vector<FriendsMode> modes;
+};
+inline FriendsDeclaration native_friends_declaration() {
+  FriendsDeclaration out;
+  out.modes = {{"ffa", 2, 6, true, false}, {"squad", 2, 2, true, true}};
+  return out;
+}
+inline json friends_declaration_json(const FriendsDeclaration& d = native_friends_declaration()) {
+  json modes = json::array();
+  for (const auto& m : d.modes) {
+    json x = {{"id", m.id}, {"min", m.min_players}, {"max", m.max_players}};
+    if (m.teams) x["teams"] = true;
+    if (m.squad) x["squad"] = true;
+    modes.push_back(std::move(x));
+  }
+  return {{"teams", d.teams}, {"fighters", d.fighters}, {"modes", std::move(modes)}};
+}
+inline bool mode_id_ok(const std::string& id) {
+  if (id.empty() || id.size() > 32) return false;
+  for (unsigned char c : id)
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+  return true;
+}
+inline const FriendsMode* find_friends_mode(const FriendsDeclaration& d, const std::string& id) {
+  for (const auto& m : d.modes) if (m.id == id) return &m;
+  return nullptr;
+}
+inline bool mode_rules_ok(const FriendsDeclaration& friends, const std::string& mode, const Rules& rules);
+inline bool read_friends_declaration(const json& v, FriendsDeclaration* out) {
+  if (!v.is_object() || !integer_at(v, "teams", 0, kSeatsMax) ||
+      (v["teams"] != 0 && v["teams"].get<int>() < 2) ||
+      !integer_at(v, "fighters", 1, 26) || !v.count("modes") || !v["modes"].is_array() ||
+      v["modes"].empty() || v["modes"].size() > 16) return false;
+  FriendsDeclaration d;
+  d.teams = v["teams"].get<int>();
+  d.fighters = v["fighters"].get<int>();
+  std::set<std::string> seen;
+  for (const auto& x : v["modes"]) {
+    if (!x.is_object() || !x.count("id") || !x["id"].is_string() ||
+        !integer_at(x, "min", 2, kSeatsMax) || !integer_at(x, "max", 2, kSeatsMax) ||
+        x["min"].get<int>() > x["max"].get<int>() || x["max"].get<int>() > kSeatsMax ||
+        (x.count("teams") && !x["teams"].is_boolean()) || (x.count("squad") && !x["squad"].is_boolean())) return false;
+    FriendsMode mode;
+    mode.id = x["id"].get<std::string>();
+    if (!mode_id_ok(mode.id) || !seen.insert(mode.id).second) return false;
+    mode.min_players = x["min"].get<int>();
+    mode.max_players = x["max"].get<int>();
+    mode.teams = x.value("teams", false);
+    mode.squad = x.value("squad", false);
+    d.modes.push_back(std::move(mode));
+  }
+  if (out) *out = std::move(d);
+  return true;
+}
 
 struct Pick {
   int ch = 0, color = 0, team = 0;
@@ -180,14 +245,23 @@ inline Rules doubles_rules_old() {
 
 // Rooms validMuFrame, plus the optional hello op and start's inputDelay (both refused as `shape` by a
 // Rooms that does not have them yet; the session then stops sending them).
-inline bool valid_outgoing(const json& v) {
+inline bool valid_outgoing(const json& v, Profile profile = Profile::Friends4) {
   if (!v.is_object() || v.value("t", json()) != kType || !integer_at(v, "v", kVersion, kVersion) ||
       !v.count("op") || !v["op"].is_string()) return false;
   if (v.count("rev") && !integer(v["rev"], 0, 9007199254740991LL)) return false;   // Number.MAX_SAFE_INTEGER
   const std::string op = v["op"].get<std::string>();
   if (op == "stageSelect") return only_keys(v, {"t", "v", "op", "rev", "open"}) && v.count("rev") && v.count("open") && v["open"].is_boolean();
   if (op == "leave" || op == "cancel") return only_keys(v, {"t", "v", "op", "rev"});
-  if (op == "rules") return only_keys(v, {"t", "v", "op", "rev", "rules"}) && v.count("rules") && read_rules(v["rules"], nullptr, true);
+  if (op == "rules") {
+    if (!v.count("rules") || !read_rules(v["rules"], nullptr, true)) return false;
+    if (friends_v2(profile)) {
+      Rules rules;
+      if (!only_keys(v, {"t", "v", "op", "rev", "rules", "mode"}) || !v.count("mode") ||
+          !v["mode"].is_string() || !read_rules(v["rules"], &rules, true)) return false;
+      return mode_rules_ok(native_friends_declaration(), v["mode"].get_ref<const std::string&>(), rules);
+    }
+    return only_keys(v, {"t", "v", "op", "rev", "rules"}) && !v.count("mode");
+  }
   if (op == "start") {
     // Rooms lets stage be absent (Doubles' start: the stage is drawn); a Friends start always sends one.
     if (!only_keys(v, {"t", "v", "op", "rev", "stage", "inputDelay", "queue"})) return false;
@@ -217,8 +291,8 @@ inline bool valid_outgoing(const json& v) {
          (!v.count("team") || integer(v["team"], 0, kTeamMax));
 }
 // The frame's text, or empty when Rooms would refuse it (shape) or it is over 1,024 characters.
-inline std::string frame_text(const json& v) {
-  if (!valid_outgoing(v)) return {};
+inline std::string frame_text(const json& v, Profile profile = Profile::Friends4) {
+  if (!valid_outgoing(v, profile)) return {};
   std::string s = v.dump();
   return s.size() <= kFrameMax ? s : std::string();
 }
@@ -246,7 +320,11 @@ inline json unpick_frame(int seat, const int64_t* rev) {
 inline json lineup_frame(int seat, const std::vector<Pick>& line, int64_t rev) {
   json f = envelope("lineup"); f["rev"] = rev; f["seat"] = seat; f["members"] = lineup_json(line); return f;
 }
-inline json rules_frame(const Rules& r, int64_t rev) { json f = envelope("rules"); f["rev"] = rev; f["rules"] = rules_json(r); return f; }
+inline json rules_frame(const Rules& r, int64_t rev, const std::string& mode = {}) {
+  json f = envelope("rules"); f["rev"] = rev; f["rules"] = rules_json(r);
+  if (!mode.empty()) f["mode"] = mode;
+  return f;
+}
 inline json cpu_seat_frame(int seat, int level, int64_t rev) {
   json f = envelope("seat"); f["rev"] = rev; f["seat"] = seat; f["kind"] = "cpu"; f["level"] = level; return f;
 }
@@ -263,9 +341,13 @@ inline json start_frame(int stage, int64_t rev, int input_delay) {
 // Doubles: Start carries the rev only (no stage, no inputDelay: Rooms refuses them as fixed_rules).
 // A ranked search adds queue "ranked"; a Rooms without ranked Doubles refuses it (unranked_only, or
 // shape before it knew the key) and the select says so.
+// Tests only (MELEE_TEST_DOUBLES_RANKED_KEY, set by yougame_link.cpp): the key a ranked Start carries, to find
+// the one Rooms takes: 0 queue:"ranked" (as shipped), 1 ranked:true, 2 both.
+inline int& doubles_ranked_key() { static int key = 0; return key; }
 inline json doubles_start_frame(int64_t rev, bool ranked = false) {
   json f = envelope("start"); f["rev"] = rev;
-  if (ranked) f["queue"] = "ranked";
+  if (ranked && doubles_ranked_key() != 1) f["queue"] = "ranked";
+  if (ranked && doubles_ranked_key() != 0) f["ranked"] = true;
   return f;
 }
 // Doubles: stop the search. Any seated player may; Rooms refuses it with match_active once placed.
@@ -303,6 +385,8 @@ struct State {
   int size = kSeats;                    // the room's seats: kSeats, or kSeatsMax in a six-seat room (Doubles: 2)
   std::array<Seat, kSeatsMax> seats{};
   Rules rules;
+  FriendsDeclaration friends;
+  std::string mode;
   json setup;                           // the frozen setup during a match, else null
   // A refusal (sent only to the sender): error, action and the refused seat when there is one.
   std::string error, action;
@@ -338,6 +422,7 @@ struct Setup {
   uint32_t seed = 0;
   std::vector<SetupSeat> seats;
   Rules rules;
+  std::string mode;
   int stage = 0;
   int input_delay = 0;                  // 0 when Rooms froze none (the default, 2, applies)
   json frozen;                          // exactly what game-report and finish echo
@@ -399,12 +484,22 @@ inline const char* read_seat(const json& v, Seat* out) {
   return nullptr;
 }
 // The frozen setup object ({seed, seats, rules, stage}, plus what Rooms adds later). nullptr when usable.
-inline const char* read_setup_object(const json& o, Setup* out) {
+inline bool mode_rules_ok(const FriendsDeclaration& friends, const std::string& mode, const Rules& rules) {
+  const FriendsMode* declared = find_friends_mode(friends, mode);
+  return declared && (!rules.teams || declared->teams) && (!rules.squad || declared->squad) &&
+         rules.squad == declared->squad;
+}
+inline const char* read_setup_object(const json& o, Setup* out, Profile profile = Profile::Friends4) {
   if (!o.is_object()) return "setup";
   Setup s;
   if (!integer_at(o, "seed", 0, 0xFFFFFFFFLL)) return "seed";
   s.seed = (uint32_t)o["seed"].get<int64_t>();
   if (!o.count("rules") || !read_rules(o["rules"], &s.rules, false)) return "rules";
+  if (friends_v2(profile)) {
+    if (!o.count("mode") || !o["mode"].is_string()) return "mode";
+    s.mode = o["mode"].get<std::string>();
+    if (!mode_rules_ok(native_friends_declaration(), s.mode, s.rules)) return "mode rules";
+  } else if (o.count("mode") && o["mode"].is_string()) s.mode = o["mode"].get<std::string>();
   if (!integer_at(o, "stage", 2, 32) || !stage_ok(o["stage"].get<int64_t>())) return "stage";
   s.stage = (int)o["stage"].get<int64_t>();
   if (o.count("inputDelay")) {
@@ -485,9 +580,15 @@ inline Incoming decode(const json& m, Profile profile = Profile::Friends4) {
       if (s.seats[i].seat != (int)i) { in.why = "seat order"; return in; }
     }
     if (!m.count("rules") || !read_rules(m["rules"], &s.rules, false)) { in.why = "rules"; return in; }
+    if (friends_v2(profile)) {
+      if (!m.count("friends") || !read_friends_declaration(m["friends"], &s.friends) ||
+          !m.count("mode") || !m["mode"].is_string()) { in.why = "friends declaration"; return in; }
+      s.mode = m["mode"].get<std::string>();
+      if (!mode_rules_ok(s.friends, s.mode, s.rules)) { in.why = "mode rules"; return in; }
+    } else if (m.count("mode") && m["mode"].is_string()) s.mode = m["mode"].get<std::string>();
     if (m.count("squadProtocol")) {
       if (!integer_at(m, "squadProtocol", 1, 1)) { in.why = "squadProtocol"; return in; }
-      s.squad_protocol = profile == Profile::Friends4;
+      s.squad_protocol = profile == Profile::Friends4 || profile == Profile::FriendsV2;
     }
     if (profile == Profile::Doubles && s.rules.squad) { in.why = "squad outside friends"; return in; }
     if (s.rules.squad) for (auto& seat : s.seats) {
@@ -509,7 +610,7 @@ inline Incoming decode(const json& m, Profile profile = Profile::Friends4) {
     }
     if (m.count("setup") && !m["setup"].is_null()) {
       Setup check;
-      if (const char* why = read_setup_object(m["setup"], &check)) { in.why = why; return in; }
+      if (const char* why = read_setup_object(m["setup"], &check, profile)) { in.why = why; return in; }
       if (profile == Profile::Doubles && check.rules.squad) { in.why = "squad outside friends"; return in; }
       s.setup = check.frozen;
     }
@@ -520,7 +621,7 @@ inline Incoming decode(const json& m, Profile profile = Profile::Friends4) {
   }
   if (op == "setup") {
     Setup s;
-    if (const char* why = read_setup_object(m, &s)) { in.why = why; return in; }
+    if (const char* why = read_setup_object(m, &s, profile)) { in.why = why; return in; }
     if (profile == Profile::Doubles && s.rules.squad) { in.why = "squad outside friends"; return in; }
     if (!read_text(m, "matchId", 128, &s.match_id)) { in.why = "matchId"; return in; }
     s.rev = m.count("rev") && integer(m["rev"], 0, 9007199254740991LL) ? m["rev"].get<int64_t>() : -1;

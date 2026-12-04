@@ -33,17 +33,18 @@ int mu_online_active(void);
 int mu_online_proai_port(void);   /* shim/mu_online.c: the Pro AI seat this machine plays, -1 none */
 int mu_tmce_enabled(void);
 unsigned int mu_control_flags(void);   /* shim/mu_entry.c: MuHostApi.control_flags, 0 from an older host */
+unsigned long long mu_control_flags64(void);   /* version 39: all six Triples seats */
 unsigned char gm_GetCurrentGameMode(void);
 
 int snprintf(char* buffer, __SIZE_TYPE__ size, const char* format, ...);
 
-static unsigned int mu_controls_word;
+static unsigned long long mu_controls_word;
 /* Mid-match: the agreed bits a player has turned off with Start + D-pad (mu_controls_pad). Part of
  * the image, so a rollback snapshot carries it and a re-simulated frame takes the same decision. */
-static unsigned char mu_controls_off[4];
-static unsigned short mu_controls_msg_timer[4];   /* frames left of the "Tilt stick: off" line */
-static unsigned char mu_controls_msg_bit[4];
-static unsigned char mu_controls_shown[4];        /* what the line shows now: bit | 0x80 when on, 0 hidden */
+static unsigned char mu_controls_off[6];
+static unsigned short mu_controls_msg_timer[6];   /* frames left of the "Tilt stick: off" line */
+static unsigned char mu_controls_msg_bit[6];
+static unsigned char mu_controls_shown[6];        /* what the line shows now: bit | 0x80 when on, 0 hidden */
 
 /* Start + D-pad Down / Left / Right (Up is the taunt): tap jump off, tilt stick, automatic L-cancel. */
 static const unsigned short toggle_pad[3] = { HSD_PAD_DPADDOWN, HSD_PAD_DPADLEFT, HSD_PAD_DPADRIGHT };
@@ -52,21 +53,22 @@ static const unsigned char toggle_bit[3] = { MU_CONTROL_TAPJUMP_OFF, MU_CONTROL_
 
 void mu_controls_match_start(void)
 {
-    unsigned int word = mu_control_flags();
+    unsigned long long word = mu_control_flags64();
     /* A TM-CE exercise plays by its own rules (the same test the 20XX TE options use, shim/mu_te.c). */
     if (mu_tmce_enabled() && gm_GetCurrentGameMode() == 0x2B /* GM_EVENT */) {
         word = 0;
     }
     mu_controls_word = word;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 6; i++) {
         mu_controls_off[i] = 0;
         mu_controls_msg_timer[i] = 0;
         mu_controls_msg_bit[i] = 0;
         mu_controls_shown[i] = 0;
     }
     if (word != 0) {
-        OSReport("controls: match starts with P1 %02X P2 %02X P3 %02X P4 %02X\n", mu_controls_slot(word, 0),
-                 mu_controls_slot(word, 1), mu_controls_slot(word, 2), mu_controls_slot(word, 3));
+        OSReport("controls: match starts with P1 %02X P2 %02X P3 %02X P4 %02X P5 %02X P6 %02X\n",
+                 mu_controls_slot64(word, 0), mu_controls_slot64(word, 1), mu_controls_slot64(word, 2),
+                 mu_controls_slot64(word, 3), mu_controls_slot64(word, 4), mu_controls_slot64(word, 5));
     }
 }
 
@@ -77,7 +79,7 @@ int mu_control(const struct Fighter* fp, unsigned int bit)
         return 0;
     }
     slot = fp->player_idx;
-    if (slot < 0 || slot > 3 || !(mu_controls_slot(mu_controls_word, slot) & ~mu_controls_off[slot] & bit)) {
+    if (slot < 0 || slot > 5 || !(mu_controls_slot64(mu_controls_word, slot) & ~mu_controls_off[slot] & bit)) {
         return 0;
     }
     if (Player_GetPlayerSlotType(slot) != Gm_PKind_Human) {
@@ -92,10 +94,11 @@ int mu_control(const struct Fighter* fp, unsigned int bit)
 /* The agreed bits a slot may turn off and on again: never one the match did not agree on. */
 static unsigned toggleable(int slot)
 {
+    /* Mid-match toggles also need the game's four-entry raw pad-status table and pause guard. */
     if (slot < 0 || slot > 3) return 0;
     if (Player_GetPlayerSlotType(slot) != Gm_PKind_Human) return 0;
     if (mu_online_active() && slot == mu_online_proai_port()) return 0;
-    return mu_controls_slot(mu_controls_word, slot) & MU_CONTROL_TOGGLE_BITS;
+    return mu_controls_slot64(mu_controls_word, slot) & MU_CONTROL_TOGGLE_BITS;
 }
 
 /* Fighter_procInput, after the pad (or the replay's recorded input) is in held_buttons: Start + a
@@ -109,11 +112,12 @@ void mu_controls_pad(struct Fighter* fp)
      * player turned tap jump off and tilt stick on inside Training and saw nothing change, 11-25).
      * Nothing else is recorded or played against anyone there; every other mode keeps its word. */
     if (!mu_online_active() && gm_GetCurrentGameMode() == 0x1C /* GM_TRAINING */) {
-        const unsigned int live = mu_control_flags();
+        const unsigned long long live = mu_control_flags64();
         if (live != mu_controls_word) {
             mu_controls_word = live;
-            OSReport("controls: training now P1 %02X P2 %02X P3 %02X P4 %02X\n", mu_controls_slot(live, 0),
-                     mu_controls_slot(live, 1), mu_controls_slot(live, 2), mu_controls_slot(live, 3));
+            OSReport("controls: training now P1 %02X P2 %02X P3 %02X P4 %02X P5 %02X P6 %02X\n",
+                     mu_controls_slot64(live, 0), mu_controls_slot64(live, 1), mu_controls_slot64(live, 2),
+                     mu_controls_slot64(live, 3), mu_controls_slot64(live, 4), mu_controls_slot64(live, 5));
         }
     }
     if (mu_controls_word == 0 || fp == NULL || ftCo_IsCpuControlled(fp)) return;
@@ -139,7 +143,7 @@ void mu_controls_pad(struct Fighter* fp)
 /* What the host's automatic L-cancel asks: this slot's agreed press, turned off mid-match. */
 int mu_controls_lcancel_off(int slot)
 {
-    return slot >= 0 && slot < 4 && (mu_controls_off[slot] & MU_CONTROL_AUTO_LCANCEL) != 0;
+    return slot >= 0 && slot < 6 && (mu_controls_off[slot] & MU_CONTROL_AUTO_LCANCEL) != 0;
 }
 
 /* gmvs.c pause checks: Start pressed with one of the three D-pad directions held is the toggle, not
@@ -242,12 +246,12 @@ int mu_20xx103_on(void)
 {
     int slot;
     if (mu_controls_word == 0) return 0;
-    for (slot = 0; slot < 4; slot++)
-        if (mu_controls_slot(mu_controls_word, slot) & MU_CONTROL_20XX103) return 1;
+    for (slot = 0; slot < 6; slot++)
+        if (mu_controls_slot64(mu_controls_word, slot) & MU_CONTROL_20XX103) return 1;
     return 0;
 }
 
 int mu_20xx103_selected(void)
 {
-    return (mu_control_flags() & 0x20202020u) != 0;
+    return (mu_control_flags64() & 0x202020202020ull) != 0;
 }

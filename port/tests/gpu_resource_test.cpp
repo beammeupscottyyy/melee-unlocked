@@ -26,6 +26,7 @@ bool window_take_fullscreen_toggle() { return false; }
 bool window_take_activation() { return false; }
 void window_set_fullscreen(bool) {}
 bool window_is_fullscreen() { return false; }
+void window_set_client_size(int, int) {}
 void window_client_size(int* w, int* h) { if (w) *w = 640; if (h) *h = 480; }
 void window_set_title(const wchar_t*) {}
 void loading_show(const wchar_t*, size_t, size_t) {}

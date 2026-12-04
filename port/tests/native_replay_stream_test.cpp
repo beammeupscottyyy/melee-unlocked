@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "native_replay_stream.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -68,6 +69,22 @@ int main(int argc, char** argv) {
     CHECK(file.size() > 15 + raw_size);
     CHECK(sent == std::vector<uint8_t>(file.begin() + 15, file.begin() + 15 + raw_size));
     CHECK(calls == 1 + 1 + 2 + 4);   // table, Game Start, two split parts, four events
+  }
+  {
+    slippi::NativeReplayStream six;
+    std::vector<uint8_t> slippi_start(0x2F8, 1);
+    CHECK(six.begin_slippi(slippi_start, {}, 1700000000));
+    constexpr uint64_t word = (uint64_t(0x2A) << 40) | 0x12345678u;
+    six.set_controls64(word);
+    const auto file = six.encode();
+    const std::string key = "U\x0cmuControls64L";
+    const auto at = std::search(file.begin(), file.end(), key.begin(), key.end());
+    CHECK(at != file.end() && file.end() - at >= (std::ptrdiff_t)(key.size() + 8));
+    uint64_t recorded = 0;
+    for (int i = 0; i < 8; ++i) recorded = (recorded << 8) | uint8_t(*(at + key.size() + i));
+    CHECK(recorded == word);
+    const std::string legacy = "U\x0amuControlsl";
+    CHECK(std::search(file.begin(), file.end(), legacy.begin(), legacy.end()) != file.end());
   }
   std::puts("native replay stream tests passed");
 }

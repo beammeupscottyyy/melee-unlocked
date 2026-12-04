@@ -16,13 +16,13 @@ Player 2's recording keeps the game's own sound at 1% and voices at full.
     python tools/voice_pair_check.py --bin <...> --placement 1 --lag-ms 60 --jitter-ms 10 --loss-pct 5
     python tools/voice_pair_check.py --bin <...> --engines static            # Static Recomp: voices centred
     python tools/voice_pair_check.py --bin <...> --off 2                     # player 2 keeps it off
-    python tools/voice_pair_check.py --bin <...> --slippi                    # a Slippi pairing: never voice
+    python tools/voice_pair_check.py --bin <...> --slippi                    # a Slippi pairing: voice too (12-03)
 
 Pass (voice expected): every game started cleanly (checksums compared, none mismatched), both voice sessions on,
 frames sent by player 1 and received by player 2, nothing sent by player 2, the tone clearly in player 2's
 recording, and (Source Port, lined up against player 2's position trace) loudness following voice_scene's volume
 and left/right following the pan. --talk dpad: player 1 talked only part of the time. Silence expected (--off,
---slippi, open under the threshold): no frame sent or received.
+open under the threshold): no frame sent or received.
 """
 import argparse
 import math
@@ -241,7 +241,8 @@ def main():
         for k, g in enumerate(r["games"][:args.games]):
             if g["compared"] == 0 or g["mismatched"]:
                 problems.append(f"P{i + 1} game {k + 1}: {g['compared']} compared, {g['mismatched']} mismatched")
-    silent = args.off or args.slippi
+    # Voice in every mode (owner 12-03): a Slippi pairing of two Melee Unlocked builds carries it too.
+    silent = args.off
     if silent:
         for i, v in enumerate(voices):
             if v["session_on"] or v["sent"] or v["received"]:

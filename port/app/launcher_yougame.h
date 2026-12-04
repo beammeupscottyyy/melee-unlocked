@@ -126,6 +126,8 @@ bool staging_env();
 std::string site_url();
 // A GET with the launcher's own YouGame sign-in (its web view): the HTTP status (0: none) and the body. Never throws.
 int site_get(const std::string& path, std::string* body);
+// A public YouGame endpoint that does not need a player session. Never throws; 0 means no response.
+int site_public_get(const std::string& path, std::string* body);
 // The bridge: started once, it answers until the launcher exits. A new launch token per game start;
 // a token stays valid while that game may still be running.
 bool start_bridge(std::string* error);

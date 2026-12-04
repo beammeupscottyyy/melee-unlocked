@@ -48,7 +48,7 @@ inline constexpr int kMaxResends = 3;
 // NotReady: a seated human's game has not sent its hello (Rooms: digest_missing), shown only once Rooms
 // shows `ready` on any seat (a room before hello never does).
 enum class StartBlock { None, NotSeated, NotHost, MatchActive, PickRequired, PlayersRequired, NotReady, TeamsRequired,
-                        HumansRequired, Searching, SquadTwoPlayers, SquadCapability, SquadBudget, RankedHumans };
+                        HumansRequired, Searching, SquadTwoPlayers, SquadCapability, SquadBudget, RankedHumans, RulesSync };
 
 // The cross-team digest_mismatch (Rooms' teams-search-error, broadcast to the home after its search
 // found opponents on another version): the session's own name for it, so the screen tells it apart from
@@ -91,6 +91,7 @@ class Session {
   // Every room message goes through here. True when it was a lobby frame (welcome.muLobby included).
   bool receive(const json& m) {
     if (!m.is_object()) return false;
+    if (take_rules_x_ack(m)) return true;
     if (take_rules_x(m)) return true;
     if (take_chat(m)) return true;
     if (m.value("t", json()) == "welcome" && m.count("muLobby")) return take(decode(m["muLobby"], opt_.profile));
@@ -114,7 +115,8 @@ class Session {
     if (!doubles() && is_host() && rules_x_mine_ok_ && lobby_open() && (rules_x_sent_at_ == 0 || now >= rules_x_sent_at_ + kRulesXMs)) {
       json x = json::array();
       for (uint8_t b : rules_x_mine_) x.push_back(b);
-      out.push_back({{"t", "msg"}, {"d", {{"kind", "mu-rules-x"}, {"v", 1}, {"id", opt_.me}, {"x", std::move(x)}}}});
+      out.push_back({{"t", "msg"}, {"d", {{"kind", "mu-rules-x"}, {"v", kRulesXProtocol}, {"id", opt_.me},
+                                              {"rev", rules_x_revision_}, {"x", std::move(x)}}}});
       rules_x_sent_at_ = now ? now : 1;
     }
     for (auto& f : queue_) out.push_back(std::move(f));
@@ -128,6 +130,36 @@ class Session {
   }
   // Something else went out on the socket (the room's own ping): it counts as the keepalive.
   void note_sent(uint64_t now) { last_sent_ = now; }
+
+  // The room server's connection id for the current host. The lobby seat ids in the message body are
+  // participant ids; room messages carry the connection id separately in the server-authored `from`.
+  // Keep those identities distinct so another seated client cannot spoof the host's rules payload.
+  void set_host_connection(const std::string& connection) {
+    if (host_connection_ == connection) return;
+    host_connection_ = connection;
+    rules_x_ok_ = false;
+    rules_x_revision_ = 0;
+    rules_x_mine_ok_ = false;
+    rules_x_acks_.clear();
+    rules_x_frozen_ok_ = false;
+    rules_x_from_.clear();
+  }
+
+  // Match each server-authored room connection to its participant before accepting messages that
+  // contain a participant id. Only localIndex 0 can originate a game process's room.send messages.
+  void set_room_participants(const json& participants) {
+    room_participants_.clear();
+    if (!participants.is_array()) return;
+    for (const auto& p : participants) {
+      if (!p.is_object()) continue;
+      const auto local_index = p.find("localIndex");
+      if (local_index == p.end() || !integer(*local_index, 0, 0)) continue;
+      const auto id = p.find("id"), connection = p.find("connectionId");
+      if (id == p.end() || !id->is_string() || id->get_ref<const std::string&>().empty() ||
+          connection == p.end() || !connection->is_string() || connection->get_ref<const std::string&>().empty()) continue;
+      room_participants_.push_back({connection->get<std::string>(), id->get<std::string>()});
+    }
+  }
 
   // ---- the local player's intents (false: not possible now, nothing queued) ----
   bool hover(const Pick& p) {
@@ -232,21 +264,43 @@ class Session {
   // Rooms' own rules (it takes only the basic keys). Every game in the room plays the host's. ----
   static constexpr size_t kRulesX = 11;
   static constexpr uint64_t kRulesXMs = 3000;
+  static constexpr int kRulesXProtocol = 2;
   using RulesX = std::array<uint8_t, kRulesX>;
+  struct RulesXAck { std::string id; int64_t rev = 0; };
+  struct RoomParticipant { std::string connection, id; };
   static bool rules_x_valid(const RulesX& x) { return (x[0] == 0xFF || x[0] <= 4) && x[9] >= 5 && x[9] <= 20 && x[10] == 0; }
   bool set_rules_x(const RulesX& x) {
-    if (doubles() || !is_host() || !rules_x_valid(x)) return false;
+    if (doubles() || !is_host() || !lobby_open() || rules_x_frozen_ok_ || !rules_x_valid(x)) return false;
     if (rules_x_mine_ok_ && x == rules_x_mine_) return true;
-    rules_x_mine_ = x; rules_x_mine_ok_ = true; rules_x_sent_at_ = 0;   // out with the next frames
+    rules_x_mine_ = x;
+    rules_x_mine_ok_ = true;
+    rules_x_revision_ = rules_x_revision_ == INT64_MAX ? 1 : rules_x_revision_ + 1;
+    rules_x_acks_.clear();
+    rules_x_frozen_ok_ = false;
+    rules_x_sent_at_ = 0;   // out with the next frames
     return true;
   }
-  // The room's: this player's own as the host, else the last the host sent. False: none yet (items off).
-  bool rules_x(RulesX* out) const {
-    if (doubles() || !out) return false;
-    if (is_host()) { if (!rules_x_mine_ok_) return false; *out = rules_x_mine_; return true; }
-    const int h = state_.host;
-    if (h < 0 || h >= (int)kSeatsMax || !rules_x_ok_ || state_.seats[(size_t)h].id.empty() || state_.seats[(size_t)h].id != rules_x_from_) return false;
-    *out = rules_x_;
+  bool rules_x_synced() const {
+    if (doubles() || !is_host() || !rules_x_mine_ok_ || rules_x_revision_ <= 0) return false;
+    for (const auto& seat : state_.seats) {
+      if (seat.kind != Kind::Human || seat.id == opt_.me) continue;
+      const RoomParticipant* participant = nullptr;
+      for (const auto& candidate : room_participants_) if (candidate.id == seat.id) {
+        if (participant) return false;   // ambiguous identity: fail closed
+        participant = &candidate;
+      }
+      if (!participant || participant->connection == host_connection_) return false;
+      const auto ack = rules_x_acks_.find(participant->connection);
+      if (ack == rules_x_acks_.end() || ack->second.id != seat.id || ack->second.rev != rules_x_revision_) return false;
+    }
+    return true;
+  }
+  // The settings snapshot frozen for this match. Hosts freeze when Start is queued; guests freeze
+  // when Rooms publishes the accepted setup after acknowledging the same revision.
+  bool rules_x_for_setup(RulesX* out, int64_t* revision = nullptr) const {
+    if (doubles() || !out || !rules_x_frozen_ok_) return false;
+    *out = rules_x_frozen_;
+    if (revision) *revision = rules_x_frozen_revision_;
     return true;
   }
   // ---- chat (chat.h) on the lobby's select: lines as room messages to everyone in the room. The sender's name
@@ -267,7 +321,8 @@ class Session {
   }
   bool set_rules(const Rules& r) {
     if (doubles() || !host_can() || !rules_ok(r) || (r.squad && !squad_available())) return false;   // Doubles: fixed (Rooms: fixed_rules)
-    return shared(rules_frame(r, state_.rev));
+    const std::string mode = opt_.profile == Profile::FriendsV2 ? (r.squad ? "squad" : "ffa") : std::string();
+    return shared(rules_frame(r, state_.rev, mode));
   }
   bool set_cpu(int seat, int level) {
     if (!host_can() || !seat_ok(seat) || (state_.seats[seat].kind != Kind::Open && state_.seats[seat].kind != Kind::Cpu)) return false;
@@ -282,6 +337,14 @@ class Session {
   bool start(int stage) {
     if (doubles()) {
       if (can_start() != StartBlock::None) return false;
+      // Ranked alone (partner "Find online"): YouGame's ranked 2v2 is its public ranked queue, which a player
+      // joins with a plain ranked ticket, as its SDK's party search does (sdk.js startPartyQueue). The home's own
+      // search is casual only (a ranked Start is refused or ignored, production 12-03), and a ranked ticket while
+      // it runs is closed (teams_generation). So no Start goes to the home: this player's game queues itself.
+      if (ranked() && !owns_local() && humans_in_home() == 1) {
+        solo_ranked_ = true;
+        return true;
+      }
       start_stage_ = 0; start_rev_ = state_.rev; start_delay_sent_ = 0;
       start_ranked_ = ranked();
       return push(doubles_start_frame(state_.rev, start_ranked_));
@@ -291,6 +354,7 @@ class Session {
       if (state_.stage_select) stage_select(false);
       return false;
     }
+    if (!freeze_rules_x()) return false;
     start_squad_ = state_.rules.squad;
     start_stage_ = stage;
     start_rev_ = state_.rev;
@@ -300,6 +364,7 @@ class Session {
   // Doubles: stop the search (any seated player). Rooms refuses it with match_active once the match is
   // placed, and answers an idle cancel with nothing.
   bool cancel() {
+    if (doubles() && solo_ranked_) { solo_ranked_ = false; return true; }   // this player's own ranked search
     if (!doubles() || my_seat() < 0 || !state_.searching || left_) return false;
     return push(cancel_frame());
   }
@@ -330,9 +395,35 @@ class Session {
   bool is_host() const { return my_seat() >= 0 && (doubles() ? my_seat() == 0 : state_.host == my_seat()); }
   bool doubles() const { return opt_.profile == Profile::Doubles; }
   Profile profile() const { return opt_.profile; }
-  bool searching() const { return doubles() && state_.searching; }
+  bool searching() const { return doubles() && (state_.searching || solo_ranked_); }
+  // Tests: the ranked Start a home would get (the shape/unranked_only refusals it handles below).
+  bool start_ranked_for_test() {
+    start_stage_ = 0; start_rev_ = state_.rev; start_delay_sent_ = 0; start_ranked_ = true;
+    return push(doubles_start_frame(state_.rev, true));
+  }
+  // Ranked Doubles alone: this player's own ranked search (no home Start; yougame_link.cpp opens the ticket).
+  bool solo_ranked() const { return doubles() && solo_ranked_; }
+  void solo_ranked_over() { solo_ranked_ = false; }
+  int humans_in_home() const {
+    int n = 0;
+    for (int i = 0; i < state_.size && i < kSeatsMax; ++i)
+      if (state_.seats[(size_t)i].kind == Kind::Human || state_.seats[(size_t)i].kind == Kind::Local) ++n;
+    return n;
+  }
   // Doubles: the ranked queue. Rooms' word when its state names the queue, else this player's own choice.
-  bool ranked() const { return doubles() && (state_.ranked_shown ? state_.ranked : opt_.ranked); }
+  // Rooms' word wins (a guest in a friend's unranked home), except for this player's own ranked Start that
+  // Rooms took without its queue (ranked_by_ticket_): that home's search is ranked by its tickets.
+  bool ranked() const {
+    if (ranked_unavailable_) return false;
+    return doubles() && (ranked_by_ticket_ ? opt_.ranked : state_.ranked_shown ? state_.ranked : opt_.ranked);
+  }
+  // The site took no ranked Doubles search (production 12-03: bad_teams_lobby, only native unranked homes):
+  // this home searches Doubles instead, and the select says ranked is coming (MU_LOBBY_HINT_UNRANKED_ONLY).
+  void ranked_unavailable() {
+    if (ranked_unavailable_) return;
+    ranked_unavailable_ = true; ranked_refused_ = true;
+    refusal_ = "unranked_only"; refusal_action_ = "start"; ++refusal_count_;
+  }
   // Rooms refused the ranked ask (it has no ranked Doubles yet): START is not offered again on this home.
   bool ranked_refused() const { return ranked_refused_; }
   bool lobby_open() const { return known_ && state_.setup.is_null() && !has_setup_ && !left_ && !searching(); }
@@ -357,6 +448,7 @@ class Session {
     }
     if (!is_host()) return StartBlock::NotHost;
     if (!lobby_open()) return StartBlock::MatchActive;
+    if (rules_x_frozen_ok_) return StartBlock::MatchActive;
     if (state_.rules.squad) {
       int humans = 0, filled = 0;
       for (const auto& s : state_.seats) if (s.kind != Kind::Open) {
@@ -382,6 +474,7 @@ class Session {
     if (ready_seen_)
       for (const auto& s : state_.seats) if (s.kind == Kind::Human && !s.ready) return StartBlock::NotReady;
     if (state_.rules.teams && one_team) return StartBlock::TeamsRequired;
+    if (!rules_x_synced()) return StartBlock::RulesSync;
     return StartBlock::None;
   }
   // The last refusal Rooms sent this player (error, action), until the next one; refusal_count() goes up
@@ -464,7 +557,9 @@ class Session {
     }
     if (in.op == Op::Setup) {
       if (!has_setup_ && (done_match_.empty() || in.setup.match_id != done_match_) &&
-          (pending_call_off_.empty() || in.setup.match_id != pending_call_off_)) { setup_ = in.setup; has_setup_ = true; }
+          (pending_call_off_.empty() || in.setup.match_id != pending_call_off_)) {
+        setup_ = in.setup; has_setup_ = true; freeze_rules_x();
+      }
       return true;
     }
     const State& s = in.state;
@@ -506,7 +601,10 @@ class Session {
     if (state_.setup.is_null()) {
       stale_frozen_ = false;
       pending_call_off_.clear(); pending_frozen_ = json(); call_off_sent_ = false;   // the room let it go
-      if (has_setup_ && !began_) { has_setup_ = false; setup_ = Setup{}; }   // dropped before the splash
+      if (has_setup_) {
+        if (!began_) { has_setup_ = false; setup_ = Setup{}; }   // dropped before the splash
+        rules_x_frozen_ok_ = false; rules_x_frozen_revision_ = 0;
+      }
     } else if (!pending_call_off_.empty() && !has_setup_ &&
                (pending_frozen_.is_null() || state_.setup == pending_frozen_)) {
       // The called-off match's frozen setup, still in the room: stale (never planned), and called off the
@@ -517,7 +615,7 @@ class Session {
     }
     if (!state_.setup.is_null() && !has_setup_ && !stale_frozen_) {
       Setup frozen;
-      if (!read_setup_object(state_.setup, &frozen)) { setup_ = frozen; has_setup_ = true; }
+      if (!read_setup_object(state_.setup, &frozen)) { setup_ = frozen; has_setup_ = true; freeze_rules_x(); }
     }
   }
   void react(const State& s) {
@@ -530,9 +628,18 @@ class Session {
       } else hello_supported_ = false;
       return;
     }
-    // The ranked ask, refused: by name (unranked_only), or as a key Rooms does not know yet (shape,
-    // fixed_rules). Never sent again as unranked by itself: the player chose ranked.
-    if (a == "start" && doubles() && start_ranked_ && (e == "unranked_only" || e == "shape" || e == "fixed_rules")) {
+    // A Rooms that does not take the queue on Start (shape, fixed_rules: production 12-03 answered "start shape"):
+    // Start again without it. The ranked ask rides this player's queue ticket instead (doubles_queue_ticket:
+    // ranked true, queue "ranked"), which the site checks; the player still chose ranked.
+    if (a == "start" && doubles() && start_ranked_ && !ranked_by_ticket_ && (e == "shape" || e == "fixed_rules")) {
+      ranked_by_ticket_ = true;
+      start_ranked_ = false;
+      push(doubles_start_frame(state_.rev, false));
+      return;
+    }
+    // The ranked ask, refused by name (unranked_only): the ladder is closed. Never sent again as unranked by
+    // itself: the player chose ranked.
+    if (a == "start" && doubles() && (start_ranked_ || ranked_by_ticket_) && e == "unranked_only") {
       start_ranked_ = false; ranked_refused_ = true;
       refusal_ = "unranked_only";
       return;
@@ -540,9 +647,11 @@ class Session {
     if (a == "start" && e == "shape" && start_delay_sent_ && !start_squad_) {
       input_delay_supported_ = false;
       start_delay_sent_ = 0;
-      if (s.rev == start_rev_ && can_start() == StartBlock::None) push(start_frame(start_stage_, s.rev, 0));
+      rules_x_frozen_ok_ = false; rules_x_frozen_revision_ = 0;
+      if (s.rev == start_rev_ && can_start() == StartBlock::None && freeze_rules_x()) push(start_frame(start_stage_, s.rev, 0));
       return;
     }
+    if (a == "start") { rules_x_frozen_ok_ = false; rules_x_frozen_revision_ = 0; }
     // The host is back on the select after a refused Start: the watching guests must not wait on it.
     if (a == "start" && state_.stage_select) stage_select(false);
     if (a == "start" && e == "digest_missing" && my_seat() >= 0) { hello_seat_ = -1; send_hello(my_seat()); return; }
@@ -574,6 +683,24 @@ class Session {
     if (push(hello)) { hello_seat_ = seat; squad_hello_ = squad; }
   }
   bool host_can() const { return is_host() && lobby_open(); }
+  bool freeze_rules_x() {
+    if (doubles()) return false;
+    if (is_host()) {
+      if (!rules_x_synced()) return false;
+      rules_x_frozen_ = rules_x_mine_;
+      rules_x_frozen_revision_ = rules_x_revision_;
+      rules_x_frozen_ok_ = true;
+      return true;
+    }
+    const int h = state_.host;
+    if (h < 0 || h >= state_.size || !rules_x_ok_ || rules_x_revision_ <= 0 ||
+        state_.seats[(size_t)h].kind != Kind::Human || state_.seats[(size_t)h].id.empty() ||
+        state_.seats[(size_t)h].id != rules_x_from_) return false;
+    rules_x_frozen_ = rules_x_;
+    rules_x_frozen_revision_ = rules_x_revision_;
+    rules_x_frozen_ok_ = true;
+    return true;
+  }
   // A seat the host may change: any of the room's (four, or six), or in Doubles only the partner's (seat 1).
   bool seat_ok(int seat) const { return doubles() ? seat == 1 : seat >= 0 && seat < state_.size; }
   bool cpu_seat(int seat) const { return seat_ok(seat) && state_.seats[seat].kind == Kind::Cpu; }
@@ -581,7 +708,7 @@ class Session {
     return p.ch >= 0 && p.ch <= kCharMax && p.color >= 0 && p.color <= kColorMax && p.team >= 0 && p.team <= kTeamMax;
   }
   bool push(json f) {
-    if (frame_text(f).empty()) return false;
+    if (frame_text(f, opt_.profile).empty()) return false;
     queue_.push_back(std::move(f));
     return true;
   }
@@ -591,17 +718,51 @@ class Session {
     return push(std::move(f));
   }
 
-  // A room message with the host's items and damage (from anyone: rules_x() takes only the host's).
+  bool take_rules_x_ack(const json& m) {
+    if (m.value("t", json()) != "msg" || !m.count("d") || !m["d"].is_object()) return false;
+    const json& d = m["d"];
+    if (d.value("kind", json()) != "mu-rules-x-ack") return false;
+    const auto id = d.find("id"), rev = d.find("rev"), from_it = m.find("from");
+    if (!integer_at(d, "v", 1, 1) || id == d.end() || !id->is_string() || rev == d.end() ||
+        !integer(*rev, 1, INT64_MAX) || from_it == m.end() || !from_it->is_string()) return true;
+    const std::string& from = from_it->get_ref<const std::string&>();
+    if (!is_host() || rules_x_frozen_ok_ || from.empty() || from == host_connection_) return true;
+    const auto source = std::find_if(room_participants_.begin(), room_participants_.end(), [&](const RoomParticipant& p) {
+      return p.connection == from && p.id == id->get_ref<const std::string&>();
+    });
+    if (source == room_participants_.end() || rev->get<int64_t>() != rules_x_revision_) return true;
+    const auto end = state_.seats.begin() + state_.size;
+    const auto seat = std::find_if(state_.seats.begin(), end, [&](const Seat& s) {
+      return s.kind == Kind::Human && s.id == id->get_ref<const std::string&>();
+    });
+    if (seat == end) return true;
+    rules_x_acks_[source->connection] = RulesXAck{source->id, rev->get<int64_t>()};
+    return true;
+  }
+  // A room message with the host's items and damage; take_rules_x authenticates it against the server's `from`.
   bool take_rules_x(const json& m) {
     if (m.value("t", json()) != "msg" || !m.count("d") || !m["d"].is_object()) return false;
     const json& d = m["d"];
     if (d.value("kind", json()) != "mu-rules-x") return false;
-    const auto id = d.find("id"), x = d.find("x");
-    if (!integer_at(d, "v", 1, 1) || id == d.end() || !id->is_string() || x == d.end() || !x->is_array() || x->size() != kRulesX) return true;
+    const auto id = d.find("id"), rev = d.find("rev"), x = d.find("x");
+    if (!integer_at(d, "v", kRulesXProtocol, kRulesXProtocol) || id == d.end() || !id->is_string() ||
+        rev == d.end() || !integer(*rev, 1, INT64_MAX) || x == d.end() || !x->is_array() || x->size() != kRulesX) return true;
+    // Trust only the current host connection named by the Rooms server and its matching host seat id.
+    // `d.id` alone is caller supplied and is not an authentication signal.
+    const auto from_it = m.find("from");
+    if (from_it == m.end() || !from_it->is_string()) return true;
+    const std::string& from = from_it->get_ref<const std::string&>();
+    if (host_connection_.empty() || from != host_connection_ || state_.host < 0 || state_.host >= state_.size ||
+        state_.seats[(size_t)state_.host].kind != Kind::Human ||
+        id->get<std::string>() != state_.seats[(size_t)state_.host].id) return true;
     RulesX r{};
     for (size_t i = 0; i < kRulesX; ++i) { if (!integer((*x)[i], 0, 255)) return true; r[i] = (uint8_t)(*x)[i].get<int64_t>(); }
-    if (!rules_x_valid(r) || id->get<std::string>() == opt_.me) return true;
-    rules_x_ = r; rules_x_ok_ = true; rules_x_from_ = id->get<std::string>();
+    if (!rules_x_valid(r) || from == opt_.connection_id || rules_x_frozen_ok_) return true;
+    const int64_t incoming_rev = rev->get<int64_t>();
+    if (rules_x_ok_ && incoming_rev < rules_x_revision_) return true;
+    if (rules_x_ok_ && incoming_rev == rules_x_revision_ && r != rules_x_) return true;
+    rules_x_ = r; rules_x_ok_ = true; rules_x_revision_ = incoming_rev; rules_x_from_ = id->get<std::string>();
+    queue_.push_back({{"t", "msg"}, {"d", {{"kind", "mu-rules-x-ack"}, {"v", 1}, {"id", opt_.me}, {"rev", incoming_rev}}}});
     return true;
   }
   bool take_chat(const json& m) {
@@ -610,8 +771,15 @@ class Session {
     if (d.value("kind", json()) != "mu-chat") return false;
     const auto id = d.find("id"), b = d.find("b");
     if (!integer_at(d, "v", 1, 1) || id == d.end() || !id->is_string() || b == d.end() || !b->is_array() || b->empty() || b->size() > 1000) return true;
-    const std::string who = id->get<std::string>();
-    if (who == opt_.me) return true;
+    const auto from_it = m.find("from");
+    if (from_it == m.end() || !from_it->is_string()) return true;
+    const std::string& from = from_it->get_ref<const std::string&>();
+    if (from.empty() || from == opt_.connection_id) return true;
+    const auto source = std::find_if(room_participants_.begin(), room_participants_.end(), [&](const RoomParticipant& p) {
+      return p.connection == from && p.id == id->get_ref<const std::string&>();
+    });
+    if (source == room_participants_.end()) return true;
+    const std::string& who = source->id;
     std::string name;
     for (const auto& s : state_.seats) if (s.kind == Kind::Human && s.id == who) { name = s.name; break; }
     if (name.empty()) return true;   // only the room's own people
@@ -623,9 +791,13 @@ class Session {
   }
   std::mutex chat_mutex_;
   std::vector<ChatLine> chat_in_;
+  std::vector<RoomParticipant> room_participants_;
   RulesX rules_x_{}, rules_x_mine_{};
-  bool rules_x_ok_ = false, rules_x_mine_ok_ = false;
-  std::string rules_x_from_;
+  RulesX rules_x_frozen_{};
+  bool rules_x_ok_ = false, rules_x_mine_ok_ = false, rules_x_frozen_ok_ = false;
+  int64_t rules_x_revision_ = 0, rules_x_frozen_revision_ = 0;
+  std::map<std::string, RulesXAck> rules_x_acks_;
+  std::string rules_x_from_, host_connection_;
   uint64_t rules_x_sent_at_ = 0;
   std::string squad_budget_;
   bool squad_hello_supported_ = true;
@@ -663,7 +835,8 @@ class Session {
   int hello_seat_ = -1;
   bool hello_supported_ = true, input_delay_supported_ = true, ready_seen_ = false;
   int start_stage_ = 0, start_delay_sent_ = 0;
-  bool start_ranked_ = false, ranked_refused_ = false;
+  bool start_ranked_ = false, ranked_refused_ = false, ranked_by_ticket_ = false, ranked_unavailable_ = false;
+  bool solo_ranked_ = false;
   int64_t start_rev_ = -1;
   json last_shared_;
   int resends_ = 0;

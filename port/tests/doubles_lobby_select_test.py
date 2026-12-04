@@ -65,7 +65,7 @@ class DoublesRowOpensTheHome(unittest.TestCase):
         self.assertIn('const bool doubles_host = picker_scene && room.empty() && std::exchange(doubles_press, false);',
                       self.practice)
         self.assertIn('slippi::online::arm_friends_lobby(room, doubles ? yougame::lobby::Profile::Doubles : '
-                      'yougame::lobby::Profile::Friends4,', self.practice)
+                      'yougame::lobby::Profile::FriendsV2,', self.practice)
         # Only the player who opens a home chooses its queue: a guest's press of the slider never reaches a friend's home.
         self.assertIn('doubles_host && slippi::online::doubles_lobby_ranked());', self.practice)
         self.assertIn('std::make_shared<yougame::lobby::Control>(profile, ranked && room.empty());', self.online)

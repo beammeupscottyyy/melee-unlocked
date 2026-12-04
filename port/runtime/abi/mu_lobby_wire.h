@@ -165,7 +165,8 @@
 #define MU_LOBBY_HINT_SQUAD_RULES 29
 #define MU_LOBBY_HINT_SQUAD_UNAVAILABLE 30
 #define MU_LOBBY_HINT_RANKED_HUMANS 31   /* Ranked Doubles: a CPU partner can't play ranked. Guest 1 can. */
-#define MU_LOBBY_HINT_COUNT 32
+#define MU_LOBBY_HINT_RULES_SYNC 32     /* Friends host: waiting for every seated player to acknowledge item settings */
+#define MU_LOBBY_HINT_COUNT 33
 
 #define MU_LOBBY_RULES_SIZE 6
 #define MU_LOBBY_SEAT_SIZE (3 + 3 + 3 + 3 + MU_LOBBY_NAME + 9)
@@ -240,6 +241,7 @@ static inline const char* mu_lobby_hint_text(unsigned hint)
     case MU_LOBBY_HINT_FIXED_RULES: return "Doubles rules are fixed";
     case MU_LOBBY_HINT_UNRANKED_ONLY: return "Ranked Doubles is not open yet";
     case MU_LOBBY_HINT_RANKED_HUMANS: return "Ranked needs a person not a CPU";
+    case MU_LOBBY_HINT_RULES_SYNC: return "Syncing item settings...";
     case MU_LOBBY_HINT_TEAM_MISMATCH: return "The other team has a different version";
     case MU_LOBBY_HINT_SEARCH_STOPPED: return "Search stopped. Press START to retry";
     default: return "";

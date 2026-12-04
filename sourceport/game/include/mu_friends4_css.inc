@@ -126,6 +126,7 @@ static struct {
     unsigned char stopped_seen;     /* last frame's block_hint was SEARCH_STOPPED: its 2 s note shows once */
     unsigned char route_logged[MU_F4_DOORS];  /* Doubles: each seat's link route + 1 as last logged, 0: not yet */
     unsigned char own_drawn;        /* this player's door + 1 once drawn as HMN this visit, 0: not yet */
+    unsigned char ranked_closed;    /* YouGame refused this visit's ranked search: its queue is not open (stays said) */
 } mu_f4;
 
 static void mu_f4_marks_off(int freed);
@@ -197,6 +198,7 @@ static void mu_f4_note(unsigned hint)
 {
     mu_f4.note = (unsigned char) hint;
     mu_f4.note_frames = MU_F4_NOTE;
+    if (hint == MU_LOBBY_HINT_UNRANKED_ONLY) mu_f4.ranked_closed = 1;
 }
 /* The Doubles home (2 doors), and its search (the select locked, B cancels). */
 static int mu_f4_doubles(void) { return mu_f4.view_ok && (mu_f4.view.mode & MU_LOBBY_M_DOUBLES); }
@@ -853,6 +855,19 @@ static void mu_f4_local(CSSData* css, int mine)
     PlayerInitData* p = &css->vs.start.players[mine];
     unsigned char* sent = mine == mu_f4.view.my_seat ? mu_f4.sent : mu_f4.partner_sent;
     unsigned char req[4];
+    {
+        /* A new room or a new seat (two friends who typed each other's code hop rooms, 12-03): the
+         * room has none of this player's picks yet, so nothing sent before counts. */
+        static int seat_key = -1;
+        const int key = (mu_f4.view_ok && (mu_f4.view.flags & MU_LOBBY_F_KNOWN)) ? mu_f4.view.my_seat : -1;
+        if (key != seat_key) {
+            if (seat_key != -1 || key != -1)
+                OSReport("friends lobby: own seat %d -> %d, picks go to the room again\n", seat_key, key);
+            seat_key = key;
+            mu_f4.sent[0] = mu_f4.partner_sent[0] = 0xFF;
+            mu_f4.lineup_sent[0] = 0xFF;
+        }
+    }
     unsigned size = 1;
     if (door->p_kind != Gm_PKind_Human) {
         door->p_kind = door->p_kind_prev = Gm_PKind_Human;
@@ -906,6 +921,7 @@ static void mu_f4_local(CSSData* css, int mine)
         const MuLobbySeat* me = &mu_f4.view.seats[mine];
         if (sent[0] == 0xFF && (me->flags & MU_LOBBY_S_PICKED) && me->pick_ch == req[1] && me->pick_color == req[2] &&
             me->pick_team == req[3]) {
+            OSReport("friends lobby: pick %u already in the room's view (seat %d), not sent again\n", (unsigned) req[1], mine);
             memcpy(sent, req, size);
             return;
         }
@@ -924,7 +940,10 @@ static void mu_f4_local(CSSData* css, int mine)
         local[0] = req[0] == MU_LOBBY_OP_HOVER ? MU_LOBBY_OP_LOCAL_HOVER :
                    req[0] == MU_LOBBY_OP_PICK ? MU_LOBBY_OP_LOCAL_PICK : MU_LOBBY_OP_LOCAL_UNPICK;
         if (mu_f4_send(local, size)) memcpy(sent, req, size);
-    } else if (mu_f4_send(req, size)) memcpy(sent, req, size);
+    } else if (mu_f4_send(req, size)) {
+        if (req[0] != MU_LOBBY_OP_HOVER) OSReport("friends lobby: sent op %u char %u for seat %d\n", (unsigned) req[0], (unsigned) req[1], mine);
+        memcpy(sent, req, size);
+    } else if (req[0] != MU_LOBBY_OP_HOVER) OSReport("friends lobby: op %u for seat %d not sent\n", (unsigned) req[0], mine);
 }
 
 static unsigned char mu_f4_kind(unsigned lobby_kind)
@@ -1322,16 +1341,40 @@ static void mu_f4_rules_x(void)
         return;
     }
     {
-        /* Tests only (MELEE_TEST_LOBBY_ITEMS=<frequency 0-4>[:<damage ratio 5-20>]): the host's Item Switch
-         * and Rules screens set as a player would set them. */
+        /* Tests only (MELEE_TEST_LOBBY_ITEMS=<frequency 0-4|off>[:<damage ratio 5-20>[:<16-hex-digit native item mask>]]):
+         * the host's Item Switch and Rules screens set as a player would set them. */
         extern const char* mu_test_getenv(const char* name);
         const char* t = mu_test_getenv("MELEE_TEST_LOBBY_ITEMS");
-        if (t && t[0] >= '0' && t[0] <= '4') {
-            prefs->item_freq = (u8) (t[0] - '0');
-            if (t[1] == ':' && t[2] >= '0' && t[2] <= '9') {
-                int d = t[2] - '0';
-                if (t[3] >= '0' && t[3] <= '9') d = d * 10 + (t[3] - '0');
-                if (d >= 5 && d <= 20) g->damage_ratio = (u8) d;
+        if (t) {
+            const char* colon = t;
+            while (*colon && *colon != ':') ++colon;
+            size_t frequency_len = (size_t)(colon - t);
+            if (frequency_len == 3 && t[0] == 'o' && t[1] == 'f' && t[2] == 'f')
+                prefs->item_freq = 0xFF;
+            else if (frequency_len == 1 && t[0] >= '0' && t[0] <= '4')
+                prefs->item_freq = (u8) (t[0] - '0');
+            if (*colon == ':') {
+                const char* ratio = colon + 1;
+                const char* end = ratio;
+                int d = 0;
+                while (*end >= '0' && *end <= '9') { d = d * 10 + (*end - '0'); ++end; }
+                if (end > ratio && (*end == '\0' || *end == ':') && d >= 5 && d <= 20)
+                    g->damage_ratio = (u8) d;
+                if (*end == ':') {
+                    const char* mask = end + 1;
+                    u64 parsed = 0;
+                    int valid = 1, n;
+                    for (n = 0; n < 16; ++n) {
+                        const char c = mask[n];
+                        u8 nibble;
+                        if (c >= '0' && c <= '9') nibble = (u8) (c - '0');
+                        else if (c >= 'a' && c <= 'f') nibble = (u8) (c - 'a' + 10);
+                        else if (c >= 'A' && c <= 'F') nibble = (u8) (c - 'A' + 10);
+                        else { valid = 0; break; }
+                        parsed = (parsed << 4) | nibble;
+                    }
+                    if (valid && mask[16] == '\0') prefs->item_mask = parsed;
+                }
             }
         }
     }
@@ -1849,16 +1892,19 @@ static void mu_f4_panel_text(const MuLobbyView* v, unsigned hint, int noted, int
     p->spin[1] = 1;
     if (v->mode & MU_LOBBY_M_SEARCHING) {
         strcpy(p->line[1], "Searching for opponents");
-        p->gray = "Press B to cancel";
+        /* A Ranked Doubles home that YouGame searched as Doubles (it takes no ranked 2v2 search yet). */
+        p->gray = mu_f4.ranked_closed ? "Ranked soon: Doubles for now" : "Press B to cancel";
     } else if ((v->flags & MU_LOBBY_F_STARTED) || hint == MU_LOBBY_HINT_STARTING || hint == MU_LOBBY_HINT_IN_MATCH) {
         strcpy(p->line[1], "Match found");
         p->spin[1] = 2;
     } else if (noted && hint == MU_LOBBY_HINT_SEARCH_STOPPED) {
         strcpy(p->line[1], "Search stopped");
         p->spin[1] = 0;
-    } else if (noted && hint == MU_LOBBY_HINT_UNRANKED_ONLY) {
-        /* The room took no ranked search: said for the note's time, where the search's line is. */
+    } else if ((noted && hint == MU_LOBBY_HINT_UNRANKED_ONLY) || (mu_f4.ranked_closed && (v->mode & MU_LOBBY_M_RANKED))) {
+        /* The room took no ranked search: YouGame's Ranked Doubles queue is not open. Said for as long as this visit
+         * lasts (12-03: the line went back to "Press START to search" after 2 s and players thought START was broken). */
         strcpy(p->line[1], "Ranked is not open yet");
+        p->gray = "Play Doubles for now";
         p->spin[1] = 0;
     } else if (hint == MU_LOBBY_HINT_RANKED_HUMANS ||
                ((v->mode & MU_LOBBY_M_RANKED) && partner->kind == MU_LOBBY_KIND_LOCAL && want == MU_LOBBY_WANT_PROAI)) {

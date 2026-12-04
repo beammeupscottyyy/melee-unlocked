@@ -513,9 +513,9 @@ static void draw_community_code_overlays() {
                                 ImVec2(cx, top + s * 1.3f + 2.0f), IM_COL32(0, 0, 0, 200));
         draw->AddTriangleFilled(ImVec2(cx - s, top), ImVec2(cx + s, top), ImVec2(cx, top + s * 1.3f), colors[slot]);
       } else if (mine) {
-        const char* label = own_text.empty() ? "YOU" : own_text.c_str();
-        const float w = practice_menu::text_width(px, label);
-        practice_menu::text(draw, cx - w * 0.5f, y, px, colors[slot], label, 0.0f, true);
+        // The name is the game's own name tag now (host API 40, ifnametag.c): white letters on the port's
+        // plate in place of the P-number, as Slippi shows it. Nothing is drawn over it here.
+        continue;
       } else {   // a heart: two circles over a point
         const float r = px * 0.26f, cy = y + px * 0.45f;
         for (int pass = 0; pass < 2; ++pass) {
@@ -2196,7 +2196,7 @@ static void draw_lcancel_overlays() {
         ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s", lcancel::policy::ranked_hint);
       else if (agreement.active && (agreement.mine & MU_CONTROL_AUTO_LCANCEL))
         ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s",
-                           (mu_controls_slot(agreement.word, slippi::online::local_player_index()) & MU_CONTROL_AUTO_LCANCEL)
+                           (mu_controls_slot64(agreement.word, slippi::online::local_player_index()) & MU_CONTROL_AUTO_LCANCEL)
                                ? "Auto L-cancel: your opponent agreed. It is on this match."
                                : "Auto L-cancel: asking your opponent. Off this match unless they agree.");
       else
@@ -2264,7 +2264,8 @@ static void draw_skin_online_notice() {
   uint32_t skins = host::cosmetics::swapped_online_count(&stages);
   const auto& mod_status = source_port::mods::status();
   if (mod_status.retail_view)
-    for (const auto& skin : mod_status.pack_skins) skins += skin.served ? 0u : 1u;
+    // Only costumes and stages: a fighter's move file plays from the disc online by rule (gameplay) and is no skin.
+    for (const auto& skin : mod_status.pack_skins) skins += skin.skin && !skin.served && !skin.drawn ? 1u : 0u;
   if (!shown_this_visit && skins + stages > 0) {
     shown_this_visit = true;
     show_until = ImGui::GetTime() + 15.0;
@@ -7760,20 +7761,27 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
         {2560, 1440, "2560x1440 (16:9)"},
       };
       const int kPresets = (int)(sizeof kSizes / sizeof kSizes[0]);
-      char follow[80], custom[80];
+      char follow[80], custom[80], now[80];
       std::snprintf(follow, sizeof follow, "Follow window (now %dx%d)", (int)win_w, (int)win_h);
       std::snprintf(custom, sizeof custom, "Custom (%dx%d)", options.window_w, options.window_h);
-      const char* items[kPresets + 1];
+      std::snprintf(now, sizeof now, "Window now %dx%d", (int)win_w, (int)win_h);
+      const char* items[kPresets + 2];
       items[0] = follow;
       for (int i = 1; i < kPresets; ++i) items[i] = kSizes[i].name;
-      int count = kPresets, size_index = 0;
+      int count = kPresets, size_index = 0, custom_index = -1, now_index = -1;
+      const bool full = options.fullscreen || options.exclusive_fullscreen || host::window_is_fullscreen();
       if (options.window_pinned) {
         size_index = -1;
         for (int i = 1; i < kPresets; ++i)
           if (kSizes[i].w == options.window_w && kSizes[i].h == options.window_h) size_index = i;
-        if (size_index < 0) { items[kPresets] = custom; count = kPresets + 1; size_index = kPresets; }
+        if (size_index < 0) { custom_index = count; items[count++] = custom; size_index = custom_index; }
+        // The window is not the picked size (left fullscreen, dragged, or capped): show what it is now,
+        // so picking the same size again is a change and resizes the window (Alan 12-03: 720p after
+        // leaving exclusive fullscreen did nothing until another size was picked first).
+        if (!full && ((int)win_w != options.window_w || (int)win_h != options.window_h)) {
+          now_index = count; items[count++] = now; size_index = now_index;
+        }
       }
-      const bool full = options.fullscreen || options.exclusive_fullscreen || host::window_is_fullscreen();
       if (full) ImGui::BeginDisabled();
       if (settings_combo("Window size", &size_index, items, count)) {
         if (size_index == 0) options.window_pinned = false;
@@ -7781,8 +7789,10 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
           options.window_pinned = true;
           options.window_w = kSizes[size_index].w; options.window_h = kSizes[size_index].h;
           host::window_set_client_size(options.window_w, options.window_h);
+        } else if (size_index == custom_index) {
+          host::window_set_client_size(options.window_w, options.window_h);
         }
-        changed = true;
+        if (size_index != now_index) changed = true;
       }
       if (full) { ImGui::EndDisabled(); settings_hint("Fullscreen uses the whole screen. Stretch above fills it; the other aspects add bars."); }
       // A window bigger than the desktop cannot be shown with its title bar on screen, so Windows
@@ -9426,7 +9436,8 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
     ImGui::TextWrapped("1. Enable Use custom music.\n"
                        "2. Open music packs, then Tracks.txt for the disc track names.\n"
                        "3. For /audio/name.hps, put name.mp3 in MusicPacks/audio/. "
-                       "For random songs, put the songs in MusicPacks/audio/name/ (or name+othername/ for both).\n"
+                       "For random songs, put the songs in MusicPacks/audio/name/ (or name+othername/ for both). "
+                       "Songs in MusicPacks/audio/@stages/ play on any stage without songs of its own.\n"
                        "Re-enter the stage to play the replacement. Vanilla audio mode uses disc music.");
 #endif
     // With a game running the device holds the live value. Without one, which is the settings
@@ -12212,6 +12223,12 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
       else settings_hint("Adapter polling rate: --");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Incoming USB reports per second, shared by all four adapter sockets.\nThe game reads controller state once per frame.");
+      // A 1000 Hz adapter (Lossless and others) that a program read one report at a time (older Melee Unlocked,
+      // Dolphin) turns itself down to 500 Hz and stays there until it is plugged in again; no reset brings it back
+      // (measured on a Lossless adapter 12-03). This game keeps reads queued, so it stays at 1000 once replugged.
+      if (rate > 400.0 && rate < 600.0)
+        settings_hint("500 Hz: if this adapter is 1000 Hz, unplug it and plug it back in once. A program that read it "
+                      "one report at a time turned it down, and only plugging it in again restores 1000 Hz.");
       if (yougame::stdio_bridge()) {
         settings_hint("Managed by the YouGame app");
       } else {
@@ -12221,7 +12238,7 @@ bool settings_frame(SettingsState& state, RenderOptions& options) {
           host::gcadapter_request_reset();
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          ImGui::SetTooltip("Reopens the USB connection and recalibrates all four sockets.\nRelease buttons, sticks and triggers first. Use if inputs stick or the polling rate drops.");
+          ImGui::SetTooltip("Reopens the USB connection and recalibrates all four sockets.\nRelease buttons, sticks and triggers first. Use if inputs stick. A polling rate stuck at 500 Hz needs the adapter plugged in again.");
       }
       ImGui::Spacing();
     }
@@ -13760,6 +13777,19 @@ bool hdr_display_available() { return false; }
 
 // The local player tag code (user_gecko::hand_ports_of_codes), from the game thread.
 namespace gx {
+int code_tag_for_slot(int slot, std::string* text) {
+  if (slot < 0 || slot > 3 || !g_code_tag_on.load(std::memory_order_relaxed)) return 0;
+  const int me = slippi::online::is_online_match() ? slippi::online::local_player_index() : -1;
+  if (me < 0 || me > 3) return 0;
+  std::lock_guard<std::mutex> lock(g_code_tag_mutex);
+  if (slot == me) {
+    if (g_code_tag_arrow) return 3;
+    if (text) *text = g_code_tag_text.empty() ? std::string("YOU") : g_code_tag_text;
+    return 1;
+  }
+  const HudPlayerSnapshot& p = g_hud_players[slot];
+  return p.present && p.team >= 0 && p.team == g_hud_players[me].team ? 2 : 0;
+}
 void set_code_ally_tag(bool on, const std::string& text, bool arrow) {
   g_code_tag_on.store(on, std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(g_code_tag_mutex);

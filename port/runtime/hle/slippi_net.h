@@ -157,6 +157,8 @@ constexpr uint8_t MU_BUILD_CAPS_UPSTREAM_WARMUP = 0x80;
 // MU_BUILD fourth capability byte: takes and sends Together messages (NP_MSG_MU_MEDIA). Announced only while the Music &
 // Video plugin is loaded (host/mu_plugin.h).
 constexpr uint8_t MU_BUILD_CAPS4_MEDIA = 0x10;
+// MU_BUILD fifth capability byte, appended after caps4: version 39 control ABI and six-seat wire protocol.
+constexpr uint8_t MU_BUILD_CAPS5_CONTROLS6 = 0x01;
 
 // sf::Packet wire format: integers big-endian, bool as one byte, strings as u32 length + bytes.
 class Packet {
@@ -429,6 +431,7 @@ class NetplayClient {
                        bool pause_rule = false, no_pause = false;   // MU_BUILD_CAPS3_PAUSE_RULE / _NO_PAUSE
                        bool arena_ffa = false;        // MU_BUILD_CAPS3_ARENA_FFA
                        bool controls = false;         // MU_BUILD_CAPS4_CONTROLS (NP_MSG_MU_CONTROLS)
+                       bool controls6 = false;        // MU_BUILD_CAPS5_CONTROLS6 (wire v2, ports 0-5)
                        bool melee103 = false;         // MU_BUILD_CAPS4_20XX103
                        bool arena_stage_pick = false; // MU_BUILD_CAPS4_ARENA_STAGE_PICK
                        bool frozen_stadium = false;   // MU_BUILD_CAPS4_FROZEN_STADIUM
@@ -621,6 +624,7 @@ class NetplayClient {
   std::atomic<int8_t> remote_warmup_[REMOTE_PLAYER_MAX] = {-1, -1, -1, -1, -1};   // NP_MSG_MU_WARMUP, by remote index
   std::atomic<bool> yougame_peer_{false};
   std::atomic<int32_t> remote_pick_[REMOTE_PLAYER_MAX] = {-1, -1, -1, -1, -1};    // and the pick it carried
+  std::atomic<bool> voice_off_said_{false};   // "your opponent has voice chat on" shown once this connection
   std::atomic<bool> sent_voice_{false};     // this side's build said voice chat (MU_BUILD_CAPS4_VOICE)
   std::atomic<bool> voice_session_{false};  // host::voice session started by this connection
   uint64_t voice_hello_ms_[4] = {};          // when the version 2 hello last went to each player (one a second at most)

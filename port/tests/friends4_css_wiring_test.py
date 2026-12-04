@@ -303,7 +303,7 @@ class ReviewFixes(unittest.TestCase):
         for step in ('lobby.invite_stop->store(true);', 'lobby = FriendsLobby{};', '++g_lobby_arm;'):
             self.assertIn(step, disarm)
         # The one-argument arm is the Friends profile of the profiled one, which bumps the arm.
-        self.assertIn('arm_friends_lobby(room, yougame::lobby::Profile::Friends4);',
+        self.assertIn('arm_friends_lobby(room, yougame::lobby::Profile::FriendsV2);',
                       body(self.online, 'void arm_friends_lobby(const std::string& room)'))
         self.assertIn('++g_lobby_arm;', body(self.online, 'void arm_friends_lobby(const std::string& room, yougame::lobby::Profile profile, bool ranked)'))
         command = body(self.online, 'static bool lobby_command(')
@@ -404,8 +404,9 @@ class ReviewFixes(unittest.TestCase):
                       'yougame::friends::events.join_doubles());', practice)
         self.assertLess(practice.index('const int kind = room.empty() ? -1 : yougame::friends::events.room_kind(room);'),
                         practice.index('const bool doubles_guest = !room.empty()'))
-        self.assertIn('const bool lobby_guest = !doubles_guest && !room.empty() && (kind >= 0 ? kind == 1 : '
-                      'yougame::friends::events.join_players() == 4);', practice)
+        # A Friends invite of either seat count (4 or the v2 room's 6) is a Friends lobby guest.
+        self.assertIn('const bool lobby_guest = !doubles_guest && !room.empty() &&', practice)
+        self.assertIn('(kind >= 0 ? kind == 1 : ::yougame::friends_room_contract::friends_lobby_seats(', practice)
         self.assertNotIn('join_players() != 2', practice)
 
     def test_control_reset_is_gone(self):
@@ -897,7 +898,9 @@ int main() {
         self.assertIn('setup_hash_gate(bounded_remote_machine_count()', runtime)
         self.assertIn('lobby_plan->machines != remote_count + 1', runtime)
         self.assertIn('if (g_netplay->IsLocalVirtualPort(i)) continue;', runtime)
-        self.assertIn('lobby_session->owns_local() ? 1 : party.humans', read('port/runtime/hle/yougame_link.cpp'))
+        link = read('port/runtime/hle/yougame_link.cpp')
+        self.assertIn('const bool couch = lobby_session->owns_local();', link)
+        self.assertIn('couch ? 1 : party.humans', link)
         self.assertIn('player_idx = uint8_t(port_inputs_->owner[player_idx]);', net)
 
 

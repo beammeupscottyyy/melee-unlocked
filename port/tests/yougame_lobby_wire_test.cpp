@@ -26,6 +26,14 @@ static json setup_json() {
     "rules":{"teams":false,"friendlyFire":false,"mode":"stock","stocks":4,"minutes":8,"pause":false},
     "stage":3})");
 }
+static json v2_state_json() {
+  json state = state_json();
+  state["seats"].push_back({{"seat", 4}, {"kind", "open"}});
+  state["seats"].push_back({{"seat", 5}, {"kind", "open"}});
+  state["mode"] = "ffa";
+  state["friends"] = friends_declaration_json();
+  return state;
+}
 
 int main() {
   // ---- outgoing: each op's keys, exactly as validMuFrame takes them ----
@@ -38,6 +46,10 @@ int main() {
   CHECK(!unpick_frame(0, nullptr).count("rev"));
   CHECK(!frame_text(unpick_frame(1, &rev)).empty());
   CHECK(!frame_text(rules_frame(Rules{}, 0)).empty());
+  CHECK(valid_outgoing(rules_frame(Rules{}, 0, "ffa"), Profile::FriendsV2));
+  CHECK(!valid_outgoing(rules_frame(Rules{}, 0, "unknown"), Profile::FriendsV2));
+  CHECK(!valid_outgoing(rules_frame(Rules{}, 0), Profile::FriendsV2));
+  CHECK(!valid_outgoing(rules_frame(Rules{}, 0, "ffa"), Profile::Friends4));
   CHECK(!frame_text(cpu_seat_frame(1, 9, 3)).empty());
   CHECK(!frame_text(open_seat_frame(1, 3)).empty());
   CHECK(!frame_text(start_frame(0, 3, 0)).empty());
@@ -205,9 +217,35 @@ int main() {
   in = decode(st);
   CHECK(!in.why && in.state.setup == frozen);
 
+  // Friends v2 owns its six seats and declares the formats that may be used in the room.
+  {
+    json v2 = v2_state_json();
+    Incoming parsed = decode(v2, Profile::FriendsV2);
+    CHECK(parsed.op == Op::State && !parsed.why && parsed.state.size == 6 && parsed.state.mode == "ffa");
+    CHECK(parsed.state.friends.teams == 3 && parsed.state.friends.fighters == 4);
+    v2["mode"] = "squad";
+    v2["rules"]["squad"] = true;
+    parsed = decode(v2, Profile::FriendsV2);
+    CHECK(parsed.op == Op::State && !parsed.why && parsed.state.mode == "squad");
+    v2["mode"] = "unknown";
+    CHECK(decode(v2, Profile::FriendsV2).why);
+    v2 = v2_state_json();
+    v2["friends"]["modes"].push_back(v2["friends"]["modes"][0]);
+    CHECK(decode(v2, Profile::FriendsV2).why);
+    json v2_setup = setup_json();
+    v2_setup["mode"] = "ffa";
+    Incoming parsed_setup = decode(v2_setup, Profile::FriendsV2);
+    CHECK(parsed_setup.op == Op::Setup && !parsed_setup.why && parsed_setup.setup.mode == "ffa");
+    v2_setup["mode"] = "squad";
+    CHECK(decode(v2_setup, Profile::FriendsV2).why);
+  }
+
   // ---- the held room and its invites (desktop mu-friends.ts friendsLobbyTicket) ----
   using namespace yougame::friends;
   CHECK(lobby_compatibility("friends-lobby-1:mu-0.9.105-r12345678"));
+  CHECK(lobby_compatibility("friends-lobby-2:mu-1.0.57-r12345678"));
+  CHECK(lobby_v2_compatibility("friends-lobby-2:mu-1.0.57-r12345678"));
+  CHECK(!lobby_v2_compatibility("mu:friends-lobby-2:fixture"));
   CHECK(lobby_compatibility("mu:friends-lobby-1:fixture"));
   CHECK(lobby_compatibility("mu-x:friends-lobby-1"));
   CHECK(!lobby_compatibility("mu-0.9.105"));
@@ -218,6 +256,8 @@ int main() {
   CHECK(!lobby_compatibility("friends-lobby-1:a b"));
   CHECK(lobby_hold("friends-lobby-1:mu") ==
         json({{"type", "mpFriend"}, {"hold", true}, {"players", 4}, {"compatibility", "friends-lobby-1:mu"}}));
+  CHECK(lobby_hold("friends-lobby-1:mu", false, 0)["public"] == false);
+  CHECK(lobby_hold("friends-lobby-1:mu", false, 1)["public"] == true);
   CHECK(lobby_invite("abcdefghjkmn") ==
         json({{"type", "mpFriend"}, {"room", "abcdefghjkmn"}, {"players", 4}, {"multi", true}}));
   const json t = lobby_ticket("friends-lobby-1:mu", "abcdefghjkmn");   // held codes are 12 characters
@@ -265,6 +305,28 @@ int main() {
     const json t6 = lobby_ticket("friends-lobby-1:mu", "abcdefghjkmn", true);
     CHECK(t6["lobby"]["seats"] == 6 && t6["players"] == 4 && !t6.count("seats"));
     CHECK(!lobby_ticket("friends-lobby-1:mu", "abcdefghjkmn")["lobby"].count("seats"));
+  const json v2_hold = lobby_v2_hold("friends-lobby-2:mu");
+  CHECK(v2_hold["players"] == 6 && v2_hold["friends"] == friends_declaration_json() && v2_hold["public"] == false);
+  const json v2_friends = friends_declaration_json();
+  CHECK(v2_friends["modes"][0]["id"] == "ffa" && v2_friends["modes"][1]["id"] == "squad" &&
+        v2_friends["modes"][1]["min"] == 2 && v2_friends["modes"][1]["max"] == 2 &&
+        v2_friends["modes"][1]["teams"] == true && v2_friends["modes"][1]["squad"] == true);
+  CHECK(lobby_v2_hold("friends-lobby-2:mu", 1)["public"] == true);
+  // 1.0.58's one route: a player's own room code, the same on every build and from either case or spaces.
+  {
+    namespace rc = yougame::friends_room_contract;
+    const std::string home = rc::home_room("HERO#461");
+    CHECK(home.size() == 12 && home.rfind("mf", 0) == 0 && rc::valid_code(home));
+    CHECK(rc::home_room("hero#461") == home && rc::home_room(" HERO#461 ") == home);
+    CHECK(rc::home_room("HERO#462") != home && rc::home_room("").empty() && rc::home_room("   ").empty());
+    CHECK(lobby_v2_hold("friends-lobby-2:mu", -1, home)["room"] == home);
+    CHECK(!lobby_v2_hold("friends-lobby-2:mu", -1, "x!").count("room"));
+    CHECK(!lobby_v2_hold("friends-lobby-2:mu").count("room"));
+  }
+  const json v2_ticket = lobby_v2_ticket("friends-lobby-2:mu", "abcdefghjkmn");
+  CHECK(v2_ticket["players"] == 6 && v2_ticket["lobby"]["friends"] == friends_declaration_json());
+  CHECK(v2_ticket["lobby"]["compatibility"] == "friends-lobby-2:mu");
+  CHECK(v2_ticket["mode"] == "ffa");
     CHECK(lobby_invite("abcdefghjkmn", 6)["players"] == 6);
     CHECK(lobby_invite("abcdefghjkmn", 5)["players"] == 4);    // only four or six
   }

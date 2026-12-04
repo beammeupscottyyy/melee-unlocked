@@ -62,6 +62,14 @@ unsigned int mu_control_flags(void)
     return mu_host && mu_host->version >= 34 && mu_host->control_flags ? mu_host->control_flags() : 0;
 }
 
+/* Version 39: one byte per port for P1-P6; older hosts preserve the original P1-P4 word. */
+unsigned long long mu_control_flags64(void)
+{
+    if (mu_host && mu_host->version >= 39 && mu_host->control_flags64)
+        return (unsigned long long)mu_host->control_flags64();
+    return (unsigned long long)mu_control_flags();
+}
+
 /* Version 35: the 5-6 player (Triples) options, MU_TRIPLES_*; without a host, the defaults. */
 unsigned int mu_triples_flags(void)
 {
@@ -102,6 +110,13 @@ unsigned int mu_costume_visual(const char* dat_name, unsigned int* size)
 void mu_costume_visual_reset(void)
 {
     if (mu_host && mu_host->version >= 36 && mu_host->costume_visual_reset) mu_host->costume_visual_reset();
+}
+
+/* Version 40: a player tag code's own tag for a slot (MuHostApi.player_tag), 0 from an older host. */
+int mu_player_tag(int slot, char* out, int cap)
+{
+    if (out != NULL && cap > 0) out[0] = 0;
+    return mu_host && mu_host->version >= 40 && mu_host->player_tag ? (int) mu_host->player_tag(slot, out, cap) : 0;
 }
 
 /* Version 37: the badge on a slot's name tag (MuHostApi.player_badge), 0 from an older host. Display only. */

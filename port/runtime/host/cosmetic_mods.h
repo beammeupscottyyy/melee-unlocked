@@ -431,6 +431,10 @@ bool costume_draw_safe(const std::vector<uint8_t>& candidate, std::string* detai
 enum class CostumeParts { Same, AddsBones, Differ, Unknown };
 CostumeParts costume_parts_fit(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& candidate,
                                uint32_t* standard_bones, uint32_t* costume_bones);
+// Whether a costume can be drawn over the disc costume's bones online (the rule installed skins use: the
+// standard bones or extra ones after them, a file the game can draw, every texture animation the disc's
+// costume has). A mod disc's own costumes use it too (owner 11-28: "no more blocks ever"). *detail says why not.
+bool costume_drawable_online(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& candidate, std::string* detail);
 // The first texture the disc's costume animates and the candidate does not, or -1 (cosmetic_mods.cpp).
 int costume_missing_texture_anim(const std::vector<uint8_t>& clean, const std::vector<uint8_t>& candidate);
 // True while a mod's own code runs the game's costume texture setup (the Static Recomp sets it): then a

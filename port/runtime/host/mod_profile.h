@@ -93,6 +93,8 @@ struct Status {
   struct SkinNote {
     std::string path, layer, reason;   // "PlFxGr.dat", the layer's file name, "61 joints match"
     bool served = false, identical = false;
+    bool drawn = false;   // a costume played from the disc online with this one drawn over it (no block)
+    bool skin = false;    // a costume or stage (what the online note counts); a fighter's move file is not one
   };
   std::vector<SkinNote> pack_skins;
   // The game is showing the standard files right now (an online mode that plays the standard game).

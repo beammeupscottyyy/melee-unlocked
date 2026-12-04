@@ -164,8 +164,11 @@ int mu_practice_bridge(int op, int* a, int n)
     case MU_PR_SET_EVENT_BACKUP:
         /* The fighter, costume and port the character select starts from. */
         if (n < 3) return -1;
-        gmMainLib_804D3EE0->vs.unk_530.x2 = (s8) a[0];
-        gmMainLib_804D3EE0->vs.unk_530.x3 = (u8) a[1];
+        /* A negative character keeps the saved pick (the last online select's fighter and costume). */
+        if (a[0] >= 0) {
+            gmMainLib_804D3EE0->vs.unk_530.x2 = (s8) a[0];
+            gmMainLib_804D3EE0->vs.unk_530.x3 = (u8) a[1];
+        }
         gmMainLib_804D3EE0->vs.unk_530.x6 = (u8) a[2];
         return 0;
     case MU_PR_REQUEST_MAJOR:

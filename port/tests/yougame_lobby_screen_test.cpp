@@ -31,7 +31,7 @@ static json state(int64_t rev, int host, std::vector<json> seats, bool teams = f
           {"setup", nullptr}};
 }
 static Session::Options opts(const std::string& me) { Session::Options o; o.me = me; return o; }
-static Control::View view_of(Session& s, const std::array<LinkInfo, kSeats>& links = {}) {
+static Control::View view_of(Session& s, const std::array<LinkInfo, kSeatsMax>& links = {}) {
   Control c;
   c.run(s, links, "ROOM1");
   return c.view();
@@ -59,7 +59,7 @@ int main() {
         {StartBlock::NotHost, MU_LOBBY_HINT_WAIT_HOST},    {StartBlock::MatchActive, MU_LOBBY_HINT_IN_MATCH},
         {StartBlock::PickRequired, MU_LOBBY_HINT_PICK},    {StartBlock::PlayersRequired, MU_LOBBY_HINT_PLAYERS},
         {StartBlock::NotReady, MU_LOBBY_HINT_NOT_READY},   {StartBlock::TeamsRequired, MU_LOBBY_HINT_TEAMS},
-        {StartBlock::HumansRequired, MU_LOBBY_HINT_HUMANS},
+        {StartBlock::HumansRequired, MU_LOBBY_HINT_HUMANS}, {StartBlock::RulesSync, MU_LOBBY_HINT_RULES_SYNC},
     };
     for (const auto& row : table) { v.start = row.b; CHECK(block_hint(v, true) == row.hint); }
     v.started = true;
@@ -107,7 +107,7 @@ int main() {
     json st = state(5, 0, {seat_human(0, "a", true), seat_cpu(1, 7, true, 1), seat_human(2, "c"), seat_open(3)}, true);
     st["seats"][2]["hover"] = {{"char", 12}, {"color", 2}, {"team", 1}};
     CHECK(s.receive(st));
-    std::array<LinkInfo, kSeats> links{};
+    std::array<LinkInfo, kSeatsMax> links{};
     links[0] = {"direct", 3};      // my own seat: never drawn
     links[1] = {"direct", 3};      // a CPU: never drawn
     links[2] = {"relay", 48};
@@ -224,7 +224,8 @@ int main() {
     f.note = std::string("caf\xC3\xA9 ") + std::string(80, 'x');   // the menu font, one line
     out = screen_view(v, f);
     CHECK(std::strlen(out.note) == MU_LOBBY_NOTE - 1 && std::string(out.note).rfind("caf? x", 0) == 0);
-    CHECK(MU_LOBBY_VERSION == 6 && MU_LOBBY_VIEW_SIZE == 10 + 6 + MU_LOBBY_NOTE + 4 * MU_LOBBY_SEAT_SIZE);
+    CHECK(MU_LOBBY_VERSION == 7 && MU_LOBBY_VIEW_SIZE == MU_LOBBY_VIEW_HEAD + MU_LOBBY_RULES_SIZE +
+          MU_LOBBY_NOTE + MU_LOBBY_SEATS * MU_LOBBY_SEAT_SIZE);
   }
   // ---- the rules bytes: Stock's minutes may be 0 (no timer), Time's never ----
   {
@@ -238,7 +239,7 @@ int main() {
   }
   // Lineup state adds nine bytes per seat; new commands have exact lengths and ranges.
   {
-    CHECK(MU_LOBBY_VIEW_SIZE == 212);
+    CHECK(MU_LOBBY_VIEW_SIZE == MU_LOBBY_VIEW_HEAD + MU_LOBBY_RULES_SIZE + MU_LOBBY_NOTE + MU_LOBBY_SEATS * MU_LOBBY_SEAT_SIZE);
     const unsigned char claim[] = {MU_LOBBY_OP_LOCAL_SEAT,1}, release[] = {MU_LOBBY_OP_LOCAL_SEAT,0};
     const unsigned char bad[] = {MU_LOBBY_OP_LOCAL_SEAT,2};
     const unsigned char hover[] = {MU_LOBBY_OP_LOCAL_HOVER,2,0,0};
@@ -257,7 +258,7 @@ int main() {
       const unsigned char open_req[] = {MU_LOBBY_OP_STAGE_SELECT, 1}, wrong[] = {MU_LOBBY_OP_STAGE_SELECT, 2};
       CHECK(mu_lobby_request_ok(open_req, 2) && !mu_lobby_request_ok(wrong, 2) && !mu_lobby_request_ok(open_req, 1));
     }
-    CHECK(MU_LOBBY_CHARS == 26 && MU_LOBBY_OP_COUNT == 22 && mu_lobby_request_ok(req, sizeof req));
+    CHECK(MU_LOBBY_CHARS == 26 && MU_LOBBY_OP_COUNT == 23 && mu_lobby_request_ok(req, sizeof req));
     // PEEK: READ's view with no side effects, one byte like READ.
     const unsigned char peek[1] = {MU_LOBBY_OP_PEEK}, peek_long[2] = {MU_LOBBY_OP_PEEK, 0};
     CHECK(mu_lobby_request_size(MU_LOBBY_OP_PEEK) == 1 && mu_lobby_request_ok(peek, 1) && !mu_lobby_request_ok(peek_long, 2));
@@ -274,6 +275,7 @@ int main() {
   {
     MuLobbyView v{}, round{};
     v.my_seat = v.host_seat = 0;
+    v.seat_count = MU_LOBBY_SEATS_V1;
     v.rules = {0, 0, 0, 4, 8, 0};
     v.mode = MU_LOBBY_M_SQUAD | MU_LOBBY_M_SQUAD_AVAILABLE;
     v.seats[0].kind = MU_LOBBY_KIND_HUMAN;

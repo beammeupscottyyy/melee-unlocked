@@ -52,6 +52,8 @@ void forget_all();
 // ---- the word the game takes as a match starts: offline this PC's bits on every port (the game keeps
 // them to human ports), online the agreed word frozen for this match, 0 otherwise.
 uint32_t match_word();
+// Version 39 host/game ABI: the same word with all six Triples ports.
+uint64_t match_word64();
 
 // Automatic L-cancel was agreed for this player in the running YouGame Unranked match.
 bool lcancel_agreed();
@@ -65,7 +67,8 @@ struct Player {
 };
 // A connection where an exchange runs (controls_policy::exchange, every peer announced it).
 // ready: this player is already locked in (the exchange can start after the lock-in).
-void session_begin(int local_port, const std::vector<Player>& others, int mode, bool yougame, bool ready);
+void session_begin(int local_port, const std::vector<Player>& others, int mode, bool yougame, bool ready,
+                   uint8_t wire_version = 1);
 void session_end();
 bool session_active();
 // Messages to send now (and forgets them), and one from the opponent (its sender port checked by the
@@ -83,7 +86,7 @@ uint64_t fold_inputs(uint64_t inputs);
 bool settled();
 // The setup hashes agreed: this match plays this decision. owner[i]: whose offer in-game port i plays
 // with (the netplay port of its person's machine; -1 for a CPU or a Pro AI seat).
-void freeze(const int owner[4]);
+void freeze(const int owner[6]);
 // The online game's first frame: answers now count from the next match.
 void match_started();
 void match_ended();
@@ -107,7 +110,7 @@ struct View {
   unsigned mine = 0;          // what this player offers
   bool ready = false;
   std::vector<PeerView> peers;
-  uint32_t word = 0;          // the decision as it stands now
+  uint64_t word = 0;          // the decision as it stands now
 };
 View view();
 // The prompt's buttons: remembered for that opponent.

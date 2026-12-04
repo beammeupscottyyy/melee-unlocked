@@ -177,11 +177,30 @@ int main() {
       json picked = home(4, {seat_human(0, "a"), seat_open(1)}); picked["seats"][0]["pick"] = {{"char", 2}, {"color", 0}, {"team", 0}};
       CHECK(s.receive(picked) && s.ranked() && s.can_start() == StartBlock::None);
       (void) s.due(1);
-      CHECK(s.start(0));
+      // Ranked alone: no Start to the home; this player's own ranked search (yougame_link opens the plain ticket).
+      CHECK(s.start(0) && s.solo_ranked() && s.searching());
+      CHECK(s.due(2).empty());
+      CHECK(s.cancel() && !s.solo_ranked() && !s.searching());
+      {
+        const json solo_ticket = yougame::friends::doubles_ranked_solo_ticket("doubles-lobby-1:mu");
+        CHECK(solo_ticket["ranked"] == true && solo_ticket["queue"] == "ranked" && solo_ticket["players"] == 4 &&
+              !solo_ticket.count("teamsLobby") && !solo_ticket.count("party_room") && !solo_ticket.count("partySearch"));
+      }
+      // A ranked Start that does reach the home (a ranked pick the home still runs): one Start carries the queue.
+      s.start_ranked_for_test();
       const auto sent = s.due(2);
       CHECK(!sent.empty() && sent.back()["op"] == "start" && sent.back()["queue"] == "ranked");
+      // A Rooms that does not take the queue on Start (production 12-03: "start shape"): Start again without it,
+      // still ranked (the queue ticket carries it), and nothing on screen says ranked is closed.
       json refused = picked; refused["error"] = "shape"; refused["action"] = "start";
-      CHECK(s.receive(refused) && s.ranked_refused() && s.refusal() == "unranked_only");
+      CHECK(s.receive(refused) && !s.ranked_refused() && s.ranked());
+      const auto again = s.due(3);
+      CHECK(!again.empty() && again.back()["op"] == "start" && !again.back().count("queue"));
+      json casual_word = picked; casual_word["queue"] = "casual";
+      CHECK(s.receive(casual_word) && s.ranked());   // this player's own ranked search, by its tickets
+      // Refused by name: the ladder is closed, and the select says so.
+      json closed = picked; closed["error"] = "unranked_only"; closed["action"] = "start";
+      CHECK(s.receive(closed) && s.ranked_refused() && s.refusal() == "unranked_only");
       CHECK(refusal_hint(s.refusal(), s.refusal_action()) == MU_LOBBY_HINT_UNRANKED_ONLY);
       json cpu = picked; cpu["rev"] = 5; cpu["seats"][1] = seat_cpu(1, 5);
       CHECK(s.receive(cpu) && s.can_start() == StartBlock::RankedHumans && !s.start(0));
@@ -196,7 +215,10 @@ int main() {
       }
       // Rooms' word wins over this player's own choice (a guest in a friend's unranked home).
       json casual = picked; casual["rev"] = 6; casual["queue"] = "casual";
-      CHECK(s.receive(casual) && !s.ranked());
+      {
+        Session friend_home(o);   // never started ranked itself
+        CHECK(friend_home.receive(picked) && friend_home.receive(casual) && !friend_home.ranked());
+      }
       Session::Options u; u.me = "a"; u.profile = Profile::Doubles;
       Session plain(u);
       CHECK(plain.receive(picked) && !plain.ranked() && plain.start(0));
@@ -400,7 +422,8 @@ int main() {
     const json rsolo = doubles_queue_ticket(key, "abcdefghjkmn", "gen-1", 1, true);
     CHECK(rsolo["ranked"] == true && rsolo["queue"] == "ranked" && !rsolo.count("local_partner") && !rsolo.count("party") &&
           !rsolo.count("mu_doubles") && rsolo["partySearch"] == "gen-1" && rsolo["party_room"] == "abcdefghjkmn" &&
-          rsolo["lobby"] == solo["lobby"]);
+          !rsolo.count("teamsLobby") && rsolo["players"] == 4 && rsolo["mode"] == "teams" &&
+          rsolo["lobby"] == solo["lobby"]);   // the four-player search profile (12-03)
     const json rpair = doubles_queue_ticket(key, "abcdefghjkmn", "gen-1", 2, true);
     CHECK(rpair["party"] == json({{"id", "gen-1"}, {"n", 2}}) && rpair["queue"] == "ranked");
     const json radmit = doubles_match_ticket(key, true);

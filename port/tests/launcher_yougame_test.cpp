@@ -329,6 +329,11 @@ int main(int argc, char** argv) {
     CHECK(d["ok"] == true);
     const json sent2 = json::parse(f.last_ticket);
     CHECK(sent2["queue"] == "casual" && sent2["direct"] == "FRND#7" && sent2["after_match"] == "stay");
+    const std::string friends_v2 = R"({"teams":3,"fighters":4,"modes":[{"id":"ffa","min":2,"max":6,"teams":true},{"id":"squad","min":2,"max":2,"teams":true,"squad":true}]})";
+    const json v2_ticket = call(f, post(std::string(R"({"type":"mpTicket","players":6,"mode":"singles","ranked":false,"room":"abcdefghjkmn","lobby":{"version":1,"minPlayers":2,"maxLocalPlayers":1,"compatibility":"friends-lobby-2:mu","friends":)") + friends_v2 + "}}"));
+    CHECK(v2_ticket["ok"] == true);
+    const json sent_v2_ticket = json::parse(f.last_ticket);
+    CHECK(sent_v2_ticket["players"] == 6 && sent_v2_ticket["lobby"]["friends"] == json::parse(friends_v2));
       CHECK(call(f, post(R"({"type":"mpTicket","players":8,"mode":"mu-launcher","room":"m0abcdefghjk",
           "public":true,"lobby":{"version":1,"minPlayers":2,"maxLocalPlayers":1,"compatibility":"mu-launcher-room-1"}})"))["ok"] == true);
       const json public_room = json::parse(f.last_ticket);
@@ -360,6 +365,13 @@ int main(int argc, char** argv) {
     sent = json::parse(f.last_ticket);
     CHECK(sent["mode"] == "singles" && !sent.count("teams_lobby") && sent["players"] == 4 && sent["queue"] == "private" &&
           sent["lobby"]["minPlayers"] == 2);
+    const std::string friends_v2 = R"({"teams":3,"fighters":4,"modes":[{"id":"ffa","min":2,"max":6,"teams":true},{"id":"squad","min":2,"max":2,"teams":true,"squad":true}]})";
+    const json v2_hold = call(f, post(std::string(R"({"type":"mpFriend","hold":true,"players":6,"compatibility":"friends-lobby-2:mu","public":false,"friends":)") + friends_v2 + "}"));
+    CHECK(v2_hold["ok"] == true);
+    const json sent_v2_hold = json::parse(f.last_ticket);
+    CHECK(sent_v2_hold["players"] == 6 && sent_v2_hold["public"] == false && sent_v2_hold["lobby"]["compatibility"] == "friends-lobby-2:mu" &&
+          sent_v2_hold["mode"] == "ffa" && sent_v2_hold["lobby"]["friends"] == json::parse(friends_v2) &&
+          !sent_v2_hold["lobby"].count("seats"));
     CHECK(call(f, post(R"({"type":"mpFriend","hold":true,"players":3,"compatibility":"x"})"))["ok"] == false);
     CHECK(call(f, post(R"({"type":"mpRoom","code":"abcdefghjkmn","players":[]})"))["ok"] == true);
     // A ticket for a room named by its code is private; a search stays in its queue.

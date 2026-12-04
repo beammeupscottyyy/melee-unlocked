@@ -145846,7 +145846,7 @@ index 6d7000275..d67b9cf18 100644
  /* 2FC3BC */ void ifMagnify_802FC3BC(void);
  /* 2FC3C0 */ void ifMagnify_802FC3C0(s32 slot);
 diff --git a/src/melee/if/ifnametag.c b/src/melee/if/ifnametag.c
-index f8c4573e8..96fc0c379 100644
+index f8c4573e8f525dee196f83e1394793d97856f3f3..539b1e6512fcdbf6f4b9783354eb6a42ac8d3978 100644
 --- a/src/melee/if/ifnametag.c
 +++ b/src/melee/if/ifnametag.c
 @@ -100,8 +100,8 @@
@@ -145926,7 +145926,7 @@ index f8c4573e8..96fc0c379 100644
  {
      if (ifAll_IsHUDHidden() || un_804D6D6C) {
          int i;
-@@ -182,35 +191,38 @@ void fn_802FCAC4(HSD_GObj* gobj, int pass)
+@@ -182,35 +191,40 @@ void fn_802FCAC4(HSD_GObj* gobj, int pass)
      }
  }
  
@@ -145970,6 +145970,8 @@ index f8c4573e8..96fc0c379 100644
 +#ifdef MU_NATIVE
 +const char* mu_pro_tag_text(int slot);   /* shim/mu_practice_cpu.c: a pro AI's name, or NULL */
 +int mu_pro_tag_port_plate(int slot);      /* shim: draw that name on the port's coloured plate */
++int mu_tag_icon_room(int slot);           /* shim: 1 when the tag leaves room after the name (robot, DEV) */
++int mu_code_tag(int slot);                /* shim: a player tag code's tag, 1 name, 2 heart, 3 arrow, 0 none */
 +static float mu_pro_tag_shift(int slot);   /* below: the name moves left for the robot */
 +#endif
  static inline bool has_nametag(int slot)
@@ -145982,7 +145984,7 @@ index f8c4573e8..96fc0c379 100644
      if (Player_GetPlayerSlotType(slot) != Gm_PKind_Human ||
          Player_GetNametagSlotID(slot) == NAMETAG_DISABLED)
      {
-@@ -220,6 +232,34 @@ static inline bool has_nametag(int slot)
+@@ -220,6 +234,34 @@ static inline bool has_nametag(int slot)
      }
  }
  
@@ -146017,7 +146019,7 @@ index f8c4573e8..96fc0c379 100644
  void fn_802FCC44(HSD_GObj* gobj)
  {
      Vec3 vec;
-@@ -227,10 +267,22 @@ void fn_802FCC44(HSD_GObj* gobj)
+@@ -227,10 +269,26 @@ void fn_802FCC44(HSD_GObj* gobj)
      u8* slot = HSD_GObjGetUserData(gobj);
      HSD_JObj* jobj = gobj->hsd_obj;
      PAD_STACK(8);
@@ -146032,16 +146034,20 @@ index f8c4573e8..96fc0c379 100644
 +#ifdef MU_NATIVE
 +         /* PC settings, "Always show player tags": display only */
 +         || mu_player_tags_always()
++         /* A player tag code's name ("Force Nametag for Local Player"): always shown, as the code does */
++         || mu_code_tag(*slot) == 1
 +#endif
 +        )
 +#ifdef MU_NATIVE
 +        && !mu_nametag_hidden(*slot)
++        /* The code's heart or arrow takes the P-number's place: the host draws it there (display only) */
++        && mu_code_tag(*slot) < 2
 +#endif
 +    )
      {
          HSD_JObjClearFlags(HSD_JObjGetChild(jobj), JOBJ_HIDDEN);
      } else {
-@@ -244,12 +296,32 @@ void fn_802FCC44(HSD_GObj* gobj)
+@@ -244,12 +302,32 @@ void fn_802FCC44(HSD_GObj* gobj)
      Player_LoadPlayerCoords(*slot, &vec);
      vec.y += Player_800360D8(*slot);
      vec.y -= 2.5f;
@@ -146074,7 +146080,7 @@ index f8c4573e8..96fc0c379 100644
      }
  }
  
-@@ -263,35 +335,114 @@ static inline float inlineA1(float var_f31)
+@@ -263,35 +341,119 @@ static inline float inlineA1(float var_f31)
      }
  }
  
@@ -146122,7 +146128,7 @@ index f8c4573e8..96fc0c379 100644
 +{
 +    const char* pro = mu_pro_tag_text(slot);
 +    if (pro != NULL) {
-+        const float n = (float) mu_nametag_chars(pro) + MU_PRO_ICON_CHARS;
++        const float n = (float) mu_nametag_chars(pro) + (mu_tag_icon_room(slot) ? MU_PRO_ICON_CHARS : 0.0f);
 +        return n > 4.0f ? 4.0f / n : 1.0f;
 +    }
 +    return mu_nametag_fit(MU_TAG_TEXT(slot));
@@ -146130,7 +146136,7 @@ index f8c4573e8..96fc0c379 100644
 +/* How far left the name moves for the robot (640x480 units), 0 without one. */
 +static float mu_pro_tag_shift(int slot)
 +{
-+    if (mu_pro_tag_text(slot) == NULL) return 0.0f;
++    if (mu_pro_tag_text(slot) == NULL || !mu_tag_icon_room(slot)) return 0.0f;
 +    return MU_PRO_ICON_CHARS * MU_TAG_ADVANCE * mu_nametag_fit_slot(slot) * (NAMETAG_TEXT_SCALE_X / 0.4f) * 0.5f;
 +}
 +/* For the host's robot: its centre's distance right of the tag and its room's width, 640x480 units.
@@ -146139,7 +146145,7 @@ index f8c4573e8..96fc0c379 100644
 +{
 +    const char* pro;
 +    float f, ws;
-+    if (slot < 0 || slot >= Gm_Player_NumMax || (pro = mu_pro_tag_text(slot)) == NULL) return 0;
++    if (slot < 0 || slot >= Gm_Player_NumMax || (pro = mu_pro_tag_text(slot)) == NULL || !mu_tag_icon_room(slot)) return 0;
 +    f = mu_nametag_fit_slot(slot);
 +    ws = NAMETAG_TEXT_SCALE_X / 0.4f;
 +    *dx = (float) mu_nametag_chars(pro) * MU_TAG_ADVANCE * f * ws * 0.5f;
@@ -146147,6 +146153,11 @@ index f8c4573e8..96fc0c379 100644
 +    return 1;
 +}
 +#define NAMETAG_TEXT_FIT_SLOT(slot) (NAMETAG_TEXT_SCALE_X * mu_nametag_fit_slot(slot))
++/* The slot's tag object, for the shim to tie a code's tag to the tag it was made with. Display only. */
++void* mu_nametag_gobj(int slot)
++{
++    return slot >= 0 && slot < Gm_Player_NumMax ? (void*) un_804A1EE0[slot] : NULL;
++}
 +#else
 +#define MU_TAG_TEXT(slot) GetNameText(Player_GetNametagSlotID(slot))
 +#define NAMETAG_TEXT_FIT_SLOT(slot) NAMETAG_TEXT_SCALE_X
@@ -146200,7 +146211,7 @@ index f8c4573e8..96fc0c379 100644
      }
      {
          unsigned char* user_data = HSD_MemAlloc(sizeof(*user_data));
-@@ -301,23 +452,111 @@ void NameTag_Create(int slot)
+@@ -301,23 +463,111 @@ void NameTag_Create(int slot)
      HSD_GObj_SetupProc(gobj, fn_802FCC44, 17);
  }
  
@@ -146317,7 +146328,7 @@ index f8c4573e8..96fc0c379 100644
  }
  
  void un_802FD404(void)
-@@ -335,6 +574,16 @@ void un_802FD428(void)
+@@ -335,6 +585,16 @@ void un_802FD428(void)
      memzero(un_804D6D70, sizeof(un_804D6D70));
  }
  
@@ -146334,7 +146345,7 @@ index f8c4573e8..96fc0c379 100644
  void un_802FD450(void)
  {
      un_804D6D6C = 1;
-@@ -361,10 +610,28 @@ static inline HSD_GObj* un_802FD4C8_inline(int arg0)
+@@ -361,10 +621,28 @@ static inline HSD_GObj* un_802FD4C8_inline(int arg0)
      return GObj_Create(0xE, arg0, 0);
  }
  
@@ -146364,7 +146375,7 @@ index f8c4573e8..96fc0c379 100644
      int i;
      PAD_STACK(0x10);
      for (i = 0; i < Gm_Player_NumMax; i++) {
-@@ -374,18 +641,20 @@ void un_802FD4C8(void)
+@@ -374,18 +652,20 @@ void un_802FD4C8(void)
      un_804D6D6C = 0;
      memzero(un_804D6D70, i = sizeof(un_804D6D70));
      un_804D6D68 = (gobj = un_802FD4C8_inline(15));

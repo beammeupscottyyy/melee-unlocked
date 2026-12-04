@@ -5,7 +5,8 @@
 //  - ports: the setup's own, 0-based, humans first, CPUs after (Rooms freezeMuSetup). This machine
 //    plays the port its own id holds; the netplay session numbers the humans 0..humans-1 the same way.
 //  - seed: the setup's, as the RNG offset; stage: the setup's (Rooms already drew "random").
-//  - teams, friendly fire, stocks or time, minutes, pause: the setup's rules. Items stay off.
+//  - teams, friendly fire, stocks or time, minutes, pause: the setup's rules. Normal Friends also applies the
+//    host's acknowledged item settings revision. Doubles and connect-code matches keep their own rules paths.
 //  - CPUs: slot type 1, their level, the default CPU kind (4, the shipped block's).
 //  - every port that plays, human or CPU, gets the same writes on every machine, whatever the block
 //    held from an earlier match (it is kept between matches, and the setup hash covers it).
@@ -98,9 +99,10 @@ struct Plan {
   // The match has 20XX CPUs (an Arena room's 20XX bots, owner 11-24): every machine plays its CPU ports with
   // the 20XX AI on, so they stay in step (the game asks once a match, CMD_PROAI_SEAT).
   bool cpu_20xx = false;
-  // A Friends lobby's items and damage: the host's (lobby::Session::rules_x, MU_LOBBY_OP_RULES_X), as it was when
-  // the match froze. Played only when every peer's build plays them (MU_BUILD_CAPS4_LOBBY_RULES).
+  // A Friends lobby's items and damage: the host's acknowledged settings revision, frozen with Start and
+  // checked across peers before frame 1. Played only when every peer's build plays them (MU_BUILD_CAPS4_LOBBY_RULES).
   bool rules_x_on = false;
+  int64_t rules_x_revision = 0;
   std::array<uint8_t, 11> rules_x{};
 };
 
@@ -111,11 +113,18 @@ inline Plan refuse(const char* why) { Plan p; p.why = why; return p; }
 // with each other; this compares them with what this game actually runs).
 inline Plan plan(const Setup& s, const std::string& me, const std::string& settings_digest = {},
                  const std::string& card_digest = {}, Profile profile = Profile::Friends4, const std::string& squad_budget = {}) {
+  if (profile == Profile::FriendsV2) {
+    const auto friends = native_friends_declaration();
+    if (!mode_rules_ok(friends, s.mode, s.rules)) return refuse("mode rules");
+    const FriendsMode* mode = find_friends_mode(friends, s.mode);
+    if (!mode || s.seats.size() < (size_t)mode->min_players || s.seats.size() > (size_t)mode->max_players)
+      return refuse("mode seats");
+  }
   if (s.rules.squad) {
 #if !MU_SQUAD
     return refuse("squad_capability");
 #else
-    if (profile != Profile::Friends4 || s.seats.size() != 2) return refuse("squad_two_players");
+    if ((profile != Profile::Friends4 && profile != Profile::FriendsV2) || s.seats.size() != 2) return refuse("squad_two_players");
     if (s.rules.teams || s.rules.time || s.rules.stocks != 4) return refuse("squad_rules");
     if (s.squad_version != 3 || s.squad_budget.empty() || squad_budget.empty()) return refuse("squad_capability");
     if (s.squad_budget != squad_budget) return refuse("squad_budget");
@@ -133,7 +142,7 @@ inline Plan plan(const Setup& s, const std::string& me, const std::string& setti
 #endif
   }
   // A Friends room seats up to six (Triples); Doubles' match room always four.
-  const int seat_max = profile == Profile::Friends4 ? kSeatsMax : kSeats;
+  const int seat_max = profile == Profile::Doubles ? kSeats : kSeatsMax;
   if (s.seats.size() > size_t(seat_max)) return refuse("too many ports");
   if (s.seats.size() < 2) return refuse("fewer than 2 players");
   if (profile == Profile::Doubles) {
@@ -380,7 +389,15 @@ inline uint64_t setup_digest(const Plan& p) {
   const std::string text = p.frozen.dump();   // nlohmann objects keep keys sorted: canonical
   uint64_t h = mu_fnv64_bytes(MU_FNV64_OFFSET, "mu-lobby-setup-1", 16);
   h = mu_fnv64_bytes(h, text.data(), text.size());
-  return mu_fnv64_u8(h, (unsigned)p.ports);
+  h = mu_fnv64_u8(h, (unsigned)p.ports);
+  if (p.rules_x_on && !p.doubles && !p.code_match) {
+    const uint64_t revision = (uint64_t)p.rules_x_revision;
+    h = mu_fnv64_bytes(h, "mu-rules-x-v2", 13);
+    h = mu_fnv64_u32(h, (uint32_t)(revision >> 32));
+    h = mu_fnv64_u32(h, (uint32_t)revision);
+    h = mu_fnv64_bytes(h, p.rules_x.data(), p.rules_x.size());
+  }
+  return h;
 }
 
 // The room's participants who play this setup, each with its setup port as `slot` (the netplay session's
@@ -497,8 +514,9 @@ inline json finish_report(const Plan& p, const Outcome& o) {
 // not share a room), and if even that is too long, the whole key by its hash. `make(version)` builds the
 // game's key for a version; empty when it can't.
 inline constexpr const char* kFriendsTag = "friends-lobby-1:";
+inline constexpr const char* kFriendsV2Tag = "friends-lobby-2:";
 inline constexpr const char* kDoublesTag = "doubles-lobby-1:";
-inline const char* tag_of(Profile p) { return p == Profile::Doubles ? kDoublesTag : kFriendsTag; }
+inline const char* tag_of(Profile p) { return p == Profile::Doubles ? kDoublesTag : p == Profile::FriendsV2 ? kFriendsV2Tag : kFriendsTag; }
 template <class Make>
 std::string compatibility(const std::string& version, Make make, Profile profile = Profile::Friends4) {
   const std::string kTag = tag_of(profile);

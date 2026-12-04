@@ -50,6 +50,13 @@ int main() {
   CHECK(!plan(setup_of(setup_frame()), "cpu:1").ok);      // a CPU is nobody's seat
   json f = setup_frame(); f["inputDelay"] = 4;
   CHECK(plan(setup_of(f), "human-a").input_delay == 4);
+  json v2frame = setup_frame();
+  v2frame["mode"] = "ffa";
+  Incoming v2incoming = decode(v2frame, Profile::FriendsV2);
+  CHECK(v2incoming.op == Op::Setup && !v2incoming.why && v2incoming.setup.mode == "ffa");
+  CHECK(plan(v2incoming.setup, "human-a", {}, {}, Profile::FriendsV2).ok);
+  v2incoming.setup.mode = "squad";
+  CHECK(!plan(v2incoming.setup, "human-a", {}, {}, Profile::FriendsV2).ok);  // Squad mode needs its frozen rules and two seats
 
   // Refused setups: the game never builds a match the room could not have frozen.
   f = setup_frame(); f["seats"].erase(1); f["seats"].erase(1);
@@ -185,6 +192,16 @@ int main() {
   CHECK(setup_digest(p) != setup_digest(plan(setup_of(f), "human-a")));
   f = setup_frame(); f["seed"] = 8;
   CHECK(setup_digest(p) != setup_digest(plan(setup_of(f), "human-a")));
+  Plan synced_rules = p;
+  synced_rules.rules_x_on = true; synced_rules.rules_x_revision = 1;
+  synced_rules.rules_x = {{0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0}};
+  CHECK(setup_digest(synced_rules) != setup_digest(p));
+  Plan next_rules_revision = synced_rules; ++next_rules_revision.rules_x_revision;
+  CHECK(setup_digest(next_rules_revision) != setup_digest(synced_rules));
+  Plan changed_items = synced_rules; changed_items.rules_x[1] = 0x01;
+  CHECK(setup_digest(changed_items) != setup_digest(synced_rules));
+  Plan code_rules = synced_rules; code_rules.code_match = true;
+  CHECK(setup_digest(code_rules) == setup_digest(p));    // Arena/Pro-AI code matches keep their existing rules path
   // Key order on the wire never matters (Rooms compares canonically too).
   json shuffled = json::parse(R"({"stage":31,"seed":7,"rules":{"pause":false,"minutes":5,"stocks":3,"mode":"stock","friendlyFire":true,"teams":false},
     "seats":[{"team":0,"color":1,"char":2,"name":"A","id":"human-a","kind":"human","port":0,"seat":2},
@@ -197,6 +214,8 @@ int main() {
   auto make = [](const std::string& v) { return "mu-" + v + "-mod-0123456789abcdef"; };
   std::string c = compatibility("0.9.105", make);
   CHECK(c == "friends-lobby-1:mu-0.9.105-mod-0123456789abcdef");
+  const std::string c2 = compatibility("1.0.57", make, Profile::FriendsV2);
+  CHECK(c2 == "friends-lobby-2:mu-1.0.57-mod-0123456789abcdef");
   const std::string long_a(40, 'a');
   std::string long_b = long_a; long_b.back() = 'b';
   const std::string ca = compatibility(long_a, make), cb = compatibility(long_b, make);
@@ -208,7 +227,7 @@ int main() {
   CHECK(ch.size() <= 64 && ch.rfind("friends-lobby-1:mu-k", 0) == 0);
   CHECK(compatibility("1", huge) != compatibility("2", huge));
   CHECK(compatibility("1", [](const std::string&) { return std::string(); }).empty());
-  for (const std::string& k : {c, ca, cb, ch}) {
+  for (const std::string& k : {c, c2, ca, cb, ch}) {
     CHECK(yougame::friends::lobby_compatibility(k));
   }
 
