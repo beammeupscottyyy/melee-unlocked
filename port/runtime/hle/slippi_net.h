@@ -159,6 +159,9 @@ constexpr uint8_t MU_BUILD_CAPS_UPSTREAM_WARMUP = 0x80;
 constexpr uint8_t MU_BUILD_CAPS4_MEDIA = 0x10;
 // MU_BUILD fifth capability byte, appended after caps4: version 39 control ABI and six-seat wire protocol.
 constexpr uint8_t MU_BUILD_CAPS5_CONTROLS6 = 0x01;
+// 0x02 this game plays MeleeVS Tag Battle (a Friends room's "meleevs" mode). A MeleeVS match is refused unless every
+// peer sends it (MU_LOBBY_HINT_MELEEVS_UNAVAILABLE): a build without it would play a plain 2v2 with two CPUs.
+constexpr uint8_t MU_BUILD_CAPS5_MELEEVS = 0x02;
 
 // sf::Packet wire format: integers big-endian, bool as one byte, strings as u32 length + bytes.
 class Packet {
@@ -432,6 +435,7 @@ class NetplayClient {
                        bool arena_ffa = false;        // MU_BUILD_CAPS3_ARENA_FFA
                        bool controls = false;         // MU_BUILD_CAPS4_CONTROLS (NP_MSG_MU_CONTROLS)
                        bool controls6 = false;        // MU_BUILD_CAPS5_CONTROLS6 (wire v2, ports 0-5)
+                       bool meleevs = false;          // MU_BUILD_CAPS5_MELEEVS
                        bool melee103 = false;         // MU_BUILD_CAPS4_20XX103
                        bool arena_stage_pick = false; // MU_BUILD_CAPS4_ARENA_STAGE_PICK
                        bool frozen_stadium = false;   // MU_BUILD_CAPS4_FROZEN_STADIUM

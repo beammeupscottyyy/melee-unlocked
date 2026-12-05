@@ -81,6 +81,7 @@ struct SessionIO {
   std::function<void(const std::string&,const json&,const std::string&,int)> roster;
   std::function<bool()> css_ready = [] { return true; };
   std::function<std::string(const std::string&)> freeze_pick;
+  std::function<int()> tag_bind = [] { return 0; }; // this machine's MeleeVS Tag Bind, sent to every seat
   std::function<void(const std::string&,bool)> waiting;
   std::function<void(int)> progress; // percent of the host's state received (Friends handoff guest)
   // Human entry freezes Rooms config, then relaunches; it never boots this running engine.

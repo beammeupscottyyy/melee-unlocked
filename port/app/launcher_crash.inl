@@ -67,9 +67,12 @@ bool post(const std::vector<uint8_t>& zip, const std::string& engine, const std:
   bool ok = false;
   if (HINTERNET connect = WinHttpConnect(session, host, parts.nPort, 0)) {
     if (HINTERNET req = WinHttpOpenRequest(connect, L"POST", path, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE)) {
+      // Beta: new lobby system: marked in the note (the relay posts it as text) and in X-MU-Beta (launcher_beta.h).
+      const std::string marked = launcher::beta::mark_note(g_lobby_beta, note);
       const std::wstring headers = L"Content-Type: application/zip\r\nX-MU-Version: " + widen(MELEE_PORT_VERSION) +
                                    L"\r\nX-MU-Engine: " + widen(engine) + L"\r\nX-MU-Crash: " + widen(url_safe_header(where)) +
-                                   L"\r\nX-MU-Kind: " + widen(kind) + L"\r\nX-MU-Note: " + widen(url_encode(note.substr(0, 2000))) + L"\r\n";
+                                   L"\r\nX-MU-Kind: " + widen(kind) + L"\r\nX-MU-Note: " + widen(url_encode(marked.substr(0, 2000))) + L"\r\n" +
+                                   (g_lobby_beta ? widen(launcher::beta::kReportHeader) + L"\r\n" : std::wstring());
       if (WinHttpSendRequest(req, headers.c_str(), (DWORD)-1, (LPVOID)zip.data(), (DWORD)zip.size(), (DWORD)zip.size(), 0) &&
           WinHttpReceiveResponse(req, nullptr)) {
         DWORD status = 0, len = sizeof status;

@@ -9,15 +9,25 @@ BASE = '039c4bf4ca33338c35d21901ad19b7ede19d19ad'
 
 
 def prepare(decomp, archive=None):
-    patch = ROOT / 'sourceport/patches/melee-native.patch'
+    # Applied in order. meleevs-native.patch holds MeleeVS's own edits (#if MU_MELEEVS), kept apart
+    # so they stay readable and rebase on their own.
+    patches = [ROOT / 'sourceport/patches' / name
+               for name in ('melee-native.patch', 'meleevs-native.patch')]
+    patches = [p for p in patches if p.exists()]
     def git(*args):
         return subprocess.run(['git', '-C', str(decomp), *args], capture_output=True, text=True)
+    def applied(patch):
+        return git('apply', '--reverse', '--check', str(patch)).returncode == 0
     if archive and git('rev-parse', '--show-toplevel').stdout.strip() != str(decomp.resolve()):
         subprocess.run(['git', '-C', str(decomp), 'init', '-q'], check=True)
-    if git('apply', '--reverse', '--check', str(patch)).returncode == 0:
+    if applied(patches[-1]):
         print('Native Melee sources are already prepared.')
         return
-    if archive:
+    # A tree prepared before a later patch existed only needs the patches it lacks.
+    start = 1 if len(patches) > 1 and applied(patches[0]) else 0
+    if start:
+        pass  # the tree checks below already ran when the earlier patches went on
+    elif archive:
         # git archives lack .git. Verify both their embedded pinned commit and
         # every extracted file before applying; never accept an arbitrary tree.
         with archive.open('rb') as stream:
@@ -41,12 +51,13 @@ def prepare(decomp, archive=None):
         status = git('status', '--porcelain', '--untracked-files=no')
         if status.returncode or status.stdout.strip():
             raise SystemExit('Melee sources have local changes. Use a clean checkout before applying the native patch.')
-    check = git('apply', '--check', str(patch))
-    if check.returncode:
-        raise SystemExit(check.stderr)
-    result = git('apply', str(patch))
-    if result.returncode:
-        raise SystemExit(result.stderr)
+    for patch in patches[start:]:
+        check = git('apply', '--check', str(patch))
+        if check.returncode:
+            raise SystemExit(check.stderr)
+        result = git('apply', str(patch))
+        if result.returncode:
+            raise SystemExit(result.stderr)
     print('Prepared the released native Melee sources.')
 
 

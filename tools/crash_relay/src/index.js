@@ -114,7 +114,7 @@ export default {
     try {
       report = sanitizedReport(body, request.headers.get("x-mu-version"),
         request.headers.get("x-mu-engine"), request.headers.get("x-mu-crash") || "",
-        decodeNote(request.headers.get("x-mu-note")), kind);
+        decodeNote(request.headers.get("x-mu-note")), kind, request.headers.get("x-mu-beta") === "lobby");
     } catch (error) {
       if (error instanceof InvalidZip) return new Response("unsupported diagnostic zip", { status: 415 });
       throw error;
@@ -122,7 +122,7 @@ export default {
     const now = new Date();
     const id = now.toISOString().replace(/[:.]/g, "-") + "-" + crypto.randomUUID().slice(0, 8);
     const key = "r:" + id;
-    const meta = { kind, version: report.version, engine: report.engine, where: report.where.slice(0, 200),
+    const meta = { kind, beta: report.beta, version: report.version, engine: report.engine, where: report.where.slice(0, 200),
                    note: report.note.slice(0, 300), trace: !!report.trace };
     await env.REPORTS.put(key, report.markdown, { metadata: meta, expirationTtl: KEEP_SECONDS });
     if (report.trace) {
@@ -139,8 +139,8 @@ export default {
         // Logs are a player's "Send logs" (the game kept running), not a crash: said so in the text
         // and the file names, so the channel does not read as a list of crashes.
         content: kind === "logs"
-          ? `Logs (not a crash): ${report.label} (${report.engine})`
-          : `Crash report: ${report.label} (${report.engine})\n${report.where}`,
+          ? `Logs (not a crash): ${report.label} (${report.engine})${report.beta ? " [Beta lobby]" : ""}`
+          : `Crash report: ${report.label} (${report.engine})${report.beta ? " [Beta lobby]" : ""}\n${report.where}`,
         allowed_mentions: { parse: [] },
       }));
       const reportId = now.getTime();

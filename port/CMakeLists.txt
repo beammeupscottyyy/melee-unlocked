@@ -86,6 +86,7 @@ if(MELEE_NO_SLIPPI)
   foreach(ns_removed
       runtime/hle/exi_slippi.cpp runtime/hle/slippi_net.cpp runtime/hle/slippi_mm_service.cpp runtime/hle/slippi_online.cpp runtime/hle/slippi_spectate.cpp
       runtime/hle/slippi_report.cpp runtime/hle/slippi_playback.cpp runtime/hle/native_practice.cpp runtime/hle/menu_label_art.cpp
+      runtime/hle/yg_page.cpp runtime/hle/yg_panel.cpp   # the lobby beta's YouGame page rides on the online menu
       runtime/hle/native_practice_model.cpp runtime/hle/native_replay_stream.cpp runtime/hle/jukebox.cpp
       runtime/hle/slippi_arena.cpp runtime/hle/arena_feed.cpp runtime/gx/arena_panel.cpp   # arena rooms ride on Slippi Direct
       runtime/host/hackpack_ai.cpp runtime/host/static_gecko.cpp)   # the Static Recomp's loader for the pack's AI block

@@ -3,6 +3,10 @@
 #include "mu_squad.h"
 #include <melee/gm/gm_1A3F.h>
 #endif
+#if MU_MELEEVS
+#include "../meleevs/mu_meleevs.h"
+#include <melee/mod/tag_assist.h>
+#endif
 /* Native Slippi online play.
  *
  * The console game gets online play from Slippi's patches: it exchanges pads with the host's Slippi
@@ -1990,6 +1994,9 @@ void mu_online_start_melee(StartMeleeData* data)
     }
 #endif
     mu_replay_apply_game_info(data, mu_online.match_state + MSRB_GAME_INFO_BLOCK);
+#if MU_MELEEVS
+    mu_meleevs_online_start(data);
+#endif
     /* Triples: the scene counted its players before this match's game info was in; count again. */
     mu_triples_match_enter(data);
 #if MU_SQUAD
@@ -2038,6 +2045,9 @@ void mu_online_start_melee(StartMeleeData* data)
         logf_("online: Triples match, pads for %d ports", online_ports(), 0, 0);
     }
     /* SendGameInfo (8016E74C, right after InitOnlinePlay): every online match is recorded. */
+#if MU_MELEEVS
+    mu_meleevs_online_announce_replay();
+#endif
     /* Triples matches are not recorded yet: Slippi's replay format holds four ports. */
     if (online_ports() != ONLINE_PORTS) {
         mu_replay_online_start(data, mu_online.match_state);
@@ -2076,6 +2086,10 @@ void mu_online_match_exit(void)
     if (!mu_online.active) {
         return;
     }
+#if MU_MELEEVS
+    /* This match's fighters die with its scene: Tag Battle's per-frame tick must not read them after it. */
+    TagAssist_OnReset();
+#endif
 #if MU_SQUAD
     /* Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026) */
     squad_digest_observe(1);

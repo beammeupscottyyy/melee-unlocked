@@ -509,7 +509,7 @@ static u32 mu_friends4_css_start(u32 trigger, int ready)
         }
         return 0;
     }
-    if (mu_f4.mode_pending || mu_f4.mode_seen != ((mu_f4.view.mode & MU_LOBBY_M_SQUAD) | (mu_f4.view.rules.teams ? 1 : 0))) {
+    if (mu_f4.mode_pending || mu_f4.mode_seen != ((mu_f4.view.mode & (MU_LOBBY_M_SQUAD | MU_LOBBY_M_MELEEVS)) | (mu_f4.view.rules.teams ? 1 : 0))) {
         lbAudioAx_80024030(3);
         mu_f4_note(MU_LOBBY_HINT_CHANGED);
         return 0;
@@ -1500,6 +1500,25 @@ static void mu_f4_invite(int mine)
     }
 }
 
+/* The owner's pick KP2: X on another person's door opens its menu (shim/mu_slippi_menu.c mu_lobby_menu_think: Message,
+ * and for the host Promote and Kick; the host draws it, gx/chat_overlay.cpp door_menu). */
+void mu_lobby_menu_open(int door, u16 held);
+int mu_lobby_menu_door(void);
+static void mu_f4_door_menu(int mine)
+{
+    struct CSSCursorData* hand = mnCharSel_804A0BC0[mine];
+    int i;
+    if (mu_f4_doubles() || !hand || mu_lobby_menu_door() >= 0 || !(HSD_PadCopyStatus[mine].trigger & HSD_PAD_X)) return;
+    if (!(mu_f4.view.flags & MU_LOBBY_F_BETA)) return;   /* the beta's (KP2) */
+    if (mu_f4.view.flags & MU_LOBBY_F_STARTED) return;
+    for (i = 0; i < mu_f4_doors_open(); ++i) {
+        if (i == mine || mu_f4.view.seats[i].kind != MU_LOBBY_KIND_HUMAN || mu_f4_over_door(i, hand->xC, hand->x10) != 1) continue;
+        mu_lobby_menu_open(i, (u16) HSD_PadCopyStatus[mine].button);
+        sfxForward();
+        return;
+    }
+}
+
 /* While the invite picker is open, the one door that says "Inviting...": the door whose card opened it,
  * while it is still open, else the first open door (the picker opened another way, or that door filled).
  * The other open doors keep "Invite". -1: none. */
@@ -1678,12 +1697,23 @@ static void mu_f4_line(int line, const char* s)
     size_t i;
     if (mu_f4.text == NULL) return;
     if (mu_lobby_curtain()) s = "";
+    {   /* A YouGame code's '#' (the top line's room code): the font's own full-width sign, as Slippi's select draws it. */
+        size_t o = 0;
+        for (i = 0; o + 3 < sizeof out && s[i]; ++i) {
+            if (s[i] == '#') { out[o++] = (char) 0x81; out[o++] = (char) 0x94; continue; }
+            out[o++] = s[i];
+        }
+        out[o] = 0;
+        if (strchr(s, '#')) goto filtered;
+    }
     for (i = 0; i + 1 < sizeof out && s[i]; ++i) {
         const char c = s[i];
-        out[i] = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || (((mu_f4.view.mode & MU_LOBBY_M_SQUAD) || mu_f4.note >= MU_LOBBY_HINT_SQUAD_TWO) &&
-                 (c == '\'' || c == '(' || c == ')' || c == '/')) ? c : ' ';
+        /* the apostrophe always (the title's "<host>'s room", owner's pick C2; Melee's font has it, Shift-JIS 81 66) */
+        out[i] = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '\'' ||
+                 (((mu_f4.view.mode & MU_LOBBY_M_SQUAD) || mu_f4.note >= MU_LOBBY_HINT_SQUAD_TWO) && (c == '(' || c == ')' || c == '/')) ? c : ' ';
     }
     out[i] = 0;
+filtered:
     if (out[0] == 0) {
         out[0] = ' ';
         out[1] = 0;
@@ -1737,6 +1767,10 @@ static void mu_f4_panel_make(void)
     memset(mu_f4.panel_drawn, 0, sizeof mu_f4.panel_drawn);
 }
 
+#ifndef MU_F4_TITLE_X
+#define MU_F4_TITLE_X 37.5f    /* the banner's middle in this text's units (0.1 world) */
+#define MU_F4_TITLE_Y -249.0f
+#endif
 static void mu_f4_text_make(void)
 {
     HSD_Text* text = HSD_SisLib_803A6754(0, 0);
@@ -1749,10 +1783,11 @@ static void mu_f4_text_make(void)
      * the rules in the clear strip above the title banner (on the top row they covered the fighters),
      * a label in each door's lower band, under the name plate and above the hint.
      * Higher (y 177) it sits on the fighter's name; below the KO counter (y 232) it is off the screen. */
-    mu_f4.line[0] = HSD_SisLib_803A6B98(text, 0.0f, 218.0f, " ");
-    HSD_SisLib_803A7548(text, mu_f4.line[0], 0.45f, 0.45f);
-    mu_f4.line[1] = HSD_SisLib_803A6B98(text, 156.0f, -280.0f, " ");
-    HSD_SisLib_803A7548(text, mu_f4.line[1], 0.32f, 0.32f);
+    /* Owner 12-04: the help line on the grey strip under the doors, in its middle, a little bigger. */
+    mu_f4.line[0] = HSD_SisLib_803A6B98(text, 0.0f, 240.0f, " ");
+    HSD_SisLib_803A7548(text, mu_f4.line[0], 0.52f, 0.52f);
+    mu_f4.line[1] = HSD_SisLib_803A6B98(text, MU_F4_TITLE_X, MU_F4_TITLE_Y, " ");   /* owner 12-04: the room's line in the title banner */
+    HSD_SisLib_803A7548(text, mu_f4.line[1], 0.7f, 0.7f);
     for (i = 0; i < mu_f4_doors_built(); ++i) {
         /* Six cards: under each card's middle, on Melee's spacing for the six (mncharsel.c MU_CSS6_LEFT and
          * MU_CSS6_SPACING, 10.25 world units, 106.5 here), in the cards' own 0.66 width. */
@@ -2178,10 +2213,56 @@ static void mu_f4_texts(int mine)
     if (!doubles) mu_f4_panel(v, 0, hint, noted, "", mine);
     if (doubles) {
         mu_f4_line(1, "");   /* Doubles' rules are fixed, so nothing to say here */
-    } else if (mu_f4_host() && gmMainLib_GetGameRules()->mode >= 2) {
-        mu_f4_line(1, "Coin and Bonus play as Stock");
     } else {
-        mu_f4_line(1, "");   /* the select itself shows the rules */
+        /* Owner 12-03 (picks D2+D3, F): the room's code on top, the code friends type (the host's name);
+         * more than one thing to say takes turns, 3 s each. */
+        const char* top[2];
+        int n = 0;
+        static char code_line[48];
+        code_line[0] = 0;
+        if (v && (v->flags & MU_LOBBY_F_KNOWN) && v->host_seat < v->seat_count &&
+            v->seats[v->host_seat].kind == MU_LOBBY_KIND_HUMAN && v->seats[v->host_seat].name[0]) {
+            /* the host's name alone, the code friends type (owner 12-04: no words "Room code"); copied by hand, as the decomp's MSL has no formatter */
+            /* The beta (owner's pick C2, lobby1203): "<host>'s room", in the banner's middle, white. */
+            static const char suffix[] = "'s room";
+            const char* s = v->seats[v->host_seat].name;
+            int k = 0, j;
+            while (k < (int) MU_LOBBY_NAME && k < (int) (sizeof code_line - sizeof suffix) && s[k]) { code_line[k] = s[k]; ++k; }
+            if (v->flags & MU_LOBBY_F_BETA) for (j = 0; suffix[j]; ++j) code_line[k++] = suffix[j];
+            code_line[k] = 0;
+            top[n++] = code_line;
+        }
+        if (mu_f4_host() && gmMainLib_GetGameRules()->mode >= 2) top[n++] = "Coin and Bonus play as Stock";
+        {   /* Tests only: MELEE_TEST_F4_TITLE=<text> shows that line on top (layout captures without a room server). */
+            extern const char* mu_test_getenv(const char* name);
+            const char* t = mu_test_getenv("MELEE_TEST_F4_TITLE");
+            if (t != NULL && *t && n < 2) top[n++] = t;
+        }
+        {
+            const char* shown = n == 0 ? "" : top[(mu_friends_css_frames / 180) % n];
+            static const GXColor gold = { 0xF8, 0xD8, 0x1C, 0xFF }, white = { 0xFF, 0xFF, 0xFF, 0xFF };
+            mu_f4_line(1, shown);
+            if (mu_f4.text != NULL)   /* the beta: white, as the owner's C2; else the room code in gold (R2-D) */
+                HSD_SisLib_803A74F0(mu_f4.text, mu_f4.line[1], (v && (v->flags & MU_LOBBY_F_BETA)) || shown != code_line ? &white : &gold);
+        }
+        {   /* Melee's own title hides while the room has a line of its own there, and comes back otherwise. */
+            extern HSD_Text* mu_css_vs_title;
+            if (mu_css_vs_title != NULL && mu_friends_css_frames >= 2) mu_css_vs_title->hidden = n > 0 && !mu_lobby_curtain();
+        }
+    }
+    {   /* The beta, six doors (owner's pick IV2, a 1280 x 960 capture): each door's line in the middle of its bar (y 845-876),
+         * 20 px letters. 1.0.59's line drew 31 px right of the middle, 8 px high and 1.29 times smaller (106.5 of these
+         * units are 171.5 px there). Placed again whenever the beta or the door count changes. */
+        static int placed = -1;
+        const int six = mu_f4_doors_built() == 6, want = six ? (v && (v->flags & MU_LOBBY_F_BETA) ? 2 : 1) : 0;
+        if (mu_f4.text != NULL && want != placed) {
+            for (i = 0; six && i < 6; ++i) {
+                const float size = want == 2 ? 0.34f : 0.4f * 0.66f;
+                HSD_SisLib_803A746C(mu_f4.text, mu_f4.line[2 + i], (want == 2 ? -259.25f : -240.0f) + 106.5f * i, want == 2 ? 201.0f : 196.0f);
+                HSD_SisLib_803A7548(mu_f4.text, mu_f4.line[2 + i], size, size);
+            }
+            placed = want;
+        }
     }
     for (i = 0; i < mu_f4_doors_built(); ++i) {
         const MuLobbySeat* s = v && i < mu_f4_doors_open() ? &v->seats[i] : NULL;
@@ -2197,6 +2278,8 @@ static void mu_f4_texts(int mine)
                 sprintf(buf, "%s", i == mu_f4_inviting_door(v, mine) ? "Inviting..." : "Invite");
             else if (s->kind == MU_LOBBY_KIND_CPU)
                 sprintf(buf, "CPU Lv %u", (unsigned) s->level);
+            else if (s->kind == MU_LOBBY_KIND_HUMAN && (v->flags & MU_LOBBY_F_BETA))   /* the beta (KP2): Message, X opens its menu */
+                sprintf(buf, "%s", "Message");
             else if (s->route != MU_LOBBY_ROUTE_NONE)   /* a person's link, only once it is up */
                 sprintf(buf, "%s %ums", mu_lobby_route_text(s->route), (unsigned) s->rtt_ms);
         }
@@ -2373,13 +2456,13 @@ static void mu_f4_sync_mode(CSSData* css, int mine)
      * so coming back from Rules or the stage select doesn't log the mode again: one line per real change. */
     static unsigned char mu_f4_mode_logged;
     if (mu_f4.view_ok && mu_f4.view.my_seat < mu_f4_doors_built()) {
-        const unsigned mode = (mu_f4.view.mode & MU_LOBBY_M_SQUAD) | (mu_f4.view.rules.teams ? 1 : 0);
+        const unsigned mode = (mu_f4.view.mode & (MU_LOBBY_M_SQUAD | MU_LOBBY_M_MELEEVS)) | (mu_f4.view.rules.teams ? 1 : 0);
         const int first = mu_f4.mode_seen == 0xFF;
         if (mu_f4.mode_seen != mode || mu_f4.seat_seen != mu_f4.view.my_seat) {
             {
-                const unsigned char label = (mode & MU_LOBBY_M_SQUAD) ? 3 : (mode & 1) ? 2 : 1;
+                const unsigned char label = (mode & MU_LOBBY_M_MELEEVS) ? 4 : (mode & MU_LOBBY_M_SQUAD) ? 3 : (mode & 1) ? 2 : 1;
                 if (label != mu_f4_mode_logged) {
-                    OSReport("friends lobby: mode %s\n", label == 3 ? "Squad Strike" : label == 2 ? "Team Battle" : "Free-for-all");
+                    OSReport("friends lobby: mode %s\n", label == 4 ? "MeleeVS" : label == 3 ? "Squad Strike" : label == 2 ? "Team Battle" : "Free-for-all");
                     mu_f4_mode_logged = label;
                 }
             }
@@ -2560,6 +2643,7 @@ static void mu_friends4_css_frame(void)
         squad_lobby_heading();
 #endif
         mu_f4_invite(mine);
+        mu_f4_door_menu(mine);
         mu_f4_lock_in(mine);
         mu_f4_art_frame(mine);
     } else {
@@ -2584,6 +2668,8 @@ static void mu_friends4_css_frame(void)
         for (s = 0; mu_f4.view_ok && s < mu_f4.view.seat_count && s < MU_LOBBY_SEATS; ++s)
             humans += mu_f4.view.seats[s].kind == MU_LOBBY_KIND_HUMAN;
         if (test_humans != NULL && *test_humans && humans < test_humans[0] - '0') test_stage = NULL;
+        /* MELEE_TEST_LOBBY_MELEEVS (the host's hook, slippi_online): and only once the room's mode is MeleeVS. */
+        if (mu_test_getenv("MELEE_TEST_LOBBY_MELEEVS") != NULL && !(mu_f4.view.mode & MU_LOBBY_M_MELEEVS)) test_stage = NULL;
         if (test_stage != NULL && *test_stage && mu_f4.view_ok && mu_f4_host() && !mu_f4.leaving &&
             (mu_f4.view.block_hint == MU_LOBBY_HINT_PRESS_START ||
              (mu_f4_doubles() && (mu_f4.view.block_hint == MU_LOBBY_HINT_START_SEARCH ||

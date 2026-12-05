@@ -61,6 +61,7 @@
 #include "launcher_pad.h"
 #include "launcher_melee_assets.h"
 #include "launcher_melee_look.h"
+#include "launcher_beta.h"
 #include "../runtime/hle/yougame_friends_room_contract.h"
 #include "launcher_skin.h"
 #include "launcher_lobby_p2p.h"
@@ -261,6 +262,9 @@ std::atomic<bool> g_building{false}, g_playing{false};
 // Install new releases without asking (launcher.ini autoupdate=1). Off by default (owner 11-28: an option, never forced):
 // the versions menu and the update prompt's checkbox turn it on. Never while a game runs.
 bool g_auto_update = false;
+bool g_lobby_beta_saved = false;   // the ini's line, kept while this build does not offer the beta
+bool g_lobby_beta = false;   // launcher.ini lobbybeta=1: "Beta: new lobby system" (launcher_beta.h, owner 12-04)
+int g_look_saved = -1;       // the beta shows the Brawl Online look; the player's own look stays saved (-1: not in the beta)
 bool g_slippi_missing = false;
 int g_tab = 0, g_nav_hot = -1;
 int g_seg_hot = -1;              // the GAME BUILD segment under the mouse, when a click would pick it
@@ -442,6 +446,7 @@ void load_ini() {
       }
       else if (line == "warmcache=1") g_warm_cache_on_play = true;
       else if (line == "autoupdate=1") g_auto_update = true;
+      else if (line == launcher::beta::kIniLine) { g_lobby_beta_saved = true; g_lobby_beta = launcher::beta::kShips; }
       else if (line.rfind("selectionlauncher=", 0) == 0) saved_launcher_version = line.substr(18);
       else if (line.rfind("notesseen=", 0) == 0) g_notes_seen = line.substr(10);
       else if (line == "dlss5asked=1") g_dlss5_asked = true;
@@ -498,6 +503,7 @@ void save_ini() {
     if (!g_active_version.empty()) f << "activeversion=" << g_active_version << "\n";
     if (g_warm_cache_on_play) f << "warmcache=1\n";
     if (g_auto_update) f << "autoupdate=1\n";
+    if (launcher::beta::kShips ? g_lobby_beta : g_lobby_beta_saved) f << launcher::beta::kIniLine << "\n";
     if (!g_notes_seen.empty()) f << "notesseen=" << g_notes_seen << "\n";
     if (g_dlss5_asked) f << "dlss5asked=1\n";
     if (g_replay_as_played) f << "replayasplayed=1\n";
@@ -508,7 +514,7 @@ void save_ini() {
     if (g_replay_hide_short) f << "replayhideshort=1\n";
     if (launcher::yglobby::preview()) f << "lobbypreview=1\n";
     if (launcher::yglobby::elo()) f << "lobbyelo=1\n";
-    f << "look=" << launcher::melee_look::look() << "\n";
+    f << "look=" << (g_look_saved >= 0 ? g_look_saved : launcher::melee_look::look()) << "\n";
     f << "pointer=" << launcher::melee_look::pointer() << "\n";
     if (launcher::melee_look::pointer_left()) f << "pointer_left=1\n";
     if (g_skin_w) f << "skinsize=" << g_skin_w << "," << g_skin_h << "\n";
@@ -1660,6 +1666,11 @@ void show_skin() {
 }
 // A look picked: saved, and the window changed to it in one paint.
 void apply_look(int look) {
+  if (g_lobby_beta) {   // the beta keeps its look; the pick is saved for when the beta is off
+    g_look_saved = look; save_ini();
+    launcher::skin::toast_text(L"Saved for when the lobby beta is off (Choose version > Beta: new lobby system).");
+    return;
+  }
   if (look == launcher::melee_look::look()) return;
   HoldDrawing hold;
   launcher::melee_look::set_look(look);
@@ -1808,6 +1819,7 @@ std::string yougame_restart_older(const launcher::yougame::Allowed& older, const
 }
 bool g_yg_again = false;     // the sign-in window opens because YouGame ended the earlier sign-in
 bool g_yg_reopen = false;    // ...once the game that is running has closed
+bool g_yg_asked_by_game = false;   // the sign-in window open now was the running game's ask (a YouGame row, signed out)
 // This build's version as the YouGame app's channel hears it in a hello (as set_build names it).
 std::string yougame_build_version() {
   return g_active_version.empty() ? std::string(MELEE_PORT_VERSION) : g_active_version.substr(0, g_active_version.find('-'));
@@ -1896,6 +1908,46 @@ void yougame_connect() {
   // and the sign-in window is never owned by this one (launcher_yougame_web.h).
   yougame_sign_in_thread(true);   // a signed-in YouGame app first (asked; started only when YouGame lists this build)
 }
+// muLobbyView (the lobby beta, owner 12-04): this launcher's lobby for the game's YouGame page (NF4), from the same feed
+// the launcher's own pages draw. Friends with where they are, the public rooms (a friend's marked), your room's party.
+std::string lobby_view_json() {
+  launcher::yglobby::game_wants_view();
+  const auto d = launcher::yglobby::current();
+  nlohmann::json friends = nlohmann::json::array(), rooms = nlohmann::json::array(), party = nlohmann::json::array();
+  std::vector<std::wstring> friend_names;
+  for (const auto& p : d.players) {
+    if (!p.friend_ || p.you) continue;
+    friend_names.push_back(p.name);
+    std::wstring where = p.in_match ? L"In a match" : !p.searching.empty() ? L"Searching " + p.searching : L"Menus";
+    if (!p.party.empty())   // the room they host (the board names it by its host's code)
+      for (const auto& r : d.rooms) if (r.code == p.party || r.host == p.name) { where = r.name; break; }
+    friends.push_back({{"name", narrow(p.name)}, {"main", p.main}, {"where", narrow(where)}, {"in_match", p.in_match},
+                       {"code", narrow(p.code)}, {"room", narrow(p.party)}});
+  }
+  for (const auto& r : d.rooms) {
+    const std::wstring mode = r.native_mode == L"squad" ? L"Squad Strike" : r.size == 6 && r.mode == 1 ? L"3v3" : r.mode == 1 ? L"Teams" : r.mode == 2 ? L"FFA" : L"1v1";
+    const bool by_friend = std::find(friend_names.begin(), friend_names.end(), r.host) != friend_names.end();
+    rooms.push_back({{"name", narrow(r.name)}, {"code", narrow(r.code)}, {"host", narrow(r.host)}, {"mode", narrow(mode)},
+                     {"rules", narrow(r.rules)}, {"players", r.players}, {"size", r.size}, {"in_game", r.in_game},
+                     {"members", r.members}, {"friend", by_friend}});
+  }
+  // NC3: every player online, friends first, with where they are and their rank (the rail's list, at most 200)
+  nlohmann::json players = nlohmann::json::array();
+  static const char* const kTiers[6] = {"Bronze", "Silver", "Gold", "Platinum", "Diamond", "Challenger"};
+  for (int pass = 0; pass < 2; ++pass)
+    for (const auto& p : d.players) {
+      if (p.you || p.friend_ != (pass == 0) || players.size() >= 200) continue;
+      std::wstring where = p.in_match ? L"In a match" : !p.searching.empty() ? L"Searching " + p.searching : L"Online";
+      if (!p.party.empty()) for (const auto& r : d.rooms) if (r.code == p.party || r.host == p.name) { where = r.name; break; }
+      const int tier = launcher::yglobby::tier_of_rating(p.rating);
+      players.push_back({{"name", narrow(p.name)}, {"main", p.main}, {"where", narrow(where)}, {"in_match", p.in_match},
+                         {"rank", tier >= 0 ? kTiers[tier] : "Unranked"}, {"friend", p.friend_}, {"code", narrow(p.code)}, {"room", narrow(p.party)}});
+    }
+  const auto lobby = launcher::yglobby::game_lobby();
+  if (lobby.active) for (const auto& m : lobby.members) party.push_back({{"name", m.name}, {"ready", m.ready}});
+  return nlohmann::json{{"known", d.known}, {"online", d.online}, {"friends", friends}, {"rooms", rooms}, {"party", party}, {"players", players},
+                        {"party_size", lobby.active ? lobby.capacity : 0}}.dump();
+}
 // The game's YouGame row was pressed while the launcher is not signed in to YouGame (muOpenConnect, posted from the
 // bridge's thread): Connect's own sign-in starts, or its window comes to the front when it is already open. Unlike
 // the Connect button it never offers Disconnect: a launcher that is signed in has nothing to do here.
@@ -1912,6 +1964,7 @@ void yougame_open_connect_from_game() {
   if (GetTickCount64() - g_yg_closed_at < 1500) return;
   if (g_yg_connecting.exchange(true)) { if (g_yg_start_check) g_yg_connect_queued = true; else launcher::yougame::web::raise_sign_in(); return; }
   if (g_tab == 0) InvalidateRect(g_main, nullptr, FALSE);   // "YouGame: connecting..."
+  g_yg_asked_by_game = g_playing;
   yougame_sign_in_thread(false);
 }
 // Play with an account the YouGame app gave while YouGame does not list this build: the app's searches would be
@@ -2468,7 +2521,9 @@ bool own_sign_in_first(const char* what) {
 }
 void start_game() {
   if (own_sign_in_first("Play")) return;
-  if (test_scripted()) {   // test runs: what Play would start, logged instead of started
+  // test runs: what Play would start, logged instead of started (MELEE_LAUNCHER_TEST_REAL_START: started, for a check
+  // of what happens around a running game, with a stand-in game program)
+  if (test_scripted() && !std::getenv("MELEE_LAUNCHER_TEST_REAL_START")) {
     if (pick_on_disc()) {   // the disc mod switched On, as PLAY would start it
       test_action(("start_game mod " + g_mod_launch_kind + " on " + g_mod_launch_engine + ": " + g_mod_launch_iso).c_str());
       g_mod_launch_iso.clear(); g_mod_launch_key.clear(); g_mod_launch_engine.clear(); g_mod_launch_kind.clear(); return;
@@ -2633,6 +2688,9 @@ void launch_game_now() {
       log_line("yougame: extension: %s", detail.c_str());
     }).detach();
   SetEnvironmentVariableW(L"MELEE_YOUGAME_EXTENSION", hybrid ? L"1" : nullptr);
+  // Beta: new lobby system: this start only (never a saved game setting); off leaves the game exactly as stable.
+  SetEnvironmentVariableW(L"MELEE_LOBBY_BETA", g_lobby_beta ? L"1" : nullptr);
+  if (g_lobby_beta) log_line("beta: new lobby system on: the game starts with it (MELEE_LOBBY_BETA=1)");
   // The game's Friends row waits for the app's channel (YouGame's friend flow) only when the app is there to come up.
   SetEnvironmentVariableW(L"MELEE_YOUGAME_APP_EXPECTED", hybrid && launcher::yougame::app_expected() ? L"1" : nullptr);
   SetEnvironmentVariableW(L"MELEE_YOUGAME_POOL", nullptr);   // the bridge's hello names the rooms (pool) now
@@ -2966,6 +3024,7 @@ void choose_version() {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   }
   AppendMenuW(menu, MF_STRING | (g_auto_update ? MF_CHECKED : 0), 1901, launcher::lang::txw(L"Install updates automatically").c_str());
+  if (launcher::beta::kShips) AppendMenuW(menu, MF_STRING | (g_lobby_beta ? MF_CHECKED : 0), 1903, launcher::lang::txw(L"Beta: new lobby system (restarts the launcher)").c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING | (g_active_version.empty() ? MF_CHECKED : 0), 1900, launcher::lang::txw(L"Current install").c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -3000,6 +3059,16 @@ void choose_version() {
   DestroyMenu(menu);
   SetTimer(g_main, ID_TIMER_STANDBY, 800, nullptr);
   if (picked == 1901) { g_auto_update = !g_auto_update; save_ini(); g_update_prompted = false; return; }
+  // Beta: new lobby system (owner 12-04): saved, then the launcher starts again in that mode, as a language change does.
+  if (picked == 1903 && launcher::beta::kShips) {
+    g_lobby_beta = !g_lobby_beta;
+    save_ini();
+    log_line("beta: new lobby system %s; the launcher starts again", g_lobby_beta ? "on" : "off");
+    wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
+    ShellExecuteW(nullptr, L"open", self, nullptr, widen(g_dir).c_str(), SW_SHOWNORMAL);
+    DestroyWindow(g_main);
+    return;
+  }
   if (picked == 1902) {   // back to the current install, on the Source Port when it is there
     g_active_version.clear();
     if (source_available()) g_engine = ENGINE_SOURCE;
@@ -3108,6 +3177,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       launcher::yougame::set_restart_older(yougame_restart_older);
       launcher::yougame::set_open_connect([] { PostMessageW(g_main, WM_APP_YOUGAME_OPEN_CONNECT, 0, 0); });
       launcher::yougame::set_resolve([](const std::string& typed, bool* lobby) { return launcher::yglobby::resolve_online_name(typed, lobby); });
+      launcher::yougame::set_lobby_view(lobby_view_json);   // the lobby beta's YouGame page in the game
       if (!vanilla_active())
         std::thread([exe = source_exe_dir() + "\\melee_source.exe", dll = source_exe_dir() + "\\melee_game.dll",
                      version = g_active_version.empty() ? std::string(MELEE_PORT_VERSION) : g_active_version.substr(0, g_active_version.find('-'))] {
@@ -3604,7 +3674,17 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       g_playing = false; g_start_pressed_until = 0;
       launcher::skin::repaint();
       guess_main_from_replays();   // the picture follows the character just played (until you pick your mains)
-      if (g_yg_reopen && !launcher::yougame::account().signed_in) { g_yg_reopen = false; g_yg_again = true; yougame_connect(); g_yg_again = false; }
+      // A player report (12-04): "Play unranked" in the launcher while signed out went on to Slippi Unranked, and on
+      // quitting the game YouGame's sign-in window was there behind the launcher. Nothing opens by itself when the game
+      // closes: a sign-in the game asked for and the player never used closes with it, and a saved sign-in that ended
+      // during the game waits on the YouGame line (Connect), as the start check leaves it.
+      if (g_yg_asked_by_game && !launcher::yougame::account().signed_in) {
+        log_line("yougame: the sign-in the game asked for was not used; it closes with the game");
+        launcher::yougame::web::close_sign_in();
+      }
+      g_yg_asked_by_game = false;
+      if (g_yg_reopen && !launcher::yougame::account().signed_in)
+        log_line("yougame: the saved sign-in ended during the game; Connect on the YouGame line signs in again");
       g_yg_reopen = false;
       // The game closed to play a Gecko code only the Static Recomp runs (host::request_engine_switch):
       // that engine is picked, as a click on its GAME BUILD segment would, and started now.
@@ -4093,8 +4173,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
                                 if (pick == 10) { browse(); return; }
                                 if (pick >= 1 && pick <= 3 && pick - 1 != on) { select_build(pick - 1); save_ini(); InvalidateRect(g_main, nullptr, FALSE); }
                               }});
+  // The lobby beta: this look with the beta's Play page and rail (RS7, PF2), in the picked purple (NF4).
+  if (g_lobby_beta) {
+    g_look_saved = launcher::melee_look::look();
+    launcher::melee_look::set_look(launcher::melee_look::kBrawlOnline);
+    launcher::skin::set_beta(true);
+  }
   if (launcher::melee_look::look() == launcher::melee_look::kBrawlOnline) PostMessageW(hwnd, WM_APP + 71, 0, 0);   // open in that look
-  launcher::skin::set_color(g_skin_color);   // Melee blue until the player picks one in this look
+  launcher::skin::set_color(g_lobby_beta ? RGB(0x6C, 0x5F, 0xC0) : g_skin_color);   // Melee blue until the player picks one in this look
   note_last_update();
   launcher::lobby::set_prefs(g_lobby_prefs);
   launcher::lobby::on_prefs_changed([] { g_lobby_prefs = launcher::lobby::prefs(); save_ini(); });

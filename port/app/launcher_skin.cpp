@@ -55,7 +55,13 @@ bool g_tracking = false;
 std::wstring g_toast; ULONGLONG g_toast_until = 0;
 ULONG_PTR g_gdiplus = 0;
 
-enum Act { A_BUILD_MENU, A_PLAYER_MENU, A_ADD_TYPED, A_SIGN_IN, A_STATUS, A_RAIL_ART, A_WATCH_PLAYER, A_NAV, A_PLAY_OFFLINE, A_QUEUE, A_JOIN_CODE, A_CREATE, A_ROOM, A_WATCH, A_RAIL_TAB, A_ELO, A_TOOL, A_ME, A_MY_MAIN, A_LEAVE_ROOM, A_PLAY_LISTED, A_JOIN_PARTY, A_COPY_ROOM };
+enum Act { A_BUILD_MENU, A_PLAYER_MENU, A_ADD_TYPED, A_SIGN_IN, A_STATUS, A_RAIL_ART, A_WATCH_PLAYER, A_NAV, A_PLAY_OFFLINE, A_QUEUE, A_JOIN_CODE, A_CREATE, A_ROOM, A_WATCH, A_RAIL_TAB, A_ELO, A_TOOL, A_ME, A_MY_MAIN, A_LEAVE_ROOM, A_PLAY_LISTED, A_JOIN_PARTY, A_COPY_ROOM,
+           A_CHAT_TIMES, A_PMENU_CLOSE, A_PMENU_KEEP, A_PMENU_ITEM };   // the last four: the lobby beta (launcher_skin_beta.inl)
+// The lobby beta (set_beta, launcher_beta.h): the RS7 Play page and the PF2 rail. Off: this look exactly as before.
+bool g_beta = false;
+bool g_chat_times = true;                              // the beta chat's Times switch
+int g_pmenu = -1; double g_pmenu_x = 0, g_pmenu_y = 0;  // the beta's player menu: whose (index in the players), where
+POINT g_click{};   // the last click in this window (client pixels): the beta's menu opens there
 std::function<std::wstring(const std::string&)> g_play_listed;   // set_play_listed
 struct Hit { RECT r; int act, arg; };
 std::vector<Hit> g_hits;
@@ -385,6 +391,8 @@ void sparkline(HDC dc, const std::vector<int>& v, double x, double y, double w, 
   Gdiplus::Pen pen(gc(c), (float)(1.6 * k)); pen.SetLineJoin(Gdiplus::LineJoinRound); g.DrawLines(&pen, pts.data(), (INT)pts.size());
 }
 
+void beta_play_page(HDC dc, const launcher::yglobby::Data& d, double bottom);   // launcher_skin_beta.inl
+double beta_party(HDC dc, const launcher::yglobby::Data& d, double x0, double y);
 // ---------------------------------------------------------------- the Play page (the page column starts at 216)
 void play_page(HDC dc, const launcher::yglobby::Data& d, double bottom) {
   const bool busy = (g_cb.busy && g_cb.busy()) || launcher_test_busy();
@@ -437,6 +445,7 @@ void play_page(HDC dc, const launcher::yglobby::Data& d, double bottom) {
     else tx(dc, l3, x, top + 24, g_f12, P.dim, tw);
     if (spark) sparkline(dc, d.me_history, x, top + 76.5, 140, 22, c1);
   }
+  if (g_beta) { beta_play_page(dc, d, bottom); return; }   // the lobby beta: RS7's rooms and chat
   // Public rooms
   const double rt = 226, rb = bottom - (g_cb.status ? 50 : 18);   // room for the status line
   line_box(dc, 244, rt, 720, rb - rt, 10, P.line_strong);
@@ -707,10 +716,14 @@ void rail(HDC dc, const launcher::yglobby::Data& d, int W, int H) {
     const double ew = text_w(dc, g_f11, L"Elo") * 96.0 / dpi(); tx(dc, L"Elo", sx - 6 - ew, 20, g_f11, g_elo ? RGB(255, 255, 255) : P.dim);
     hit(R(sx - 12 - ew, 14, ew + 40, 28), A_ELO); }
   hline(dc, x0, 49, 247, P.soft_shell);
-  fill_box(dc, x0 + 4, 60, 239, 32, 7, P.page);
-  icon(dc, I_SEARCH, x0 + 14, 68, 16, P.dim);
-  place_edit(g_search, RECT{X(x0 + 38), X(68), X(x0 + 236), X(68) + X(17)});
-  double y = 98;
+  double top = 98;
+  if (g_beta) { const double py = beta_party(dc, d, x0, 57); if (py > 57) top = py; }   // PF2: your party in place of the search
+  if (top == 98) {
+    fill_box(dc, x0 + 4, 60, 239, 32, 7, P.page);
+    icon(dc, I_SEARCH, x0 + 14, 68, 16, P.dim);
+    place_edit(g_search, RECT{X(x0 + 38), X(68), X(x0 + 236), X(68) + X(17)});
+  } else if (g_search && IsWindowVisible(g_search)) ShowWindow(g_search, SW_HIDE);
+  double y = top;
   const double bottom = H * 96.0 / dpi();
   if (!d.known || d.players.empty()) {
     RECT r = R(x0 + 8, y + 60, 231, 80); HGDIOBJ o = SelectObject(dc, g_f13); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, P.dim);
@@ -734,7 +747,7 @@ void rail(HDC dc, const launcher::yglobby::Data& d, int W, int H) {
     dot(dc, x0 + 33, ay + 30, 10, P.shell); dot(dc, x0 + 33, ay + 30, 6, pl.in_match ? kAmber : kOk);
     const double ty = y + 6 + (content - block) / 2;
     double nx = x0 + 42;
-    if (pl.friend_) { icon(dc, I_FRIEND, nx, ty + 0.6, 12, P.accent); nx += 18; }
+    if (pl.friend_ && !g_beta) { icon(dc, I_FRIEND, nx, ty + 0.6, 12, P.accent); nx += 18; }   // PF13: the heading says who is a friend
     {
       const std::wstring shown = pl.you ? pl.name + L" (you)" : pl.name;
       const launcher::yglobby::NameTag* tag = launcher::yglobby::tag_of(pl);
@@ -764,14 +777,14 @@ void rail(HDC dc, const launcher::yglobby::Data& d, int W, int H) {
       outline_button(dc, x0 + 128, y + (h - 22) / 2, 80, 22, L"Ask to join", true, false, A_JOIN_PARTY, i);
     } else if (pl.in_match && !pl.you) { icon(dc, I_EYE, x0 + 184, y + (h - 16) / 2, 16, P.accent); hit(R(x0 + 180, y + (h - 24) / 2, 24, 24), A_WATCH_PLAYER); }
     const double by = g_elo ? y + 6 + (content - 40) / 2 : y + (h - 22) / 2;
-    launcher::yglobby::draw_badge(dc, pl.rating, X(x0 + 213), X(by), X(22));
+    if (!g_beta || g_elo) launcher::yglobby::draw_badge(dc, pl.rating, X(x0 + 213), X(by), X(22));   // PF13: no badge column; Elo on brings it back
     if (g_elo) tx(dc, pl.rating >= 0 ? std::to_wstring(pl.rating) : L"\u2013", x0 + 207, by + 23, g_f11b, t >= 0 ? kTier[t] : P.dim, 34, DT_CENTER);
     y += h; return true;
   };
   int shown_friends = 0, shown_others = 0;
   for (const auto& pl : d.players) if (matches(pl)) (pl.friend_ ? shown_friends : shown_others)++;
   if (g_rail_tab == 1) shown_others = 0;
-  g_rail_scroll.area = R(L0, 98, 272, bottom - 98);
+  g_rail_scroll.area = R(L0, top, 272, bottom - top);
   if (!shown_friends && !shown_others) {
     RECT r = R(x0 + 8, y + 40, 231, 60); HGDIOBJ o = SelectObject(dc, g_f13); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, P.dim);
     const std::wstring msg = !filter.empty() ? fill(L"No one here matches \u201C{}\u201D.", q) : g_rail_tab == 1 ? L10(L"None of your friends are online.") : L10(L"Nobody else is online right now.");
@@ -792,11 +805,21 @@ void rail(HDC dc, const launcher::yglobby::Data& d, int W, int H) {
   int last = -1; s.fit = 0;
   for (int k = s.skip; k < s.total; ++k) {
     const int sec = list[k]->friend_ ? 0 : 1;
-    if (sec != last) { if (y + 26 + 45 > bottom - 4) break; section(sec == 0 ? L"Friends" : L"Everyone"); last = sec; }
+    if (sec != last) {
+      if (y + 26 + 45 > bottom - 4) break;
+      if (g_beta) {   // PF2: "Friends online \u00B7 4", "Everyone online \u00B7 128"
+        const std::wstring head = sec == 0 ? fill(L"Friends online {}", std::wstring(kDot + 1) + std::to_wstring(shown_friends))
+                                           : fill(L"Everyone online {}", std::wstring(kDot + 1) + std::to_wstring(d.known ? std::max(d.online, shown_others) : shown_others));
+        // PF13 (owner 12-04): the headings in gold capitals, no box around a section
+        std::wstring caps = L10(head); for (auto& ch : caps) ch = (wchar_t)towupper(ch);
+        tx(dc, caps, x0 + 6, y + 8, g_f11b, RGB(240, 194, 74)); y += 26;
+      } else section(sec == 0 ? L"Friends" : L"Everyone");
+      last = sec;
+    }
     if (!row(*list[k])) break;
     ++s.fit;
   }
-  scrollbar(dc, s, L0 + 265, 98 + 4, bottom - 98 - 8);
+  scrollbar(dc, s, L0 + 265, top + 4, bottom - top - 8);
 }
 
 // The page's faint grain (white, 5%), as the mockup lays over it.
@@ -818,6 +841,9 @@ void grain(HDC dc, RECT r) {
   for (int y = r.top; y < r.bottom; y += side) for (int x = r.left; x < r.right; x += side)
     AlphaBlend(dc, x, y, std::min(side, (int)(r.right - x)), std::min(side, (int)(r.bottom - y)), tile, 0, 0, std::min(side, (int)(r.right - x)), std::min(side, (int)(r.bottom - y)), bf);
 }
+
+void toast(const std::wstring& s);
+#include "launcher_skin_beta.inl"
 
 void paint(HDC target) {
   g_tag_rect = RECT{};
@@ -847,6 +873,7 @@ void paint(HDC target) {
   if (g_page == 0) play_page(dc, d, bottom); else spectate_page(dc, d, bottom);
   status_line_bar(dc, bottom);
   rail(dc, d, W, H);
+  if (g_beta) beta_player_menu(dc, d, W, H);   // over everything, under the toast
   if (!g_toast.empty() && GetTickCount64() < g_toast_until) {
     const double tw = text_w(dc, g_f13, g_toast) * 96.0 / dpi() + 28, tl = 216 + (W * 96.0 / dpi() - 488 - tw) / 2, tt = bottom - (g_cb.status ? 92 : 60);   // above the status line
     box(dc, tl, tt, tw, 34, 8, &P.raised, &P.line_strong); tx(dc, g_toast, tl, tt + 8.5, g_f13, P.text, tw, DT_CENTER);
@@ -928,7 +955,16 @@ void act(int a, int arg) {
       InvalidateRect(g_window, nullptr, FALSE);
       return;
     case A_BUILD_MENU: if (g_cb.build_menu) g_cb.build_menu(); break;
-    case A_PLAYER_MENU: if (arg >= 0 && arg < (int)d.players.size()) {
+    case A_CHAT_TIMES: g_chat_times = !g_chat_times; break;
+    case A_PMENU_CLOSE: g_pmenu = -1; break;
+    case A_PMENU_KEEP: return;
+    case A_PMENU_ITEM: beta_player_action(arg); break;
+    case A_PLAYER_MENU: if (g_beta && arg >= 0 && arg < (int)d.players.size()) {   // PF2: the drawn menu at the pointer
+        const POINT p = g_click;
+        g_pmenu = arg; g_pmenu_x = p.x * 96.0 / dpi() - 190; g_pmenu_y = p.y * 96.0 / dpi() - 8;
+        break;
+      }
+      if (arg >= 0 && arg < (int)d.players.size()) {
         const auto& pl = d.players[arg]; const std::string user(pl.code.begin(), pl.code.end());
         HMENU m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, 3, L10(L"Challenge in a YouGame room").c_str());
@@ -1038,6 +1074,7 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       break;
     case WM_LBUTTONDOWN: {
       POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+      g_click = p;
       for (int i = (int)g_hits.size() - 1; i >= 0; --i) if (PtInRect(&g_hits[i].r, p)) {
         const int pa = g_hits[i].act, pg = g_hits[i].arg;
         g_press_act = pa; g_press_arg = pg; g_press_held = true; g_press_t0 = GetTickCount64();
@@ -1054,6 +1091,16 @@ LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_LBUTTONUP: press_release(); if (GetCapture() == w) ReleaseCapture(); InvalidateRect(w, nullptr, FALSE); return 0;
+    case WM_RBUTTONDOWN: {   // the lobby beta: a right click on a player opens their menu (PF2)
+      if (!g_beta) break;
+      POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+      g_click = p;
+      for (int i = (int)g_hits.size() - 1; i >= 0; --i) if (PtInRect(&g_hits[i].r, p)) {
+        if (g_hits[i].act == A_PLAYER_MENU) act(A_PLAYER_MENU, g_hits[i].arg); else if (g_pmenu >= 0) { g_pmenu = -1; InvalidateRect(w, nullptr, FALSE); }
+        break;
+      }
+      return 0;
+    }
     case WM_CAPTURECHANGED: press_release(); InvalidateRect(w, nullptr, FALSE); return 0;
     case WM_CTLCOLOREDIT: { HDC dc = (HDC)wp; SetTextColor(dc, P.text); SetBkColor(dc, P.page); static HBRUSH b1 = nullptr; static COLORREF c1 = 0;
       if (!b1 || c1 != P.page) { if (b1) DeleteObject(b1); b1 = CreateSolidBrush(P.page); c1 = P.page; }
@@ -1160,5 +1207,7 @@ void compact(int nav) {
   SetWindowPos(g_window, HWND_TOP, 0, 0, rail, client.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW); InvalidateRect(g_window, nullptr, FALSE);
 }
 void set_color(COLORREF theme) { g_theme = theme; if (g_window) InvalidateRect(g_window, nullptr, FALSE); }
+void set_beta(bool on) { g_beta = on; if (!on) g_pmenu = -1; if (g_window) InvalidateRect(g_window, nullptr, FALSE); }
+bool beta() { return g_beta; }
 
 }  // namespace launcher::skin

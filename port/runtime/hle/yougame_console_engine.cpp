@@ -334,6 +334,10 @@ void Engine::candidate(uint32_t boundary, const MuStatePod& state) {
       digest ^= (marker >> shift) & 255; digest *= 1099511628211ull;
     }
   }
+  // The pinned Tag Binds, frame zero only and only when one is set, so every other session keeps its bytes.
+  if (!boundary && std::any_of(config_.tag_binds.begin(), config_.tag_binds.end(), [](uint8_t b) { return b != 0; })) {
+    for (int p : config_.ports) { digest ^= 0x100u | config_.tag_binds[p - 1]; digest *= 1099511628211ull; }
+  }
   candidates_[boundary] = digest;
 }
 bool Engine::publish(uint32_t corrected_boundary) {

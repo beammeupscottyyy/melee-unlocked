@@ -9,7 +9,7 @@
 
 static int checks;
 #define CHECK(x) do { ++checks; if (!(x)) { std::cerr << __LINE__ << ": " << #x << '\n'; std::exit(1); } } while (0)
-static_assert(MU_HOST_API_VERSION == 40 && MU_GAME_API_VERSION == 10);   // 40: player_tag; 39: six-port control options; 38: voice speaker; 35: Triples (5-6 players)
+static_assert(MU_HOST_API_VERSION == 41 && MU_GAME_API_VERSION == 10);   // 41: MeleeVS Tag Bind and Tag Battle state; 40: player tag codes; 39: six-port control options; 38: voice speaker; 35: Triples (5-6 players)
 
 // Only the command declaration from mu_native.h is needed by this portable shim.
 #define MU_NATIVE_H

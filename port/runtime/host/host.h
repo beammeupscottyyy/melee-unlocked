@@ -489,6 +489,11 @@ extern std::atomic<bool> g_freeze_fd;
 // "Hide KO explosions" (Video tab, both engines): the blast-zone explosion is spawned far out of
 // sight. Source Port: MU_DISPLAY_OPTION_NO_KO_EXPLOSIONS; Static Recomp: apply_ko_explosions().
 extern std::atomic<bool> g_hide_ko_explosions;
+// MeleeVS "Tag Bind" per controller port (Game tab): a kTagBind* value, 0 = D-pad down only.
+extern std::atomic<int> g_tag_bind[4];
+// MeleeVS Tag Battle is on in the game (MuHostApi.meleevs_battle): D-pad Down and the Tag Bind belong to Tag, so voice
+// chat push to talk, the session trace marks and the plugin's pad tracks leave the D-pad alone.
+extern std::atomic<bool> g_meleevs_battle;
 // "Hide emblems behind percents" (Video tab, both engines): the emblem behind each damage percent is
 // not drawn. Source Port: MU_DISPLAY_OPTION_NO_HUD_EMBLEMS; Static Recomp: apply_hud_emblems().
 extern std::atomic<bool> g_hide_hud_emblems;

@@ -78,7 +78,7 @@ std::atomic<bool> g_ui_capture{false},g_settings_toggle{false},g_practice_toggle
 namespace mu_plugin { bool media_loaded() { return false; } uint32_t pad_action(int) { return 0; } void set_pad_source(uint32_t (*)(int)) {} }
 enum { MU_PAD_PREVIOUS = 0, MU_PAD_NEXT = 1, MU_PAD_PLAY_PAUSE = 2, MU_PAD_VOLUME_UP = 3, MU_PAD_VOLUME_DOWN = 4, MU_PAD_ACTIONS = 5 };
 constexpr unsigned VK_MEDIA_PLAY_PAUSE = 0xB3, VK_VOLUME_UP = 0xAF, VK_VOLUME_DOWN = 0xAE;
-std::atomic<bool> g_media_toggle{false}; bool g_ui_media_chord_held[4]{};
+std::atomic<bool> g_media_toggle{false}; bool g_ui_media_chord_held[4]{}; std::atomic<bool> g_meleevs_battle{false};   // MeleeVS Tag Battle (host.h)
 constexpr uint16_t kMediaChord = 0x1000u | 0x0002u | 0x0010u;
 // D-pad tracks in a match (never: the plugin is not loaded here) and the input script (none in this fixture).
 uint16_t g_media_pad_prev[4]{}; std::atomic<unsigned> g_media_pad_key{0};

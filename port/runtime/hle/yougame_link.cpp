@@ -1,5 +1,6 @@
 // YouGame online (see yougame_link.h).
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "host.h"
 #include "slippi_agent_lock.h"
 #include "test_env.h"
 #include "yougame_link.h"
@@ -2934,6 +2935,8 @@ SessionIO console_io(const std::shared_ptr<ConsoleBackend>& b) {
   // to the shared host save and straight-to-VS boot; console5 unlocks every fighter and stage instead of
   // taking the roster from the loaded card. Other protocols must never share a session.
   io.compatibility = compatibility_key(room_version(),false,"",false) + "-console5";
+  // The machine's own controller is its seat's port, so port 1's setting is the one that goes out.
+  io.tag_bind = [] { return host::g_tag_bind[0].load(std::memory_order_relaxed); };
 #if MU_SQUAD
   // A squad build's heaps, ARAM and Friends costume rule differ from a plain build's (as online,
   // where its keys carry "sq"): a Friends session never mixes the two. Plain keys are unchanged.
@@ -3883,6 +3886,18 @@ bool restart_older(const std::string& mode, std::string* error) {
   }
 }
 
+std::string lobby_view_json() {
+  if (!(g_launcher || g_match_bridge) || g_bridge_url.empty() || g_bridge_token.empty()) return {};
+  try {
+    const json answer = bridge(json{{"type", "muLobbyView"}}, 4000);
+    const json r = answer.is_object() && answer.count("result") ? answer["result"] : json();
+    return r.is_object() ? r.dump() : std::string();
+  } catch (const std::exception& e) {
+    static int told = 0;
+    if (told++ < 3) host::log("yougame: the launcher's lobby view: no answer (%s)", channel::log_text(e.what()).c_str());
+    return {};
+  }
+}
 bool open_launcher_connect() {
   // Straight to the launcher's bridge (never the app's channel): Connect is the launcher's own sign-in. The bridge
   // answers it with only the launch token, signed in or not.
@@ -6165,7 +6180,12 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
     } else if (room->socket->closed()) {
       const auto seats_full = [&] { return friends_mode && room->socket->room_full(); };
       if (seats_full()) return fail_room_full(room_code);
-      if (!room->socket->recoverable()) return fail("Lost the connection to the YouGame room", !direct);
+      // The game's own room socket (no launcher broker) reconnects too: a dropped connection (receive error, no close
+      // frame from the room) ended the Friends room for everyone at once (player reports 12-04, 1.0.59: "The lobby
+      // closed" a minute or two after connecting, receive error 12030 on every seat). A close the room sent stays final.
+      if (!room->socket->recoverable() && !room->socket->own_dropped())
+        return fail("Lost the connection to the YouGame room", !direct);
+      host::log("yougame: room socket dropped; reconnecting to the room");
       const uint64_t until = now_ms() + 15000;
       bool reopened = false;
       if (now_ms() - pass_at > 240000) renew_ticket(until);   // as the queue: no 401 on an old ticket first

@@ -280,8 +280,12 @@ static void applier_tests(const fs::path& root) {
   }
   write(root / "blocked-data", bytes("file, not directory"));
   bad_config.data_dir = root / "blocked-data";
-  check(!assets.prepare(bad_config, disc, error) && error.find("atomically write") != std::string::npos,
-        "write failure fails closed");
+  // 1.0.59: a generated file that cannot be written where it belongs is no fatal error: the final check writes a
+  // checked copy into the temp folder and serves that, and the status says so (player report 12-04).
+  check(assets.prepare(bad_config, disc, error) &&
+        assets.status_message().find("could not be checked where it was written") != std::string::npos &&
+        assets.lookup(sys, "GameSetup_gui.dat").u8string().find("MeleeUnlocked-SysGenerated") != std::string::npos,
+        "a write failure falls back to a checked temp copy: " + error + " | " + assets.status_message());
   // Two source files concatenate in manifest order.
   j["files"][0]["sources"].push_back({{"disc", "GmTou2p.dat"},
       {"sha1", host::sysgen::sha1(second_source)}, {"size", second_source.size()}});

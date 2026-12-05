@@ -52,6 +52,7 @@ inline constexpr bool friends_v2(Profile p) { return p == Profile::FriendsV2; }
 inline bool integer_at(const json& o, const char* key, int64_t lo, int64_t hi);
 struct Rules;
 
+inline constexpr const char* kMeleeVsMode = "meleevs";   // the Friends room's MeleeVS mode id
 struct FriendsMode {
   std::string id;
   int min_players = 2, max_players = 6;
@@ -63,7 +64,9 @@ struct FriendsDeclaration {
 };
 inline FriendsDeclaration native_friends_declaration() {
   FriendsDeclaration out;
-  out.modes = {{"ffa", 2, 6, true, false}, {"squad", 2, 2, true, true}};
+  // MeleeVS (Tag Battle): 2 people, each with a CPU assist seat on their team, so 4 seats. Its id is the whole
+  // declaration: the rules object stays Rooms' own (Rules::meleevs is derived from the mode, never sent).
+  out.modes = {{"ffa", 2, 6, true, false}, {"squad", 2, 2, true, true}, {std::string(kMeleeVsMode), 4, 4, true, false}};
   return out;
 }
 inline json friends_declaration_json(const FriendsDeclaration& d = native_friends_declaration()) {
@@ -124,9 +127,12 @@ struct Rules {
   int stocks = 4, minutes = 8;
   bool pause = false;
   bool squad = false;
+  // MeleeVS Tag Battle: the room's mode is "meleevs" (kMeleeVsMode). Not in the rules object on the wire; set
+  // from the mode wherever a mode is read (with_mode), and sent as the mode by set_rules.
+  bool meleevs = false;
   bool operator==(const Rules& o) const {
     return teams == o.teams && friendly_fire == o.friendly_fire && time == o.time && stocks == o.stocks &&
-           minutes == o.minutes && pause == o.pause && squad == o.squad;
+           minutes == o.minutes && pause == o.pause && squad == o.squad && meleevs == o.meleevs;
   }
   bool operator!=(const Rules& o) const { return !(*this == o); }
 };
@@ -487,8 +493,10 @@ inline const char* read_seat(const json& v, Seat* out) {
 inline bool mode_rules_ok(const FriendsDeclaration& friends, const std::string& mode, const Rules& rules) {
   const FriendsMode* declared = find_friends_mode(friends, mode);
   return declared && (!rules.teams || declared->teams) && (!rules.squad || declared->squad) &&
-         rules.squad == declared->squad;
+         rules.squad == declared->squad && (!rules.meleevs || mode == kMeleeVsMode);
 }
+// The rules a mode plays: MeleeVS is its mode id.
+inline void with_mode(Rules* rules, const std::string& mode) { rules->meleevs = mode == kMeleeVsMode; }
 inline const char* read_setup_object(const json& o, Setup* out, Profile profile = Profile::Friends4) {
   if (!o.is_object()) return "setup";
   Setup s;
@@ -498,6 +506,7 @@ inline const char* read_setup_object(const json& o, Setup* out, Profile profile 
   if (friends_v2(profile)) {
     if (!o.count("mode") || !o["mode"].is_string()) return "mode";
     s.mode = o["mode"].get<std::string>();
+    with_mode(&s.rules, s.mode);
     if (!mode_rules_ok(native_friends_declaration(), s.mode, s.rules)) return "mode rules";
   } else if (o.count("mode") && o["mode"].is_string()) s.mode = o["mode"].get<std::string>();
   if (!integer_at(o, "stage", 2, 32) || !stage_ok(o["stage"].get<int64_t>())) return "stage";
@@ -584,6 +593,7 @@ inline Incoming decode(const json& m, Profile profile = Profile::Friends4) {
       if (!m.count("friends") || !read_friends_declaration(m["friends"], &s.friends) ||
           !m.count("mode") || !m["mode"].is_string()) { in.why = "friends declaration"; return in; }
       s.mode = m["mode"].get<std::string>();
+      with_mode(&s.rules, s.mode);
       if (!mode_rules_ok(s.friends, s.mode, s.rules)) { in.why = "mode rules"; return in; }
     } else if (m.count("mode") && m["mode"].is_string()) s.mode = m["mode"].get<std::string>();
     if (m.count("squadProtocol")) {

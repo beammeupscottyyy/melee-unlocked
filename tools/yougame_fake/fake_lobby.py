@@ -42,8 +42,16 @@ def rules_ok(r):
     return not r.get('squad')   # this stand-in seats no Squad Strike
 
 
+# Friends v2 (1.0.58, key friends-lobby-2:): the room declares its modes and every state, rules and setup
+# carries "mode" (yougame_lobby_wire.h native_friends_declaration / friends_declaration_json).
+V2_DECLARATION = {'teams': 3, 'fighters': 4, 'modes': [{'id': 'ffa', 'min': 2, 'max': 6, 'teams': True},
+                                                         {'id': 'squad', 'min': 2, 'max': 2, 'teams': True, 'squad': True}]}
+
+
 class Lobby:
-    def __init__(self, seats, log):
+    def __init__(self, seats, log, v2=False):
+        self.v2 = v2
+        self.mode = 'ffa'
         self.size = seats
         self.log = log
         self.rev = 0
@@ -74,6 +82,7 @@ class Lobby:
             seats.append(e)
         m = {'t': T, 'v': V, 'op': 'state', 'rev': self.rev, 'host': self.host, 'seats': seats,
              'rules': dict(self.rules), 'setup': self.setup, 'stageSelect': self.stage_select}
+        if self.v2: m['friends'] = V2_DECLARATION; m['mode'] = self.mode
         m.update(extra)
         return m
 
@@ -153,6 +162,7 @@ class Lobby:
         if op == 'rules':
             if not rules_ok(m.get('rules')): return refuse('shape')
             self.rules = dict(m['rules']); self.rules.pop('squad', None)
+            if self.v2 and isinstance(m.get('mode'), str): self.mode = m['mode']
             self.rev += 1
             return [], self.state()
         if op == 'seat':
@@ -202,6 +212,7 @@ class Lobby:
                     e['id'] = f"cpu:{s['seat']}"; e['name'] = f"CPU {s['seat'] + 1}"; e['level'] = s['level']
                 seats.append(e)
             self.setup = {'seed': random.randrange(1 << 32), 'seats': seats, 'rules': dict(self.rules), 'stage': stage}
+            if self.v2: self.setup['mode'] = self.mode
             if is_int(m.get('inputDelay'), 1, 9): self.setup['inputDelay'] = m['inputDelay']
             self.stage_select = False
             self.rev += 1

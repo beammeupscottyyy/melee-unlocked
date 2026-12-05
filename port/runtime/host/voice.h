@@ -35,6 +35,9 @@ struct Settings {
   int mute_key = 0x74;         // the key that flips `muted` while the game has focus (VK_F5), 0 = none
   bool record_replays = false; // save the match's voice chat beside its replay (<replay>.voice), played back with it
   int quality = 320;           // kbps sent (owner 11-30: near lossless by default): 320 256 192 128 96 64 32
+  bool talk_icons = true;      // a voice icon over a talking player's fighter in a match (owner 12-04: always, unless off)
+  int door_icons = 0;          // on the lobby's doors, players with voice on: 0 a badge at the door's top right (owner's
+                               // pick VM1), 1 a mic chip on its bottom strip (VM2), 2 none
 };
 void configure(const Settings& settings);   // any thread
 Settings settings();
@@ -86,6 +89,10 @@ void set_push_to_talk(bool held);            // the pad the game is given
 void set_muted(int player, bool muted);
 bool muted(int player);
 bool talking(int player);                    // their voice is playing now
+// The player at that in-game port said their voice chat is on (their build's voice bit): the lobby's doors show
+// their voice icon (owner 12-04: none at all for a player without voice). Network thread sets; any thread reads.
+void set_voice_on(int player, bool on);
+bool voice_on(int player);
 bool sending();                              // this player's microphone is going out now
 int local_player();                          // this game's port in the voice session, -1 with none
 void toggle_mute();                          // the easy mute (F5 by default): flips Settings::muted and saves through the panel

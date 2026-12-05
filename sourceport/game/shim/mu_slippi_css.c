@@ -179,6 +179,46 @@ static void code_sjis18(u8 out[18])
     }
 }
 
+/* The online door's start (player report 12-03, ImpX: "locked in on Captain Falcon every time you queue
+ * up", Teams and Unranked; owner 12-04: remember the last character). The single door is built from
+ * the select's record players[port] (mncharsel.c, after this hook), and a record left zeroed by
+ * another mode reads as a human on character 0 with the coin down: C. Falcon, "Character selected".
+ * The last fighter and costume this player put the coin on, on any online select this session, is
+ * kept here (mu_slippi_css_poll) and goes back on the door; with none yet, a zeroed record is no pick
+ * (the coin stays in the hand). A real pick read back from the record is kept as is. */
+static int last_pick_ck = -1;
+static u8 last_pick_color;
+static void mu_slippi_css_start_pick(void)
+{
+    PlayerInitData* p;
+    if (css_ptr == NULL || *css_ptr == NULL || ctrl_port == NULL || *ctrl_port < 0 || *ctrl_port > 3) return;
+    if (mu_lobby_css()) return;   /* the Friends lobby's select keeps its seats (mu_friends4_css.inc) */
+    p = &(*css_ptr)->vs.start.players[(u8) *ctrl_port];
+    if (last_pick_ck >= 0) {
+        if (p->ckind != (s8) last_pick_ck || p->color != last_pick_color)
+            OSReport("online css: the last pick back on the door (%d costume %u; the record had %d)\n", last_pick_ck,
+                     (unsigned) last_pick_color, (int) p->ckind);
+        p->ckind = (s8) last_pick_ck;
+        p->color = last_pick_color;
+        p->slot_type = 0;   /* HMN */
+    } else if (p->ckind == 0 && p->color == 0 && p->slot_type == 0) {
+        OSReport("online css: a zeroed record (C. Falcon) is no pick: the coin stays in the hand\n");
+        p->ckind = (s8) CKind_Playable_Count;
+    }
+}
+/* Each frame on an online select: the fighter under this player's coin once it is down. */
+static void mu_slippi_css_note_pick(void)
+{
+    const PlayerInitData* p;
+    if (char_chosen == NULL || *char_chosen == 0 || css_ptr == NULL || *css_ptr == NULL || ctrl_port == NULL ||
+        *ctrl_port < 0 || *ctrl_port > 3) return;
+    if (mu_lobby_css()) return;   /* the Friends lobby's select keeps its seats (mu_friends4_css.inc) */
+    p = &(*css_ptr)->vs.start.players[(u8) *ctrl_port];
+    if (p->ckind < 0 || p->ckind >= CKind_Playable_Count) return;
+    last_pick_ck = p->ckind;
+    last_pick_color = p->color;
+}
+
 /* ---- SceneLoadCSS (mnCharSel_Scene_OnEnter, after css_models) ---- */
 
 void mu_slippi_css_enter(CSSData** css, u8* chosen, s8* port, u8* request, s8* name_port,
@@ -196,6 +236,8 @@ void mu_slippi_css_enter(CSSData** css, u8* chosen, s8* port, u8* request, s8* n
         u8 screen = 3; /* E6: a new Ranked CSS visit, one mpRank read for this screen. */
         mu_slippi_cmd(0xE6, &screen, 1, NULL, 0, NULL);
     }
+
+    mu_slippi_css_start_pick();
 
     /* FN_InitBuffers: nothing to allocate natively. CSS data table zeroed. */
     memset(&dt, 0, sizeof dt);
@@ -257,6 +299,7 @@ void mu_slippi_css_poll(void)
     int test_room, in_room;
     mu_slippi_load_match_state(NULL);
     dt.msrb = *mu_slippi_match_state();
+    mu_slippi_css_note_pick();
     /* The room's word on a free-for-all, every frame (the toggle and Start read it). */
     arena_pairing(&test_room, &in_room);
 }

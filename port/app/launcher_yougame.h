@@ -166,6 +166,9 @@ void set_restart_older(std::function<std::string(const Allowed&, const std::stri
 void set_open_connect(std::function<void()> handler);
 // muResolve (owner 12-01): a name, a lobby's short code or its creator's name typed in the game, to a player code.
 void set_resolve(std::function<std::string(const std::string&, bool*)> handler);
+// muLobbyView (the lobby beta, owner 12-04): what the launcher's own lobby shows (players online, friends, rooms, your
+// party) as one JSON object, so the game's YouGame page shows the same (one source: the launcher asks YouGame).
+void set_lobby_view(std::function<std::string()> handler);
 // What this player's game searches now, from its tickets ("Ranked", "Unranked", "Doubles", "Ranked Doubles"), "" when
 // not searching: no ticket for 90 s, or its match opened (owner 12-01: the player list says "Searching Ranked").
 std::string searching_now();
@@ -193,6 +196,7 @@ struct Backend {
   std::function<std::string(const std::string& mode)> restart_older;   // "" accepted, else why not
   std::function<bool()> open_connect;   // muOpenConnect: true when Connect was asked to open; may be empty
   std::function<std::string(const std::string&, bool*)> resolve;   // muResolve: a typed name or short code to a code (bool: a listed lobby); may be empty
+  std::function<std::string()> lobby_view;   // muLobbyView: the launcher's lobby as JSON; may be empty
 };
 struct BridgeReply { int status = 200; std::string body; };
 // One request to the bridge: token check, then hello / mpCode / mpTicket / mpRank / mpFriend / muOpenConnect.

@@ -263,6 +263,8 @@ bool load_setting(const std::string& key, const std::string& value) {
   else if (key == "voice_mute_key") s.mute_key = n;
   else if (key == "voice_record_replays") s.record_replays = n != 0;
   else if (key == "voice_quality") s.quality = n;
+  else if (key == "voice_talk_icons") s.talk_icons = n != 0;
+  else if (key == "voice_door_icons") s.door_icons = std::clamp(n, 0, 2);
   else return true;   // a later build's key: ours, ignored
   configure(s);
   return true;
@@ -275,7 +277,8 @@ std::string saved_settings() {
          std::to_string(s.range) + "\nvoice_placement " + std::to_string(s.placement) + "\nvoice_key " +
          std::to_string(s.key) + "\nvoice_dpad_down " + std::to_string(s.dpad_down ? 1 : 0) +
          "\nvoice_muted " + std::to_string(s.muted ? 1 : 0) + "\nvoice_mute_key " + std::to_string(s.mute_key) +
-         "\nvoice_record_replays " + std::to_string(s.record_replays ? 1 : 0) + "\nvoice_quality " + std::to_string(s.quality);
+         "\nvoice_record_replays " + std::to_string(s.record_replays ? 1 : 0) + "\nvoice_quality " + std::to_string(s.quality) +
+         "\nvoice_talk_icons " + std::to_string(s.talk_icons ? 1 : 0) + "\nvoice_door_icons " + std::to_string(s.door_icons);
 }
 
 void receive(int player, uint16_t sequence, uint8_t flags, const uint8_t* opus, size_t size) {
@@ -326,6 +329,9 @@ bool mute_changed_since(unsigned* seen) {
 void set_muted(int player, bool muted) { if (player >= 0 && player < kPlayers) g_muted[player].store(muted); }
 bool muted(int player) { return player >= 0 && player < kPlayers && g_muted[player].load(); }
 bool talking(int player) { return player >= 0 && player < kStreams && g_talking[player].load(std::memory_order_relaxed); }
+std::atomic<bool> g_voice_on[kPlayers];
+void set_voice_on(int player, bool on) { if (player >= 0 && player < kPlayers) g_voice_on[player].store(on, std::memory_order_relaxed); }
+bool voice_on(int player) { return player >= 0 && player < kPlayers && g_voice_on[player].load(std::memory_order_relaxed); }
 
 void set_monitor(bool on) {
   if (g_monitor.exchange(on) == on) return;

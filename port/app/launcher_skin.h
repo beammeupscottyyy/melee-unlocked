@@ -44,6 +44,9 @@ bool is_compact();   // only the sidebar, beside a launcher page
 void fit();
 void compact(int nav);   // only the sidebar, over the Classic rail, item `nav` selected (2 Game .. 5 Build)     // the launcher window changed size: cover it again
 void set_color(COLORREF theme);   // the theme colour the palette is made from
+// The lobby beta (launcher_beta.h): the Play page and rail as the owner's picks RS7 and PF2. Off: as before.
+void set_beta(bool on);
+bool beta();
 // YouGame has not listed this release: the Play page's queues box offers "Play YouGame on <older>", which calls this
 // with that version (the launcher switches to it, getting it first when needed). Returns the words to show.
 void set_play_listed(std::function<std::wstring(const std::string& version)> handler);

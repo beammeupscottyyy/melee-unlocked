@@ -42,6 +42,13 @@ struct Settings {
   int feed_bg = 1;           // in a match, behind the lines: 0 none, 1 a soft dark panel (owner 11-29: easier to read)
   int bubbles = 2;           // in a match, over the sender's fighter for 3 s: 0 off, 1 emoji and fighter
                              // icons only, 2 short lines (24 characters at most) and emoji
+  // The online HUD (owner 12-04, required): Hide all, or each piece on its own; everything shown by default.
+  bool hud_hide_all = false;
+  bool hud_chat = true, hud_players = true, hud_party = true, hud_cards = true, hud_panel = true;
+  // Friends' faces on the lobby panel (owner 12-04): the select icon with its name plate (PEACH, MARTH), or the head alone (C2)
+  bool face_plates = true;
+  int panel_skin = 0;        // the lobby page's style: 0 Melee's (dark, gold; the owner's NF3), 1 the launcher's purple (NF4),
+                             // 2 YouGame's (one screen: Join bar, lobbies, chat; OJ1F)
   int translate = 0;         // Perfect Pivot (Mods/Plugins/PerfectPivot): other players' lines in 0 their own words,
                              // 1 English, 2 Spanish (translated offline on this PC)
   std::vector<Muted> muted;
@@ -49,6 +56,9 @@ struct Settings {
 // Perfect Pivot's folder holds its DLL: then the translate setting is offered.
 bool translator_available();
 Settings settings();
+// One piece of the online HUD is shown (Settings > Online > Online HUD): its own switch on and Hide all off.
+enum HudPiece { kHudChat, kHudPlayers, kHudParty, kHudCards, kHudPanel };
+bool hud_shows(HudPiece piece);
 void set_settings(const Settings& s);
 // One "key value" line of the settings file; false when the key is not chat's.
 bool settings_read(const std::string& key, const std::string& value);
@@ -104,6 +114,13 @@ bool key_down(int vk, bool shift, bool ctrl, bool alt, bool bound_live);
 bool char_in(uint32_t code_point);
 void paste(const std::string& utf8);
 bool keyboard_open();
+// A line typed for something else than chat (the lobby page's Join bar): opened with the PC keyboard's line, read by
+// the caller. capture_event: 0 none, 1 Enter, 2 Escape, 3 Down (the line is closed then; its text in *text).
+void capture_open(const std::string& initial);
+void capture_close();
+bool capture_active();
+std::string capture_text();
+int capture_event(std::string* text);
 // The controllers, as the game is about to read them (once a frame): a controller's chord opens its
 // keyboard, a typing controller is stepped and then reaches the game neutral, and while the PC
 // keyboard types, the ports it feeds read neutral too. `keyboard_ports`: a bit per port fed by keys.

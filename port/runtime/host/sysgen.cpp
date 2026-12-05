@@ -11,6 +11,7 @@
 #include <fstream>
 #include <set>
 #include <stdexcept>
+#include <thread>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -252,6 +253,7 @@ bool Assets::prepare(const Config& config, const Disc& disc, std::string& error)
                       config.sys_dir.u8string() + (has_manifest ? "" : " (no deltas/manifest.json beside it)"));
     }
     std::map<std::string, std::filesystem::path> pending;
+    std::string moved_note;   // generated files that had to go to the temp folder
     bool verified = false;
     std::vector<std::string> built_targets;
     std::set<std::filesystem::path> built_folders;
@@ -312,19 +314,43 @@ bool Assets::prepare(const Config& config, const Disc& disc, std::string& error)
         bool built = false;
         for (const auto& item : needed) {
           if (std::filesystem::exists(item.second) && !stale.count(item.second)) continue;
-          if (!atomic_write(item.second, output))
-            return fail(error, file.target + ": cannot atomically write generated file");
+          // A file held by a scanner (or a second game) cannot be replaced now: the final check below reads again,
+          // writes again, and falls back to a checked copy in the temp folder, instead of a fatal error here.
+          if (!atomic_write(item.second, output)) continue;
           built = true;
           built_folders.insert(item.second.parent_path());
         }
         if (built) built_targets.push_back(file.target);
       }
+      // The bytes this boot knows are right: the rebuild's, or the copy it just read and checked.
+      const std::vector<uint8_t> good = matches(output, file.size, file.sha1) ? output : std::vector<uint8_t>{};
       for (const auto& item : needed) {
-        // Recheck final on-disk bytes, including a file another boot may have just published.
-        if (!read(item.second, file.size, output) || !matches(output, file.size, file.sha1))
-          return fail(error, file.target + ": generated file size/SHA-1 mismatch");
+        // Recheck final on-disk bytes, including a file another boot may have just published. A scanner
+        // that holds a file it just saw written, or a second game starting at the same moment, makes one
+        // read fail (player report 12-04: "slpCSS.dat: generated file size/SHA-1 mismatch", fatal): read
+        // again for a while, then write the known bytes again, then use a checked copy in the temp folder.
+        auto final_path = item.second;
+        bool ok = false;
+        for (int attempt = 0; attempt < 30 && !ok; ++attempt) {
+          ok = read(final_path, file.size, output) && matches(output, file.size, file.sha1);
+          if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!ok && !good.empty() && atomic_write(final_path, good))
+          ok = read(final_path, file.size, output) && matches(output, file.size, file.sha1);
+        if (!ok && !good.empty()) {
+          std::error_code temp_error;
+          const auto temp = std::filesystem::temp_directory_path(temp_error) / "MeleeUnlocked-SysGenerated" /
+                            item.first.filename() / file.target;
+          if (!temp_error && atomic_write(temp, good) && read(temp, file.size, output) && matches(output, file.size, file.sha1)) {
+            final_path = temp;
+            ok = true;
+            moved_note += std::string("; sysgen: ") + file.target +
+                               " could not be checked where it was written; using " + temp.u8string();
+          }
+        }
+        if (!ok) return fail(error, file.target + ": generated file size/SHA-1 mismatch");
         ++verified_files;
-        pending[key(item.first, file.target)] = item.second;
+        pending[key(item.first, file.target)] = final_path;
       }
     }
     if (has_manifest) {
@@ -346,6 +372,7 @@ bool Assets::prepare(const Config& config, const Disc& disc, std::string& error)
         status_message_ = "sysgen: shipped files present; nothing to build";
       }
     }
+    status_message_ += moved_note;
     redirects_ = std::move(pending);  // Publish only after every required asset passed.
     return true;
   } catch (const std::exception&) { return fail(error, "cannot prepare generated Sys assets (I/O or allocation failure)"); }

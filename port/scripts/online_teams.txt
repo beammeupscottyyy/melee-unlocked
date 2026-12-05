@@ -1,11 +1,9 @@
-# Online Play -> Teams (two rows down) -> Teams CSS, staying on the red team -> pick a character
+# Online Play -> Teams (one row down: Unranked, Teams, Party, Direct) -> Teams CSS, staying on the red team -> pick a character
 # (Mario) -> Start opens connect-code entry -> Z accepts the suggested code (the user folder needs
 # teams-codes.json, tools/online_quad.py writes one) -> Start jumps to OK -> A confirms (search).
 # The @match section is online_bot.txt's: a character that dashes, hops, attacks and shields.
 280 sy=-80
 288
-296 sy=-80
-304
 320 A
 330
 840 sx=61 sy=127

@@ -80,6 +80,18 @@ test("the launcher's logs reach the report scrubbed: why a Play started no game,
   assert.deepEqual([...storedTextFiles(report.zip).keys()], ["launcher.log", "launcher-yougame.log"]);
 });
 
+test("a report from the Beta lobby says so in its Build block; one without the header does not", () => {
+  const bytes = zip([["melee_port.log", "Melee Unlocked 1.0.59, melee_source.exe\nbeta: new lobby system on (Beta switch in the launcher)\n"]]);
+  const beta = sanitizedReport(bytes, "1.0.59", "Source Port", "", "[Beta: new lobby system] lobby froze", "logs", true);
+  assert.equal(beta.beta, true);
+  assert.match(beta.markdown, /Engine: Source Port\nLobby: Beta \(new lobby system\)/);
+  assert.match(beta.markdown, /\[Beta: new lobby system\] lobby froze/);
+  assert.match(beta.markdown, /beta: new lobby system on/);
+  const stable = sanitizedReport(bytes, "1.0.59", "Source Port", "", "", "logs");
+  assert.equal(stable.beta, false);
+  assert.doesNotMatch(stable.markdown, /Lobby: Beta/);
+});
+
 test("CR runs, terminal controls and fence injection are normalized", () => {
   const report = crashMarkdown(zip([["melee_port.log", "FATAL: missing itPublicData\r\r\nscene: major 01 minor 02 (frame 94)\r\0\x1b\x7f\u0085```\nattack\n````\n"]]));
   assert.ok(report.includes("FATAL: missing itPublicData\nscene: major 01 minor 02 (frame 94)\n"));

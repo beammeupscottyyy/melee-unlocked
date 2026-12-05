@@ -158,9 +158,14 @@ static void squad_lobby_heading(void)
     if (!mu_lobby_css() || mnCharSel_804D6CC0 == NULL) return;
     lb_80011E24(mnCharSel_804D6CC0, &heading, 36, -1);
     if (heading) {
-        if (gmSquad_LobbyChosen()) HSD_JObjSetFlagsAll(heading, JOBJ_HIDDEN);
+#if MU_MELEEVS
+        const bool labelled = gmSquad_LobbyChosen() || mu_meleevs_lobby_chosen();   /* MeleeVS's label takes the place too */
+#else
+        const bool labelled = gmSquad_LobbyChosen();
+#endif
+        if (labelled) HSD_JObjSetFlagsAll(heading, JOBJ_HIDDEN);
         else if (squad_heading_hidden) HSD_JObjClearFlagsAll(heading, JOBJ_HIDDEN);
-        squad_heading_hidden = gmSquad_LobbyChosen();
+        squad_heading_hidden = labelled;
     }
     if (!squad_lobby_label && squad_canvas >= 0) {
         squad_lobby_label = HSD_SisLib_803A6754(0, squad_canvas);

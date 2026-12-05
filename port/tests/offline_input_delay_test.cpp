@@ -27,5 +27,15 @@ int main() {
     pads[0] = {}; q.apply(pads, true, delay, 29, 3); CHECK(pads[0].button == 0 && pads[0].err == 0);
     pads[0].button = 999; q.apply(pads, true, delay, 1, 3); CHECK(pads[0].button == 0);
   }
-  std::puts("1 through 9 frames, four ports, repeated reads, disabled, scene and controller changes passed");
+  // Pads 5 and 6 (Triples) have their own queue: the same delay, frame for frame (player report 12-04).
+  for (int delay = 1; delay <= 9; ++delay) {
+    host::offline_delay::QueueN<2> q;
+    for (uint32_t tick = 1; tick <= 24; ++tick) {
+      PadState pads[2]{};
+      for (int p = 0; p < 2; ++p) pads[p].button = uint16_t(tick + p * 100);
+      q.apply(pads, true, delay, tick, 2);
+      for (int p = 0; p < 2; ++p) CHECK(pads[p].button == (tick > uint32_t(delay) ? tick - delay + p * 100 : 0));
+    }
+  }
+  std::puts("1 through 9 frames, four ports and pads 5 and 6, repeated reads, disabled, scene and controller changes passed");
 }

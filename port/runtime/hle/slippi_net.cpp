@@ -1044,6 +1044,7 @@ void NetplayClient::OnData(Packet& packet, ENetPeer* peer) {
         remote_build_[pidx].arena_ffa = has_caps3 && (caps3 & MU_BUILD_CAPS3_ARENA_FFA) != 0;
         remote_build_[pidx].controls = has_caps4 && (caps4 & MU_BUILD_CAPS4_CONTROLS) != 0;
         remote_build_[pidx].controls6 = has_caps5 && (caps5 & MU_BUILD_CAPS5_CONTROLS6) != 0;
+        remote_build_[pidx].meleevs = has_caps5 && (caps5 & MU_BUILD_CAPS5_MELEEVS) != 0;
         remote_build_[pidx].melee103 = has_caps4 && (caps4 & MU_BUILD_CAPS4_20XX103) != 0;
         remote_build_[pidx].arena_stage_pick = has_caps4 && (caps4 & MU_BUILD_CAPS4_ARENA_STAGE_PICK) != 0;
         remote_build_[pidx].frozen_stadium = has_caps4 && (caps4 & MU_BUILD_CAPS4_FROZEN_STADIUM) != 0;
@@ -1052,6 +1053,8 @@ void NetplayClient::OnData(Packet& packet, ENetPeer* peer) {
         remote_build_[pidx].lobby_rules = has_caps4 && (caps4 & MU_BUILD_CAPS4_LOBBY_RULES) != 0;
         // Voice: a fourth-byte build in a YouGame match only. A YouGame 1xx or older build never sets this bit.
         remote_build_[pidx].voice = has_caps4 && (caps4 & MU_BUILD_CAPS4_VOICE) != 0;   // any mode (owner 12-03)
+        // the lobby's doors (owner 12-04): their port is the remote index skipping ours, as the remote pads go
+        host::voice::set_voice_on((int)pidx >= (int)player_idx_ ? (int)pidx + 1 : (int)pidx, remote_build_[pidx].voice);
         if (sent_voice_.load() && !remote_build_[pidx].voice)
           host::log("voice: opponent %u has voice chat off (or a build without it): no voice with them", (unsigned)pidx + 1);
         // The other way round, said on screen once (Bud 12-03: "voice doesn't work on unranked"): voice is a
@@ -1447,7 +1450,9 @@ void NetplayClient::SendBuild() {
                   (chat::offered() ? MU_BUILD_CAPS4_CHAT : 0) | MU_BUILD_CAPS4_LOBBY_RULES | (voice ? MU_BUILD_CAPS4_VOICE : 0));
   // A separate byte keeps the existing capability assignments stable. Tests can impersonate a v38 peer.
   const bool controls6 = controls::advertise() && !host::test_env::getenv("MELEE_TEST_NO_CONTROLS6");
-  *p << (uint8_t)(controls6 ? MU_BUILD_CAPS5_CONTROLS6 : 0);
+  // MeleeVS ships in every build (a runtime mode). Tests can impersonate a build without it: MELEE_TEST_NO_MELEEVS.
+  const bool meleevs = !host::test_env::getenv("MELEE_TEST_NO_MELEEVS");
+  *p << (uint8_t)((controls6 ? MU_BUILD_CAPS5_CONTROLS6 : 0) | (meleevs ? MU_BUILD_CAPS5_MELEEVS : 0));
   host::log("slippi: sending build: %s%s%s", me.mod_view ? "mod " : "retail game", me.mod_view ? name.c_str() : "",
             early ? " (takes early inputs)" : "");
   SendAsync(std::move(p));

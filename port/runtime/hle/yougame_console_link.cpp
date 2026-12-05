@@ -1164,6 +1164,8 @@ std::unique_ptr<SessionLink> start_session(const json& input, SessionConfig& con
           std::to_string(candidates.size()) + ", from unknown seats " + std::to_string(cand_unknown) +
           (unknown_from.empty() ? "" : " (" + unknown_from + ")"));
     };
+    std::map<std::string,uint8_t> peer_binds;   // connection id -> that seat's Tag Bind
+    const uint8_t my_bind = uint8_t(std::clamp(i.tag_bind(), 0, 11));
     auto candidate = [&](const json& m) {
       if (str(m,"t") != "msg" || !m.count("d") || !m["d"].is_object()) return true;
       const auto& d = m["d"];
@@ -1176,6 +1178,14 @@ std::unique_ptr<SessionLink> start_session(const json& input, SessionConfig& con
       if ((sync_card || rejoin) && str(d,"cardDigest") != restored_digest) default_vote = true;
       const auto relay_flag = d.find("relay");
       if (relay_flag != d.end() && relay_flag->is_boolean() && *relay_flag == true) relay_peers.insert(str(m,"from"));
+      // The seat's own Tag Bind, 0 when its candidate has none. Out of range is a refusal of the session.
+      const auto bind = d.find("tagBind");
+      uint8_t seat_bind = 0;
+      if (bind != d.end()) {
+        if (!bind->is_number_unsigned() || bind->get<unsigned>() > 11) return false;
+        seat_bind = uint8_t(bind->get<unsigned>());
+      }
+      peer_binds[str(m,"from")] = seat_bind;
       candidates.insert(str(m,"from")); return true;
     };
     auto send_candidates = [&] {
@@ -1184,6 +1194,7 @@ std::unique_ptr<SessionLink> start_session(const json& input, SessionConfig& con
         auto d = transport::candidate(true,i.compatibility,"",c.session_id,"","","");
         if (sync_card || rejoin) d["cardDigest"] = restored_digest;
         if (i.relay()) d["relay"] = true;   // this seat relays: every seat of the session does
+        if (my_bind) d["tagBind"] = my_bind;   // none set: the candidate is the same bytes as before MeleeVS
         i.send_room({{"t","msg"},{"to",p["connectionId"]},{"d",d}}); ++cand_sent;
       }
       candidate_at = i.clock()+1000;
@@ -1320,6 +1331,13 @@ std::unique_ptr<SessionLink> start_session(const json& input, SessionConfig& con
         }
       }
       if (up) {
+        // Every seat's Tag Bind is in (every candidate arrived): pin them by port, for the whole session.
+        for (const auto& p : link->frozen) {
+          const int port = p.value("port",0);
+          if (port < 1 || port > 4) continue;
+          const auto conn = str(p,"connectionId");
+          link->config.tag_binds[port-1] = conn == r.me ? my_bind : peer_binds[conn];
+        }
         for (auto& p : link->peers) p.heard = i.clock();
         step = "delay";
         if (!link->agree_delay()) {

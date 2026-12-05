@@ -148,6 +148,9 @@ bool restart_older(const std::string& mode, std::string* error);
 // own Connect (sign-in) window, or bring it to the front (muOpenConnect, off this thread). False when this game
 // has no launcher bridge to ask. The rows open once the launcher is signed in (identity() asks again).
 bool open_launcher_connect();
+// The launcher's lobby (muLobbyView, the lobby beta's YouGame page): its JSON result, "" when there is no launcher
+// bridge or no answer. Blocking (up to 4 s): never on the game's thread.
+std::string lobby_view_json();
 // --online-mode ranked|direct: the launcher started this game for that YouGame mode. 1 ranked,
 // 2 direct, 0 none; answered once.
 void set_online_mode_arg(int mode);

@@ -401,6 +401,97 @@ static int tri_find_three(const u8* in, unsigned fmt, int W, int H, int* x0p, in
     return 1;
 }
 
+/* A texel's brightness (the fill against its dark outline): I4 its value, I8 its top nibble, IA4 its intensity. */
+static int tri_lum(unsigned fmt, int v)
+{
+    return fmt == 0 ? v : fmt == 1 ? (v >> 4) : (v & 15);
+}
+
+/* The 5 or 6 drawn on the 3's own grid (player report 12-04: mirrored halves of the 3 left cut outlines and stray
+ * texels, a broken S and an 8). The digit is Melee's block shape: the 3's three bars, its stroke width, and per row
+ * the 3's own fill and outline texels (the label's shading), its rounded outer corners kept. 5: top bar, left stroke
+ * down to the middle bar, middle bar, right stroke down, bottom bar. 6: the 5 with the left stroke all the way down. */
+static void tri_draw_digit(u8* out, const u8* in, unsigned fmt, int x0, int x1, const int band_lo[3], const int band_hi[3], int digit)
+{
+    static u8 shape[64 * 64];
+    int lo[3], hi[3], i;
+    for (i = 0; i < 3; i++) { lo[i] = band_lo[i]; hi[i] = band_hi[i]; }
+    /* the outer bars reach the 3's first and last inked rows (a rounded edge row is not counted as bar) */
+    for (i = 0; i < 64 * 64; i++)
+        if (tri_mask[i]) { const int ry = i / 64; if (ry < lo[0]) lo[0] = ry; if (ry > hi[2]) hi[2] = ry; }
+    int x, y, sw = 0, t = 0, bright = 0, loop;
+    const int mid = (hi[0] + lo[1]) / 2, row = (lo[0] + hi[0]) / 2;
+    /* the stroke: the right stroke's inked run between the top and middle bars (outline included) */
+    for (x = x1; x >= x0 && tri_mask[mid * 64 + x]; x--) sw++;
+    if (sw < 2) return;
+    /* the 6's lower loop: both strokes on one row, narrowed when the glyph is too slim for two (a hole stays) */
+    loop = sw * 2 > x1 - x0 - 1 ? (x1 - x0) / 2 : sw;
+    for (y = lo[0]; y <= hi[2]; y++)
+        for (x = x0; x <= x1; x++)
+            if (tri_mask[y * 64 + x] && tri_lum(fmt, tri_vget(in, fmt, x, y)) > bright) bright = tri_lum(fmt, tri_vget(in, fmt, x, y));
+    /* the outline's width: dark inked texels from the top bar's left end */
+    for (x = x0; x <= x1 && !tri_mask[row * 64 + x]; x++) {}   /* from the bar's first inked texel */
+    for (; x <= x1 && tri_mask[row * 64 + x] && tri_lum(fmt, tri_vget(in, fmt, x, row)) * 2 < bright; x++) t++;
+    memset(shape, 0, sizeof shape);
+    for (y = lo[0]; y <= hi[2]; y++) {
+        for (x = x0; x <= x1; x++) {
+            const int bar = (y >= lo[0] && y <= hi[0]) || (y >= lo[1] && y <= hi[1]) || (y >= lo[2] && y <= hi[2]);
+            const int low = digit == 6 && y > hi[1];   /* both strokes on this row */
+            const int left = (y <= hi[1] && x < x0 + sw) || (low && x < x0 + loop);
+            const int right = y >= lo[1] && x > x1 - (low ? loop : sw);
+            shape[y * 64 + x] = (u8) (bar || left || right);
+        }
+    }
+    int fill = -1, edge = -1;
+    if (mu_test_getenv("MELEE_TEST_DIGIT_DUMP")) {
+        OSReport("[triples] digit %d fmt %u sw %d loop %d t %d bright %d x %d..%d rows %d..%d\n", digit, fmt, sw, loop, t, bright, x0, x1, lo[0], hi[2]);
+        for (y = lo[0]; y <= hi[2]; y++) {
+            char line[140];
+            int n = 0;
+            for (x = x0; x <= x1 && n < 130; x++) n += sprintf(line + n, "%02x%c", tri_vget(in, fmt, x, y) & 0xFF, tri_mask[y * 64 + x] ? '*' : ' ');
+            OSReport("[triples] row %2d %s\n", y, line);
+        }
+    }
+    /* the 3's rounded outer corners */
+    for (y = lo[0]; y <= hi[2]; y++)
+        for (x = x0; x <= x1; x++) {
+            const int r = sw / 4 > 1 ? sw / 4 : 2;   /* the rounding only, not a stroke's width */
+            const int corner = (x - x0 < r || x1 - x < r) && (y - lo[0] < r || hi[2] - y < r);
+            if (corner && !tri_mask[y * 64 + x]) shape[y * 64 + x] = 0;
+        }
+    for (y = lo[0]; y <= hi[2]; y++) {
+        /* this row's fill and outline as the 3 draws them: its brightest and its darkest inked texel on the row,
+         * else the row above's (a gap row) */
+        int f = -1, e = -1;
+        for (x = x0; x <= x1; x++) {
+            int v, l;
+            if (!tri_mask[y * 64 + x]) continue;
+            v = tri_vget(in, fmt, x, y);
+            l = tri_lum(fmt, v);
+            /* the fill: the brightest texel (the hand's label fills at half alpha, 8F); the outline: the darkest of the
+             * most opaque (F0), never a faint edge texel */
+            if (f < 0 || l > tri_lum(fmt, f) || (l == tri_lum(fmt, f) && tri_ink(fmt, v) > tri_ink(fmt, f))) f = v;
+            if (e < 0 || tri_ink(fmt, v) > tri_ink(fmt, e) || (tri_ink(fmt, v) == tri_ink(fmt, e) && l < tri_lum(fmt, e))) e = v;
+        }
+        if (f >= 0) fill = f;
+        if (e >= 0) edge = e;
+        for (x = x0; x <= x1; x++) {
+            int near = 0, dx, dy;
+            if (!shape[y * 64 + x]) {
+                /* the 3's texel that the new digit does not cover goes clear (never the P: not in the 3's mask) */
+                if (tri_mask[y * 64 + x]) tri_vset(out, fmt, x, y, 0);
+                continue;
+            }
+            for (dy = -t; dy <= t && !near; dy++)
+                for (dx = -t; dx <= t && !near; dx++) {
+                    const int nx = x + dx, ny = y + dy;
+                    if (nx < x0 || nx > x1 || ny < lo[0] || ny > hi[2] || !shape[ny * 64 + nx]) near = 1;
+                }
+            tri_vset(out, fmt, x, y, near && edge >= 0 ? edge : fill >= 0 ? fill : 0);
+        }
+    }
+}
+
 void* mu_triples_digit(const void* image_desc, int digit)
 {
     const HSD_ImageDesc* src = image_desc;
@@ -434,23 +525,9 @@ void* mu_triples_digit(const void* image_desc, int digit)
     bytes = fmt == 0 ? ((tri_w + 7) / 8 * 8) * ((tri_h + 7) / 8 * 8) / 2 : ((tri_w + 7) / 8 * 8) * ((tri_h + 3) / 4 * 4);
     out = HSD_MemAlloc(bytes);
     memcpy(out, in, bytes);
-    for (y = band_hi[0]; y <= band_lo[1]; y++) {          /* 3 -> 5: the upper side mirrored */
-        for (x = x0; x <= x1; x++) {
-            const int m = x0 + x1 - x;
-            if (!tri_mask[y * 64 + x] && tri_ink(fmt, tri_vget(in, fmt, x, y)) > 1) continue;   /* the P */
-            tri_vset(out, fmt, x, y, tri_mask[y * 64 + m] ? tri_vget(in, fmt, m, y) : 0);
-        }
-    }
-    if (digit == 6) {                                     /* 5 -> 6: below the middle bar, left mirrors right */
-        const int cx = (x0 + x1) / 2;
-        for (y = band_lo[1] + 1; y <= band_lo[2]; y++) {
-            for (x = x0; x <= cx; x++) {
-                const int m = x0 + x1 - x;
-                if (!tri_mask[y * 64 + x] && tri_ink(fmt, tri_vget(in, fmt, x, y)) > 1) continue;
-                tri_vset(out, fmt, x, y, tri_mask[y * 64 + m] ? tri_vget(in, fmt, m, y) : 0);
-            }
-        }
-    }
+    tri_draw_digit(out, in, fmt, x0, x1, band_lo, band_hi, digit);
+    (void) x;
+    (void) y;
     (void) W;
     (void) H;
     desc = HSD_MemAlloc(sizeof *desc);

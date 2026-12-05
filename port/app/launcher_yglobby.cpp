@@ -94,6 +94,7 @@ Data preview_data() {
   d.rooms = {
     {L"hero's room", L"hero", L"Standard", {2}, 0, 1, 2, false, 0, 0, L"k7q2md"},
     {L"Doubles warmup", L"Kirbo", L"Standard", {20, 9, 15}, 1, 3, 4, false, 0, 1, L"zp4wqx"},
+    {L"Luna's Friends room", L"Luna", L"Standard", {12, 13, 9, 15}, 2, 4, 6, false, 0, 0, L"l6fr4m"},   // the owner's RS7 sample: six seats
     {L"falcon dittos only", L"knee", L"No items", {0}, 0, 1, 2, false, 0, 0, L"m2rt8b"},
     {L"chill ffa", L"Pichu4L", L"Items on", {24, 13}, 2, 2, 4, false, 0, 2, L"h9jd3c"},
     {L"netplay sets", L"Lucky Duck", L"Standard", {16, 5}, 0, 2, 2, true, 4, 0, L"q6wn1e"},
@@ -993,6 +994,9 @@ void publish(const Snapshot& l) {
   if (HWND v = g_view_for_worker.load()) PostMessageW(v, WM_APP + 1, 0, 0);
 }
 
+// The game's YouGame page asked for the lobby (muLobbyView) lately: the worker keeps asking YouGame while the launcher
+// is minimized behind the game, as while one of its own lobby views is on screen.
+std::atomic<ULONGLONG> g_game_view_until{0};
 void work(std::string version) {
   ULONGLONG next_round = 0, next_lobby = 0, next_friends = 0, next_app = 0, next_board = 0;
   std::map<std::string, std::string> board;   // the public rank board: username -> picture
@@ -1001,7 +1005,8 @@ void work(std::string version) {
     HWND w = g_window_for_worker.load(), v = g_view_for_worker.load();
     const bool page = w && IsWindowVisible(w), view = v && IsWindowVisible(v);
     maybe_visit_mains(launcher::yougame::env().id == "staging", version);
-    if ((!page && !view) || IsIconic(GetAncestor(page ? w : v, GA_ROOT))) continue;   // only while a view of the lobby is in view
+    const bool game = GetTickCount64() < g_game_view_until.load();
+    if (!game && ((!page && !view) || IsIconic(GetAncestor(page ? w : v, GA_ROOT)))) continue;   // only while a view of the lobby is in view
     const ULONGLONG now = GetTickCount64();
     if (g_reopened.exchange(false)) next_round = 0;   // the page was just opened: ask now
     if (now < next_round) continue;
@@ -2323,6 +2328,10 @@ void draw_tag(HDC dc, RECT r, const NameTag& nt, HFONT f, COLORREF bgc) {
 int my_tier(const Data& d) { return my_tier_of(d); }
 void draw_tier_badge(HDC dc, int tier, int x, int y, int px) { g_exact_px = true; badge(dc, tier, x, y, px); g_exact_px = false; }
 int source_state() { return lobby_state(); }
+void game_wants_view() {
+  if (GetTickCount64() >= g_game_view_until.load()) g_reopened.store(true);   // first ask in a while: a round now
+  g_game_view_until.store(GetTickCount64() + 15000);
+}
 void attach_view(HWND view) { g_view_for_worker.store(view); g_reopened.store(true); { std::lock_guard<std::mutex> lock(g_live_mx); g_live_state.rank_known = false; } }
 std::wstring room_code(const std::wstring& typed) {
   std::wstring code;

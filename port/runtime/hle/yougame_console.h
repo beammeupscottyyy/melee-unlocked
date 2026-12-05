@@ -37,6 +37,10 @@ struct SessionConfig {
   int doubles_stage = 31;
 #endif
   std::string settings_digest;  // Frozen settings key; friends1 carries the host CSS fighter/costume/pad.
+  // MeleeVS Tag Bind (kTagBind*, 0..11) of every port, index port-1, collected from each seat's
+  // candidate message before frame 0. The simulation reads these, never a machine's live setting;
+  // frame 0's digest covers them, so a seat that disagrees is refused there.
+  std::array<uint8_t,4> tag_binds{{0,0,0,0}};
 };
 
 // The link side, as the engine sees it. Frames are the engine's lockstep frame numbers, from 0.

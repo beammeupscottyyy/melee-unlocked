@@ -11,6 +11,7 @@
 #include "../host/cosmetic_mods.h"
 #include "../host/host.h"
 #include "../host/test_env.h"
+#include "../host/voice.h"
 #include "yougame_link.h"
 
 #include "imgui.h"
@@ -764,6 +765,103 @@ float sheik_lift(const Frame& f) {
   return f.css && (p1 == 18 || p1 == 19) ? 81.0f : 0.0f;
 }
 
+// The voice icons on the Friends lobby's doors (owner 12-04, picks VM1 default and VM2): only players with voice on
+// (their build said so; you when yours is on). Drawn to the owner's mockups (mu991/friends-mockups/voice1204.py) at
+// their numbers, in pixels of the 1314 x 1080 picture: VM1 a round badge (radius 19, 3 px ring, dark fill) whose
+// centre is 26 px in from the door's right and 26 px under its top, a 22 px speaker in it; VM2 a 34 x 38 chip, 44 px
+// in from the door's right on its bottom strip, a 22 px mic. Green with arcs while they talk, red and crossed while
+// muted here, white otherwise. Doors: the six-door select (a six-seat room) spans 88 + 192.2 n to 270 + 192.2 n from
+// a top at 580 (measured on the mockup and on the game's own capture); the 4-door one 42.4 + 140.2 n to
+// 175.8 + 140.2 n of 640, its top at 258 of 480.
+void door_voice_icons(const Frame& f) {
+  const host::voice::Settings vs = host::voice::settings();
+  static const int test_talk = [] { const char* v = host::test_env::getenv("MELEE_TEST_VOICE_TALK"); return v ? std::atoi(v) : 0; }();
+  static const int test_on = [] { const char* v = host::test_env::getenv("MELEE_TEST_VOICE_ON"); return v ? std::atoi(v) : 0; }();
+  static const int test_six = [] { const char* v = host::test_env::getenv("MELEE_TEST_VOICE_SIX"); return v ? std::atoi(v) : 0; }();
+  if ((!test_on && (!f.css || !f.many_doors)) || vs.door_icons == 2) return;   // hidden runs: MELEE_TEST_VOICE_ON=<port bits> on any select
+  const float gw = f.game_x1 - f.game_x0, gh = f.game_y1 - f.game_y0;
+  if (gw < 100 || gh < 100) return;
+  const float u = gh / 1080.0f, mid = (f.game_x0 + f.game_x1) / 2, unit = f.wide ? gh * 4.0f / 3.0f / 640.0f : gw / 640.0f;
+  // a point of the 1314 x 1080 picture (640 x 480 units scaled 2.053)
+  auto X = [&](float x) { return mid + (x / 2.053125f - 320.0f) * unit; };
+  auto Y = [&](float y) { return f.game_y0 + y * u; };
+  const bool six = test_six != 0 || f.six_doors;
+  const int doors = six ? 6 : 4;
+  const int self = host::voice::local_player();
+  const ImU32 kGreen = IM_COL32(88, 230, 120, 255), kRed = IM_COL32(240, 70, 70, 255), kWhite = IM_COL32(255, 255, 255, 255);
+  for (int p = 0; p < doors; ++p) {
+    const bool on = (test_on >> p) & 1 ? true : p == self ? vs.enabled : host::voice::voice_on(p);
+    if (!on) continue;
+    const bool talking = (test_talk >> p) & 1 ? true : p == self ? host::voice::sending() : host::voice::talking(p);
+    const bool muted = p == self ? vs.muted : host::voice::muted(p);
+    // the door's right edge and top, in picture pixels
+    const float right = six ? 270.0f + 192.2f * p : (175.8f + 140.2f * p) * 2.053125f;
+    const float top = six ? 580.0f : 258.0f * 2.25f;
+    if (vs.door_icons == 0) {   // VM1
+      const float cx = X(right - 26), cy = Y(top + 26), r = 19 * u;
+      const ImU32 ring = talking ? kGreen : muted ? kRed : IM_COL32(220, 220, 230, 255);
+      const ImU32 glyph = talking ? kGreen : kWhite;
+      dl()->AddCircleFilled(ImVec2(cx, cy), r + 1.5f * u, IM_COL32(20, 20, 30, 230), 40);
+      dl()->AddCircle(ImVec2(cx, cy), r, ring, 40, 3.0f * u);
+      // the speaker, 22 px, its box from (cx - 13, cy - 11)
+      const float s = 22 * u, x = cx - 13 * u, y = cy - 11 * u;
+      dl()->AddRectFilled(ImVec2(x, y + s * 0.35f), ImVec2(x + s * 0.29f, y + s * 0.65f), glyph);
+      const ImVec2 cone[4] = {ImVec2(x + s * 0.28f, y + s * 0.35f), ImVec2(x + s * 0.58f, y + s * 0.08f), ImVec2(x + s * 0.58f, y + s * 0.92f), ImVec2(x + s * 0.28f, y + s * 0.65f)};
+      dl()->AddConvexPolyFilled(cone, 4, glyph);
+      if (talking)
+        for (int k = 0; k < 2; ++k) {
+          const float pulse = k == 0 ? 1.0f : 0.55f + 0.45f * std::sin((float)f.time * 9.0f);
+          dl()->PathArcTo(ImVec2(x + s * 0.55f, y + s * 0.5f), s * (0.28f + 0.2f * k), -0.873f, 0.873f, 12);
+          dl()->PathStroke((glyph & 0x00FFFFFF) | ((ImU32)(255 * pulse) << 24), 0, 2.0f * u);
+        }
+      if (muted) {
+        const float w = 3.0f * u;
+        dl()->AddLine(ImVec2(x + s * 0.66f, y + s * 0.3f), ImVec2(x + s * 1.02f, y + s * 0.7f), kRed, w);
+        dl()->AddLine(ImVec2(x + s * 0.66f, y + s * 0.7f), ImVec2(x + s * 1.02f, y + s * 0.3f), kRed, w);
+      }
+    } else {   // VM2: on the door's bottom strip
+      const float bottom = six ? 944.0f : 427.0f * 2.25f;
+      const float x0 = X(right - 44), y0 = Y(bottom), w = 34 * u, h = 38 * u;
+      const ImU32 ring = talking ? kGreen : muted ? kRed : kWhite;
+      dl()->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), IM_COL32(16, 16, 24, 235), 8 * u);
+      dl()->AddRect(ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), ring, 8 * u, 0, 2.0f * u);
+      const float s = 22 * u, mx = x0 + 7 * u, my = y0 + 6 * u, t = 2.0f * u;
+      dl()->AddRectFilled(ImVec2(mx + s * 0.32f, my), ImVec2(mx + s * 0.68f, my + s * 0.62f), ring, s * 0.18f);
+      dl()->PathArcTo(ImVec2(mx + s * 0.5f, my + s * 0.525f), s * 0.32f, 0.0f, 3.14159f, 14);
+      dl()->PathStroke(ring, 0, t);
+      dl()->AddLine(ImVec2(mx + s * 0.5f, my + s * 0.8f), ImVec2(mx + s * 0.5f, my + s * 0.95f), ring, t);
+      if (muted) dl()->AddLine(ImVec2(mx + s * 0.1f, my + s * 0.05f), ImVec2(mx + s * 0.9f, my + s * 0.95f), kRed, 3.0f * u);
+    }
+  }
+}
+
+// The owner's pick KP2 (kick1204.py KP2r): the menu on another person's door, in PC1's look: rows on dark plates
+// (10, 10, 14) with a grey edge, the selected row orange (255, 144, 0) with dark letters; Message, then for the host
+// Promote and Kick. Its place, in the 1280 x 960 capture of the mockup (KP2r): right under the door's HMN tag, rows
+// 38 px tall, 44 apart, the first at y 548 (six doors: door n's left edge 135 + 171.5 n, 158 wide).
+void door_menu(const Frame& f) {
+  const int door = f.menu_door, row = f.menu_row; const bool host = f.menu_host;
+  if (!f.css || !f.many_doors || door < 0) return;
+  const float gw = f.game_x1 - f.game_x0, gh = f.game_y1 - f.game_y0;
+  if (gw < 100 || gh < 100) return;
+  practice_menu::font_ensure();
+  const float k = gh / 960.0f;   // the mockup's pixels
+  auto X = [&](float x) { return f.game_x0 + (x - 64.0f * 1280.0f / 1440.0f) * k; };   // its picture 1168 wide from x 56
+  auto Y = [&](float y) { return f.game_y0 + y * k; };
+  const float left = f.six_doors ? 135.0f + 171.5f * door : 117.0f + 289.0f * door, w = f.six_doors ? 158.0f : 260.0f;
+  const char* const names[3] = {"Message", "Promote", "Kick"};
+  const int rows = host ? 3 : 1;
+  for (int r = 0; r < rows; ++r) {
+    const float x0 = X(left + 6), x1 = X(left + w - 6), y0 = Y(548 + r * 44), y1 = Y(548 + r * 44 + 38);
+    const bool on = r == row;
+    dl()->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), on ? IM_COL32(255, 144, 0, 255) : IM_COL32(10, 10, 14, 235), 5 * k);
+    dl()->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), on ? IM_COL32(165, 108, 25, 255) : IM_COL32(150, 150, 160, 255), 5 * k, 0, 2 * k);
+    const float px = 17 * k, tw = practice_menu::text_width(px, names[r]);
+    practice_menu::text(dl(), (x0 + x1) / 2 - tw / 2, (y0 + y1) / 2 - px / 2, px, on ? IM_COL32(20, 12, 6, 255) : IM_COL32(255, 255, 255, 255),
+                        names[r], 0.0f, true);
+  }
+}
+
 void frame(const Frame& f) {
   const chat::View v = chat::view();
   const float gw = f.game_x1 - f.game_x0, gh = f.game_y1 - f.game_y0;
@@ -772,6 +870,7 @@ void frame(const Frame& f) {
   // The select's "User <name>" block is the game's own on YouGame selects too (1.0.40 on): never drawn here.
   if (f.css && !v.settings.css_show) return;   // the player hid chat on the select
   if (v.settings.mode == chat::kOff) return;
+  if (!chat::hud_shows(chat::kHudChat)) return;   // Settings > Online > Online HUD (owner 12-04)
   // No chat yet (nobody connected): nothing at all (owner 11-30: no "Chat opens when you're matched" line).
   if (!v.available && v.typers.empty()) return;
   practice_menu::font_ensure();

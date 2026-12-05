@@ -10,6 +10,7 @@
 #include "phillip_ai.h"
 #include "test_env.h"
 #include "menu_label_art.h"
+#include "yg_page.h"
 #include "slippi_online.h"
 #include "slippi_stage_pool.h"
 #include "gecko_session.h"
@@ -18,6 +19,7 @@
 #include "slippi_arena.h"   // the Lobby: a typed code under YouGame by code (note_direct_code)
 #include "yougame_lobby_setup.h"
 #include "yougame_lobby_screen.h"
+#include "../host/lobby_beta.h"
 #include "yougame_unranked.h"
 #include "yougame_mode_policy.h"
 #include "online_rows.h"
@@ -84,6 +86,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include "../host/mouse_menu.h"
 
 namespace slippi::online {
 void controls_pump();   // tap jump off and tilt stick: the exchange (below), also run while a match is set up
@@ -366,6 +369,9 @@ struct FriendsLobby {
   std::shared_ptr<yougame::lobby::Control> control;
   std::shared_ptr<std::atomic<bool>> inviting = std::make_shared<std::atomic<bool>>(false);
   std::shared_ptr<std::atomic<bool>> invite_stop;
+  // The invite found no friend picker (a game started from the launcher has none): the select then shows this
+  // player's code to share (player report 12-04: "clicking on invite doesn't work").
+  std::shared_ptr<std::atomic<bool>> invite_no_picker = std::make_shared<std::atomic<bool>>(false);
 } g_friends_lobby;
 // Bumps each time a lobby is armed or disarmed (READ's view.arm): a select that opened on another
 // arming never sends LEAVE, so it can't close the lobby an accepted invite just armed.
@@ -1327,7 +1333,8 @@ void handle_online_inputs(const uint8_t* payload, uint32_t size, std::vector<uin
   // press is read from the pad the game is given, so it works on every controller and binding.
   {
     static uint8_t held = 0;
-    const uint8_t dpad = inputs[1] & 0x07;   // PAD_BUTTON_LEFT 1, PAD_BUTTON_RIGHT 2, PAD_BUTTON_DOWN 4
+    // A MeleeVS Tag Battle owns the D-pad (D-pad Down and the Tag Bind tag): no marks from it there.
+    const uint8_t dpad = host::g_meleevs_battle.load(std::memory_order_relaxed) ? 0 : (uint8_t)(inputs[1] & 0x07);   // PAD_BUTTON_LEFT 1, PAD_BUTTON_RIGHT 2, PAD_BUTTON_DOWN 4
     const uint8_t pressed = (uint8_t)(dpad & ~held);
     held = dpad;
     if (pressed & 1) mark(2);
@@ -2454,6 +2461,8 @@ void prepare_online_match_state(std::vector<uint8_t>& q) {
     }
 #endif
     setup_inputs = setup_inputs_hash(sent_selections, room_teams.data(), room_teams_known, setup_squad);
+    // MeleeVS (Tag Battle): a peer that would play the same block as a plain 2v2 refuses the match here.
+    if (lobby_plan && lobby_plan->rules.meleevs) setup_inputs = mu_fnv64_u8(setup_inputs, 0x7A);
     if (arena_ffa) setup_inputs = mu_fnv64_u8(setup_inputs, 0xFA);   // a peer not playing a free-for-all refuses the match
     // The block is kept between matches, and a Friends lobby setup writes bytes no other match does
     // (P1/P2 slot types, CPU kind and level, the rules bit): back to the shipped block's first. They
@@ -2687,6 +2696,22 @@ void prepare_online_match_state(std::vector<uint8_t>& q) {
     g_forced_error = "Every Friends player needs the current update. Match not started.";
     prepare_online_match_state(q);
     return;
+  }
+  // MeleeVS: every peer's build must play Tag Battle (MU_BUILD_CAPS5_MELEEVS), or the match never starts.
+  if (setup_built && g_netplay && lobby_plan && lobby_plan->rules.meleevs) {
+    bool unsupported = false;
+    for (int i = 0; i < bounded_remote_machine_count(); ++i) {
+      const auto rb = g_netplay->GetRemoteBuild(i);
+      if (rb.received && !rb.meleevs) unsupported = true;
+    }
+    if (unsupported) {
+      host::log("slippi: a Friends peer cannot play MeleeVS (meleevs_unavailable); match not started");
+      g_netplay->ForceDisconnect();
+      cleanup_connection();
+      g_forced_error = "Everyone needs the latest update for MeleeVS. Match not started.";
+      prepare_online_match_state(q);
+      return;
+    }
   }
   if (lobby_rules_pending) { lobby_rules = false; q[2] = 0; }
   if (lobby_rules) {
@@ -3236,6 +3261,11 @@ void gecko_pump() {
   for (const auto& out : gecko_session::take_outgoing()) g_netplay->SendGecko(out);
   if (gecko_session::take_resend()) g_netplay->ResendSelections();
 }
+// A Friends room's MeleeVS match is being set up or played (the game turns Tag Battle on from it, MuHostApi.meleevs_lobby).
+bool meleevs_lobby_match() {
+  const auto lobby = yougame::friends_lobby();
+  return lobby.open && lobby.plan && lobby.plan->ok && lobby.plan->rules.meleevs;
+}
 bool is_online_match() { return g_in_online_match || (p2p_session_up() && host::netplay::is_online_match()); }
 int local_player_slot() { return p2p_session_up() ? host::netplay::local_player_slot() : (int)g_local_player_index; }
 std::array<std::string, 4> player_names_for_overlay() {
@@ -3642,7 +3672,17 @@ void typed_join_tick() {
   slippi::native_practice::submit_launcher_friends_create(false);   // holds home_room(mine)
 }
 
+static std::atomic<bool> g_six_door_lobby{false};
+static std::atomic<int> g_door_menu{-1};   // the select's open door menu: door | row << 8, -1 none
 bool friends_lobby_armed() { return g_friends_lobby.armed; }
+bool friends_lobby_six() { return g_six_door_lobby.load(std::memory_order_relaxed); }
+bool friends_lobby_door_menu(int* door, int* row, bool* host) {
+  const int v = g_door_menu.load(std::memory_order_relaxed);
+  if (v < 0 || !g_friends_lobby.armed) return false;
+  *door = v & 0xFF; *row = (v >> 8) & 0xFF;
+  *host = g_friends_lobby.control && g_friends_lobby.control->view().host;
+  return true;
+}
 bool friends_lobby_between_matches() {
   const auto& lobby = g_friends_lobby;
   if (!lobby.armed || lobby.closed || !lobby.control || g_in_online_match || g_play_session_active) return false;
@@ -4166,6 +4206,32 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
   namespace lb = yougame::lobby;
   const uint8_t op = p[0];
   if (op == MU_LOBBY_OP_READ || op == MU_LOBBY_OP_PEEK) {
+    // Tests only (MELEE_TEST_LOBBY_MELEEVS=<assist char>,<assist char>): once the two people have picked, the host
+    // seats CPU assists 3 and 4 on their teams with those fighters and turns the room's mode to MeleeVS, a step per
+    // room revision as a host's own presses would (hidden Friends room runs of MeleeVS).
+    static const char* test_meleevs = host::test_env::getenv("MELEE_TEST_LOBBY_MELEEVS");
+    if (op == MU_LOBBY_OP_READ && test_meleevs && *test_meleevs && lobby.control) {
+      const int a = std::atoi(test_meleevs), b = std::strchr(test_meleevs, ',') ? std::atoi(std::strchr(test_meleevs, ',') + 1) : a;
+      lobby.control->post([a, b](lb::Session& s) {
+        static int64_t acted = -1;
+        if (!s.is_host() || !s.lobby_open() || s.rev() == acted) return;
+        const auto& st = s.state();
+        if (st.seats[0].kind != lb::Kind::Human || st.seats[1].kind != lb::Kind::Human ||
+            !st.seats[0].picked || !st.seats[1].picked) return;
+        if (!st.rules.meleevs) { acted = s.rev(); if (s.cycle_mode()) host::log("friends lobby test: MeleeVS mode step"); return; }
+        if (st.seats[0].pick.team == st.seats[1].pick.team) return;   // the people pick their own team colours
+        const int chars[2] = {a, b};
+        for (int i = 0; i < 2; ++i) {
+          const int seat = 2 + i;
+          if (st.seats[seat].kind != lb::Kind::Cpu) { acted = s.rev(); s.set_cpu(seat, 9); host::log("friends lobby test: CPU assist seat %d", seat + 1); return; }
+          const lb::Pick want{chars[i], 0, st.seats[i].pick.team};
+          if (!st.seats[seat].picked || st.seats[seat].pick != want) {
+            acted = s.rev(); s.cpu_pick(seat, want);
+            host::log("friends lobby test: CPU assist %d picks %d on team %d", seat + 1, want.ch, want.team); return;
+          }
+        }
+      });
+    }
     // PEEK (the select's close, a LEAVE right behind it) never takes the parked room back.
     if (op == MU_LOBBY_OP_READ && lobby.dropped && lobby.armed && !lobby.closed &&
         !(g_matchmaking && (g_matchmaking->IsSearching() ||
@@ -4207,6 +4273,12 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
                                                                                          : "Could not open Doubles";
       host::log("doubles: the home did not open (%s)", g_forced_error.c_str());
     }
+    if (lobby.invite_no_picker->exchange(false)) {
+      const yougame::Identity id = yougame::identity();
+      ++lobby.note_seq;
+      lobby.note = id.ok && !id.code.empty() ? "Share your code: " + id.code : std::string("Friends join with your code");
+      host::log("friends lobby: no friend picker here; the select shows this player's code to share");
+    }
     const lb::Control::View cv = lobby.armed && lobby.control ? lobby.control->view() : lb::Control::View{};
     // A stale started view may survive cleanup until the search thread adopts the parked room.
     // Keep its refusal note until actual gameplay begins.
@@ -4216,7 +4288,9 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
     flags.arm = g_lobby_arm;
     flags.note = lobby.note;
     flags.note_seq = lobby.note_seq;
-    const MuLobbyView v = lb::screen_view(cv, flags);
+    MuLobbyView v = lb::screen_view(cv, flags);
+    if (host::lobby_beta()) v.flags |= MU_LOBBY_F_BETA;   // the beta's room-screen pieces; off: 1.0.59's select
+    g_six_door_lobby.store(v.seat_count == MU_LOBBY_SEATS && !(v.mode & MU_LOBBY_M_DOUBLES), std::memory_order_relaxed);
     q.resize(MU_LOBBY_VIEW_SIZE);
     return mu_lobby_view_encode(&v, q.data(), q.size()) == MU_LOBBY_VIEW_SIZE;
   }
@@ -4308,6 +4382,16 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
         post([](lb::Session& s) { s.cancel(); });
         break;
       }
+      case MU_LOBBY_OP_KICK: {   // owner's pick KP2: the host's Kick on another person's door
+        const int seat = p[1];
+        host::log("friends lobby: the host removes seat %d", seat);
+        post([seat](lb::Session& s) { if (!s.kick(seat)) host::log("friends lobby: kick refused here (not the host, a match on, or no such person)"); });
+        break;
+      }
+      case MU_LOBBY_OP_DOOR_MENU:   // only for the overlay to draw
+        g_door_menu.store(p[1] == MU_LOBBY_NONE ? -1 : (p[1] | (p[2] << 8)), std::memory_order_relaxed);
+        ok = true;
+        break;
       case MU_LOBBY_OP_INVITE: {
         const std::string room = lobby.control->view().room;
         if (room.empty() || lobby.inviting->load() ||
@@ -4316,11 +4400,13 @@ static bool lobby_command(const uint8_t* p, uint32_t n, std::vector<uint8_t>& q)
         lobby.invite_stop = std::make_shared<std::atomic<bool>>(false);
         const bool doubles = lobby.profile == lb::Profile::Doubles;   // the picker's invite names the Doubles home
         const int seats = lobby.control->view().state.size;           // a six-seat room invites up to five
-        std::thread([room, doubles, seats, inviting = lobby.inviting, stop = lobby.invite_stop] {
+        std::thread([room, doubles, seats, inviting = lobby.inviting, stop = lobby.invite_stop, none = lobby.invite_no_picker] {
           try {
             if (doubles) yougame::doubles_invite(room, [stop] { return stop->load(); });
             else yougame::lobby_invite(room, [stop] { return stop->load(); }, seats);
-          } catch (...) {}   // logged there
+          } catch (const std::exception& e) {   // logged there
+            if (std::string(e.what()) == "Enter a connect code") none->store(true);
+          } catch (...) {}
           inviting->store(false);
         }).detach();
         ok = true;
@@ -4758,6 +4844,72 @@ bool handle_command(uint8_t cmd, const uint8_t* payload, uint32_t payload_len, s
       //   0xFF, 16 bytes name, 16 bytes status (Online, In a match, In a lobby, Searching).
       // 0x69 row: that lobby's short code (lobby_code.h), 3 letters, empty when unknown; row 0xFF this player's own
       //   lobby's (the room's host's in a room, else this player's own code's).
+      // The lobby beta's YouGame page (owner's pick NF4, 12-04; yg_page.h, sourceport/game/shim/mu_yg_panel.inc).
+      // 0x70: once a frame while it shows. Reply: 1 on, the images' serial (u32), the focus (s8), the tab's rooms; empty: off.
+      // 0x71 which: image `which` (0 panel, 1 players online, 2 party chip): width, height (u16 each), then GX RGBA8.
+      // 0x72 tab: 0 All, 1 Friends' rooms, 0xFF the other one. 0x73 op: the cursor in the rooms (0 back to the rows,
+      // 1 up, 2 down, 3 into the list); reply the focus (s8). 0x74: A on the focused room (reply 1 joining). 0x75: closed.
+      if (payload_len >= 1 && payload[0] >= 0x70 && payload[0] <= 0x75) {
+        q.clear();
+        if (!yg_page::on()) return true;
+        switch (payload[0]) {
+          case 0x70: {
+            // the mouse first (Beta): hover, clicks and the wheel on the page's pictures change what the reply says
+            float mx = 0, my = 0;
+            const bool have = host::mouse_menu::pointer(&mx, &my);
+            host::mouse_menu::page_polled();
+            const host::mouse_menu::Events ev = host::mouse_menu::take();
+            const bool moved = host::mouse_menu::moved();
+            const yg_page::MouseResult mr = yg_page::mouse(mx, my, have, moved, ev.left, ev.right, ev.wheel);
+            const uint32_t s = yg_page::poll();
+            const uint32_t cs = yg_page::carousel_serial();
+            q = {1, (uint8_t)(s >> 24), (uint8_t)(s >> 16), (uint8_t)(s >> 8), (uint8_t)s, (uint8_t)(int8_t)yg_page::focus(),
+                 (uint8_t)std::min(255, yg_page::rooms_shown()), (uint8_t)yg_page::area(),
+                 (uint8_t)(cs >> 24), (uint8_t)(cs >> 16), (uint8_t)(cs >> 8), (uint8_t)cs};
+            // 12 sound, 13 joined from (s8), 14 clicks left over, 15 right clicks left over, 16 wheel left over (s8),
+            // 17 bit 0 the hand shows, bit 1 it moved; 18-19 x, 20-21 y (s16, capture places)
+            const int ix = (int)std::lround(mx), iy = (int)std::lround(my);
+            const uint8_t flags = (uint8_t)((have ? 1 : 0) | (have && moved ? 2 : 0));
+            q.insert(q.end(), {(uint8_t)mr.sound, (uint8_t)(int8_t)mr.joined, (uint8_t)std::min(9, mr.left), (uint8_t)std::min(9, mr.right),
+                               (uint8_t)(int8_t)std::max(-9, std::min(9, mr.wheel)), flags,
+                               (uint8_t)((ix >> 8) & 0xFF), (uint8_t)(ix & 0xFF), (uint8_t)((iy >> 8) & 0xFF), (uint8_t)(iy & 0xFF)});
+            // 22 the page's layout (1 the YouGame style); 23 the Join bar's Enter: 1 joining, 2 nothing to join
+            {
+              uint8_t joined = 0;
+              if (yg_page::join_typed_pending()) joined = yg_page::join_typed() ? 1 : 2;
+              q.insert(q.end(), {(uint8_t)yg_page::layout(), joined});
+            }
+            break;
+          }
+          case 0x71: {
+            const yg_panel::Image& im = yg_page::image(payload_len >= 2 ? payload[1] : 0);   // 3: the carousel
+            if (im.gx.empty()) break;
+            q = {(uint8_t)(im.w >> 8), (uint8_t)im.w, (uint8_t)(im.h >> 8), (uint8_t)im.h};
+            q.insert(q.end(), im.gx.begin(), im.gx.end());
+            break;
+          }
+          case 0x72: yg_page::tab(payload_len >= 2 && payload[1] != 0xFF ? payload[1] : -1); break;
+          case 0x73: {
+            const int op = payload_len >= 2 ? payload[1] : 0;
+            // 0 back to the rows, 1 up, 2 down, 3 into the panel (X), 4 left, 5 right (the carousel). Reply: focus, area.
+            if (op == 0) { if (!yg_page::players_close()) yg_page::focus_set(-1); }   // B: the list closes first
+            else if (op == 1) yg_page::panel_up();
+            else if (op == 2) yg_page::panel_down();
+            else if (op == 3) yg_page::panel_enter();
+            else if (op == 4 || op == 5) yg_page::panel_turn(op == 4 ? -1 : 1);
+            q = {(uint8_t)(int8_t)yg_page::focus(), (uint8_t)yg_page::area()};
+            break;
+          }
+          case 0x74: {   // A: the line opens the players list, the list joins, a friend joins, a room joins
+            const int a = yg_page::area();
+            const bool ok = a == 5 ? yg_page::join_typed() : a == 4 ? yg_page::players_open() : a == 3 ? yg_page::join_player() : a == 1 ? yg_page::join_friend() : yg_page::join_focus();
+            q.assign(1, ok ? 1 : 0);
+            break;
+          }
+          case 0x75: yg_page::closed(); break;
+        }
+        return true;
+      }
       if (payload_len >= 1 && payload[0] >= 0x60 && payload[0] <= 0x6E) {
         struct Row { std::string code, name, line, mode, rules; uint8_t have = 0, size = 0, kind = 1;
                      std::vector<std::pair<uint8_t, std::string>> seats; };

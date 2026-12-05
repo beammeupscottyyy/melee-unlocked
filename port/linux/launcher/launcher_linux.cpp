@@ -17,6 +17,7 @@
 #include "slippi_account.h"
 #include "updater.h"
 #include "launcher_yougame.h"
+#include "launcher_beta.h"
 #include "disc_rvz.h"
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -68,6 +69,8 @@ std::string g_iso;
 bool g_save_replays = true;
 bool g_compress_replays = false;  // launcher.ini compressreplays=1: the game keeps earlier replays as .slpz
 bool g_yg_extension = true;       // launcher.ini ygextension=0: start the game without the YouGame extension (TheeOP 11-30)
+bool g_lobby_beta = false;        // launcher.ini lobbybeta=1: "Beta: new lobby system" (launcher_beta.h, owner 12-04)
+bool g_restart_self = false;      // the beta switch changed: start this launcher again on the way out
 std::string g_replay_folder;      // launcher.ini replaydir=: where replays are saved; empty = <g_dir>/Replays
 bool g_replay_as_played = false;
 int g_replay_sort = 0;
@@ -100,6 +103,7 @@ void load_ini() {
     if (line.rfind("iso=", 0) == 0) g_iso = line.substr(4);
     else if (line == "savereplays=0") g_save_replays = false;
     else if (line == "ygextension=0") g_yg_extension = false;
+    else if (line == launcher::beta::kIniLine) g_lobby_beta = true;
     else if (line == "compressreplays=1") g_compress_replays = true;
     else if (line.rfind("replaydir=", 0) == 0) g_replay_folder = line.substr(10);
     else if (line == "replayasplayed=1") g_replay_as_played = true;
@@ -114,6 +118,7 @@ void save_ini() {
   f << "iso=" << g_iso << "\n";
   if (!g_save_replays) f << "savereplays=0\n";
   if (!g_yg_extension) f << "ygextension=0\n";
+  if (g_lobby_beta) f << launcher::beta::kIniLine << "\n";
   if (g_compress_replays) f << "compressreplays=1\n";
   if (!g_replay_folder.empty()) f << "replaydir=" << g_replay_folder << "\n";
   if (g_replay_as_played) f << "replayasplayed=1\n";
@@ -246,7 +251,8 @@ bool start_process(const std::vector<std::string>& argv) {
   // The game's YouGame rows ask this launcher (launcher_yougame.h): its address and a launch token.
   std::vector<std::string> env_store;
   for (char** e = environ; *e; ++e)
-    if (std::strncmp(*e, "YOUGAME_", 8) != 0 && std::strncmp(*e, "MELEE_YOUGAME_", 14) != 0) env_store.push_back(*e);
+    if (std::strncmp(*e, "YOUGAME_", 8) != 0 && std::strncmp(*e, "MELEE_YOUGAME_", 14) != 0 &&
+        std::strncmp(*e, "MELEE_LOBBY_BETA=", 17) != 0) env_store.push_back(*e);
   // This launcher signs in through the YouGame app (Connect, sign_in_app): it holds no YouGame sign-in of
   // its own, so its bridge answers every game request "Connect YouGame in the launcher" (the launcher said
   // Connected and the game said not signed in, with no window to sign in at: Linux report 11-22). The game
@@ -270,6 +276,11 @@ bool start_process(const std::vector<std::string>& argv) {
     env_store.push_back("YOUGAME_BRIDGE=" + bridge);
     env_store.push_back("YOUGAME_TOKEN=" + launcher::yougame::new_launch_token());
     env_store.push_back("MELEE_YOUGAME_LAUNCHER=1");
+  }
+  // Beta: new lobby system: this start only (never a saved game setting); off leaves the game exactly as stable.
+  if (g_lobby_beta) {
+    env_store.push_back(std::string(launcher::beta::kGameEnv) + "=1");
+    std::fprintf(stderr, "beta: new lobby system on: the game starts with it (MELEE_LOBBY_BETA=1)\n");
   }
   std::vector<char*> env;
   for (auto& s : env_store) env.push_back(s.data());
@@ -552,7 +563,8 @@ std::string url_encoded(const std::string& text) {
 }
 void send_report(const std::string& note) {
   if (g_sending.exchange(true)) return;
-  std::thread([note] {
+  // Beta: new lobby system: the note carries the mark (the relay posts it as text), the header says it too.
+  std::thread([note = launcher::beta::mark_note(g_lobby_beta, note)] {
     auto files = launcher::crash::collect(g_dir, g_dir);
     // A crash file from another version is an old crash, not this one: it went out with every later report
     // (a 0.9.12 crash sent as 1.0.2's). Its first line names the version it came from.
@@ -575,6 +587,7 @@ void send_report(const std::string& note) {
         "-H", "Content-Type: application/zip", "-H", std::string("X-MU-Version: ") + MELEE_PORT_VERSION, "-H", "X-MU-Platform: linux",
         "-H", "X-MU-Engine: Source Port (Linux)", "-H", std::string("X-MU-Kind: ") + (where.empty() ? "logs" : "crash"),
         "-H", "X-MU-Crash: " + header_safe(where, 300), "-H", "X-MU-Note: " + url_encoded(note.substr(0, 2000)),
+        "-H", g_lobby_beta ? launcher::beta::kReportHeader : "X-MU-Beta: off",
         "--data-binary", "@" + tmp, kCrashRelayUrl});
     if (answer == "200") status("Report sent. Thank you.");
     else if (answer == "429") status("A report was sent from this PC a moment ago; try again in two minutes.");
@@ -776,6 +789,37 @@ void start_friends_room(bool join, const std::string& code = {}, int seats = 4, 
   else play({"--create-friends-room", public_room ? "public" : "private"});
 }
 
+// muLobbyView (the lobby beta's YouGame page in the game, as the Windows launcher): the public rooms and the players
+// online, the same public reads this launcher's Friends page makes. Friends need the Windows launcher's YouGame
+// sign-in feed, which this launcher does not have yet: none are listed.
+std::atomic<int> g_online_count{-1};
+std::atomic<bool> g_online_counting{false};
+std::chrono::steady_clock::time_point g_online_counted{};
+std::string linux_lobby_view_json() {
+  const auto now = std::chrono::steady_clock::now();
+  if (g_friends_rooms_last_refresh.time_since_epoch().count() == 0 || now - g_friends_rooms_last_refresh >= std::chrono::seconds(10))
+    refresh_friends_rooms();
+  if (now - g_online_counted >= std::chrono::seconds(10) && !g_online_counting.exchange(true)) {
+    g_online_counted = now;
+    std::thread([] {
+      std::string body;
+      const int status = launcher::yougame::site_public_get("/api/games/melee-unlocked/social?part=counts", &body);
+      const nlohmann::json c = status == 200 ? nlohmann::json::parse(body, nullptr, false) : nlohmann::json();
+      if (c.is_object() && c.count("online") && c["online"].is_number()) g_online_count.store((int)c["online"].get<double>());
+      g_online_counting.store(false);
+    }).detach();
+  }
+  nlohmann::json rooms = nlohmann::json::array();
+  {
+    std::lock_guard<std::mutex> lock(g_friends_rooms_mutex);
+    for (const auto& r : g_friends_rooms)
+      rooms.push_back({{"name", r.name}, {"code", r.code}, {"host", r.host}, {"mode", r.mode}, {"rules", r.rules},
+                       {"players", r.players}, {"size", r.size}, {"in_game", false}, {"members", nlohmann::json::array()}, {"friend", false}});
+  }
+  const int online = g_online_count.load();
+  return nlohmann::json{{"known", online >= 0}, {"online", std::max(0, online)}, {"friends", nlohmann::json::array()}, {"rooms", rooms},
+                        {"party", nlohmann::json::array()}, {"party_size", 0}}.dump();
+}
 void page_friends() {
   using launcher::room_directory::Listing;
   if (g_friends_rooms_last_refresh.time_since_epoch().count() == 0 ||
@@ -909,6 +953,13 @@ void yougame_line() {
   if (ImGui::SmallButton("Open YouGame")) open_path(launcher::yougame::game_page());
   // As the Windows launcher's box (TheeOP 11-30: "please allow linux players to turn it off").
   if (ImGui::Checkbox("Launch with YouGame extension", &g_yg_extension)) g_yg_save.store(true);
+  // As the Windows launcher's version menu: saved, then the launcher starts again in that mode.
+  if (ImGui::Checkbox(launcher::beta::kLabel, &g_lobby_beta)) {
+    save_ini();
+    host::log("beta: new lobby system %s; the launcher starts again", g_lobby_beta ? "on" : "off");
+    g_restart_self = true;
+    host::g_exit_requested.store(true);
+  }
   {
     std::lock_guard<std::mutex> lock(g_yg_mutex);
     if (!g_yg_status.empty() && !a.signed_in) ImGui::TextWrapped("%s", g_yg_status.c_str());
@@ -1278,6 +1329,7 @@ int main(int argc, char** argv) {
   // YouGame: the bridge for the game's YouGame rows, up for the whole run. On Linux the release YouGame
   // is on cannot be fetched beside this one yet: the game says where to get it instead.
   launcher::yougame::set_on_session_change([] { g_yg_save = true; });
+  launcher::yougame::set_lobby_view(linux_lobby_view_json);   // the lobby beta's YouGame page in the game
 #ifndef MELEE_YOUGAME_COMING_SOON
   if (std::string why; !launcher::yougame::start_bridge(&why)) std::fprintf(stderr, "yougame: bridge did not start (%s)\n", why.c_str());
   launcher::yougame::set_restart_older(yougame_restart_older);
@@ -1460,5 +1512,10 @@ int main(int argc, char** argv) {
   SDL_GL_DeleteContext(gl);
   SDL_DestroyWindow(window);
   SDL_Quit();
+  // The beta switch changed: the same launcher again, in the new mode.
+  if (g_restart_self) {
+    execv("/proc/self/exe", argv);
+    std::perror("the launcher could not start again");
+  }
   return 0;
 }

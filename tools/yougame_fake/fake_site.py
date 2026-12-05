@@ -171,7 +171,7 @@ class Handler(socketserver.BaseRequestHandler):
             s.log(route='ticket', user=user['id'], body=q, cookie=cookie_ok, origin=headers.get('origin'))
             lobby = q.get('lobby') or {}
             friends = q.get('queue') == 'private' and isinstance(q.get('room'), str) and \
-                'friends-lobby-1' in str(lobby.get('compatibility', ''))
+                ('friends-lobby-1' in str(lobby.get('compatibility', '')) or 'friends-lobby-2' in str(lobby.get('compatibility', '')))
             doubles_home = q.get('queue') == 'private' and isinstance(q.get('room'), str) and \
                 str(lobby.get('compatibility', '')).startswith('doubles-lobby-1:')
             if doubles_home:
@@ -203,7 +203,7 @@ class Handler(socketserver.BaseRequestHandler):
                 with s.lock:
                     room = s.rooms.setdefault(q['room'], {'conns': []})
                     if 'lobby' not in room:
-                        room['lobby'] = fake_lobby.Lobby(seats, s.log)
+                        room['lobby'] = fake_lobby.Lobby(seats, s.log, v2='friends-lobby-2' in str(lobby.get('compatibility', '')))
                         s.log(route='lobby-room', room=q['room'], seats=seats, asked_six=asked, user=user['id'])
                 host = headers.get('host', '127.0.0.1')
                 return 200, {'url': f'ws://{host}', 'ticket': 'tk-' + user['id'], 'room': q['room'], 'queue': 'private',

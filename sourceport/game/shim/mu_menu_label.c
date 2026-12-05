@@ -413,10 +413,16 @@ void mu_squad_lobby_label_draw(void* object)
     GXTexObj tex;
     GXColor white = { 255, 255, 255, 255 };
     extern bool gmSquad_LobbyChosen(void);
+    const unsigned char* art = NULL;
     (void) object;
-    if (!mu_lobby_css() || !gmSquad_LobbyChosen() || mu_lobby_curtain()) return;
+    if (!mu_lobby_css() || mu_lobby_curtain()) return;
+    if (gmSquad_LobbyChosen()) art = mu_baked_squad;
+#if MU_MELEEVS
+    else if (mu_meleevs_lobby_chosen()) art = mu_meleevs_label_art();   /* MeleeVS's own VS Mode row label */
+#endif
+    if (art == NULL) return;
     GXSetTevColor(GX_TEVREG0, white);
-    GXInitTexObj(&tex, (void*) mu_baked_squad, MU_LABEL_W, MU_LABEL_H,
+    GXInitTexObj(&tex, (void*) art, MU_LABEL_W, MU_LABEL_H,
                  GX_TF_IA4, GX_CLAMP, GX_CLAMP, GX_FALSE);
     GXInitTexObjLOD(&tex, GX_LINEAR, GX_LINEAR, 0, 0, 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
     GXLoadTexObj(&tex, GX_TEXMAP0);

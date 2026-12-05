@@ -253,6 +253,9 @@ struct RenderOptions {
   // "Freeze Final Destination" (Game tab, ini key freeze_fd, both engines): the background stays on
   // its first form, with no transformations or white flash. The player's own, online too.
   bool freeze_fd = false;
+  // MeleeVS Tag Battle "Tag Bind" per controller port (Game tab, ini keys tag_bind0..3): the extra
+  // button that tags, a kTagBind* value (0 off, 1 A ... 11 D-pad right). Offline only for now.
+  int tag_bind[4] = {0, 0, 0, 0};
   static bool& live_freeze_fd() { static bool value = false; return value; }
   // "Hide KO explosions" (Video tab, ini key hide_ko_explosions, both engines): the blast-zone
   // explosion runs out of sight, so the match is unchanged (host::g_hide_ko_explosions). The player's

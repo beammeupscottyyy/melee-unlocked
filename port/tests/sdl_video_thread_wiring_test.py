@@ -78,6 +78,7 @@ void handle_event(const SDL_Event& e) { ++native_calls; ++events; if (e.type==1)
 void pump_embed_commands() { ++native_calls; ++commands; }
 void update_embed_size() { ++native_calls; }
 void show_cursor(bool) { ++native_calls; }
+bool mouse_menu_hand(bool) { ++native_calls; return false; }   // the Beta's hand pointer (window_sdl.inl)
 void hidraw_stop() { ++native_calls; }
 void yg_embed_x11_detach(int*) { ++native_calls; ++detaches; }
 bool window_embedded() { ++native_calls; return true; }

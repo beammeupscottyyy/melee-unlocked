@@ -91,6 +91,7 @@ uint64_t rollback_count();
 constexpr int32_t kRollbackFrameUnknown = INT32_MIN;
 void note_rollback(int32_t to_frame = kRollbackFrameUnknown);
 bool is_online_match();
+bool meleevs_lobby_match();   // a Friends room's MeleeVS match is set up (its frozen plan)
 #if MU_SQUAD
 // Squad Strike (squad_costume_rule.h). While an online squad match is set up (op 5 handed the game
 // its setup, until the next op 0 or 5 or the connection ends), a costume or Kirby hat path (lower
@@ -220,6 +221,10 @@ bool doubles_lobby_ranked();
 // The Doubles row asked for a new Doubles home (CMD_YOUGAME_FRIENDS_MENU 16): true once per press.
 bool take_doubles_lobby_request();
 bool friends_lobby_armed();
+// The Friends lobby's select is the six-door one (a six-seat room, not Doubles): its overlays place by six doors.
+bool friends_lobby_six();
+// The select's door menu (owner's pick KP2: Message, Promote, Kick on another person's door), while open.
+bool friends_lobby_door_menu(int* door, int* row, bool* host);
 // Under YouGame's launcher sign-in: a typed code, name or room code joins that person's Friends room (their own
 // room when they are in none). False when this is not that route (Slippi, or the YouGame app's own flow).
 bool join_friends_typed(const std::string& typed);

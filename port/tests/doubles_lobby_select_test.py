@@ -308,7 +308,7 @@ class TwoPortraits(unittest.TestCase):
     def test_door_labels_outside_doubles_only(self):
         texts = body(self.inc, 'static void mu_f4_texts(int mine)')
         order = ['&& !doubles) {', '"Inviting..." : "Invite"', 'sprintf(buf, "CPU Lv %u", (unsigned) s->level);',
-                 'else if (s->route != MU_LOBBY_ROUTE_NONE)']
+                 'else if (s->kind == MU_LOBBY_KIND_HUMAN && (v->flags & MU_LOBBY_F_BETA))', 'else if (s->route != MU_LOBBY_ROUTE_NONE)']
         at = [texts.index(x) for x in order]
         self.assertEqual(at, sorted(at))
         self.assertIn('if (!doubles) mu_f4_panel(v, 0, hint, noted, "", mine);', texts)
@@ -502,8 +502,12 @@ class TwoDoorsOnTheLeft(unittest.TestCase):
 
     def test_nothing_moves_the_doors(self):
         for gone in ('mu_f4_centre', 'mu_f4_uncentre', 'mu_f4_dx', 'mu_f4_labels', 'centre_dx', 'centred',
-                     'MU_F4_CENTRE_', 'label_put', 'HSD_JObjSetTranslateX', 'HSD_SisLib_803A746C'):
+                     'MU_F4_CENTRE_', 'label_put', 'HSD_JObjSetTranslateX'):
             self.assertNotIn(gone, self.inc, gone)
+        # Texts move in one place only: the beta's six door lines (owner's pick IV2), never a door.
+        self.assertEqual(self.inc.count('HSD_SisLib_803A746C'), 1)
+        at = self.inc.index('HSD_SisLib_803A746C')
+        self.assertIn('The beta, six doors', self.inc[at - 900:at])
 
     def test_hit_areas_are_melees_own(self):
         bounds = body(self.inc, 'static void mu_f4_bounds(int mine)')

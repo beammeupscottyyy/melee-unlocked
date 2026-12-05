@@ -24,6 +24,7 @@ typedef struct MuHudRoot {
 
 static MuHudRoot mu_hud_roots[16];
 static unsigned int mu_hud_next;
+static void mu_hud_fade_part(HSD_GObj* gobj, int stock);
 
 void mu_hud_scale(HSD_GObj* gobj, int stock)
 {
@@ -37,7 +38,7 @@ void mu_hud_scale(HSD_GObj* gobj, int stock)
     if (gobj == NULL || (root = gobj->hsd_obj) == NULL) {
         return;
     }
-    mu_hud_fade(gobj);
+    mu_hud_fade_part(gobj, stock);
     if (stock && (mu_game_options() & MU_OPTION_PAL_STOCK_ICONS)) {
         percent = 100;   /* PAL stock icons set their own size */
     }
@@ -158,6 +159,7 @@ void mu_hud_report(void)
  * when it leaves, 8% a frame as in the code. Done from the parts' own draw callbacks, so a re-simulated
  * rollback frame, which draws nothing, never runs it; only the parts' material alpha changes. */
 #include <melee/cm/camera.h>
+#include <melee/if/ifall.h>
 #include <melee/lb/lb_00B0.h>
 #include <melee/lb/lbvector.h>
 #include <sysdolphin/baselib/cobj.h>
@@ -186,10 +188,30 @@ static void mu_hud_set_alpha(HSD_JObj* jobj, float alpha)
     }
 }
 
-/* A fighter in front of the part: the part's box on screen (its centre, 50 pixels each side, 40 above
- * and 32 below) crosses the fighter's span from its feet to a head height above them. */
-static int mu_hud_covered(HSD_JObj* root)
+/* Whose HUD a part is: a stock icon's own user data, a percent or emblem by the HUD's table; -1 unknown. */
+static int mu_hud_player(HSD_GObj* gobj, int stock)
 {
+    int i;
+    if (stock) {
+        const struct IfStockUserData* u = HSD_GObjGetUserData(gobj);
+        return u != NULL && u->player < 6 ? u->player : -1;
+    }
+    for (i = 0; i < 6; i++) {
+        const IfDamageState* p = &ifStatus_GetHUDInfo()->players[i];
+        if (p->HUD_parent_entity == gobj || p->next == gobj) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* A fighter in front of the part. The code tests the player's whole HUD (its position, 65 each side), so
+ * the stocks, emblem and percent fade together: a stock icon's own root is not where its icons are drawn
+ * (player report 12-04: stock icons stayed). A part of no known player keeps its own box: its centre, 50 each
+ * side, 40 above and 32 below. Either crosses the fighter's span from its feet to a head height above. */
+static int mu_hud_covered(HSD_JObj* root, int player)
+{
+    float w = 50.0f, up = 40.0f, down = 32.0f;
     HSD_GObj* cam = Camera_80030A50();
     HSD_CObj* hud = HSD_CObjGetCurrent();
     HSD_GObj* cur;
@@ -197,7 +219,12 @@ static int mu_hud_covered(HSD_JObj* root)
     if (cam == NULL || cam->hsd_obj == NULL || hud == NULL || HSD_GObjPLinkHead == NULL) {
         return 0;
     }
-    lb_8000B1CC(root, NULL, &world);
+    if (player >= 0) {
+        world = *ifAll_GetPlayerHUDPosition(player);
+        w = up = down = 65.0f;
+    } else {
+        lb_8000B1CC(root, NULL, &world);
+    }
     lbVector_WorldToScreen(hud, &world, &part, 0);
     for (cur = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; cur != NULL; cur = cur->next) {
         Fighter* fp = cur->user_data;
@@ -213,7 +240,7 @@ static int mu_hud_covered(HSD_JObj* root)
         }
         lbVector_WorldToScreen(cam->hsd_obj, &feet, &a, 0);
         lbVector_WorldToScreen(cam->hsd_obj, &head, &b, 0);
-        if (a.x > part.x - 50.0f && a.x < part.x + 50.0f && b.y < part.y + 32.0f && a.y > part.y - 40.0f) {
+        if (a.x > part.x - w && a.x < part.x + w && b.y < part.y + down && a.y > part.y - up) {
             return 1;
         }
     }
@@ -221,6 +248,11 @@ static int mu_hud_covered(HSD_JObj* root)
 }
 
 void mu_hud_fade(HSD_GObj* gobj)
+{
+    mu_hud_fade_part(gobj, 0);
+}
+
+static void mu_hud_fade_part(HSD_GObj* gobj, int stock)
 {
     HSD_JObj* root = gobj != NULL ? gobj->hsd_obj : NULL;
     MuHudFade* f = NULL;
@@ -236,7 +268,7 @@ void mu_hud_fade(HSD_GObj* gobj)
         }
     }
     /* Triples (transparent_hud): on in five- and six-player matches too. */
-    target = (mu_code_feature(MU_DISPLAY_HUD_FADE) || mu_triples_hud_fade()) && mu_hud_covered(root) ? 0.4f : 1.0f;
+    target = (mu_code_feature(MU_DISPLAY_HUD_FADE) || mu_triples_hud_fade()) && mu_hud_covered(root, mu_hud_player(gobj, stock)) ? 0.4f : 1.0f;
     if (f == NULL) {
         if (target >= 1.0f) {
             return;   /* never faded: the game's own alpha stays untouched */

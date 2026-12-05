@@ -128,7 +128,7 @@ class HostWiring(unittest.TestCase):
         self.assertIn('controls::session_end();', online)
 
     def test_host_api_and_replays(self):
-        self.assertIn('#define MU_HOST_API_VERSION 40', (HOST / 'abi/mu_host.h').read_text(encoding='utf-8'))
+        self.assertIn('#define MU_HOST_API_VERSION 41', (HOST / 'abi/mu_host.h').read_text(encoding='utf-8'))
         host = (ROOT / 'port/app/source_host.cpp').read_text(encoding='utf-8')
         self.assertIn('h.control_flags = h_control_flags;', host)
         self.assertIn('h.control_flags64 = h_control_flags64;', host)

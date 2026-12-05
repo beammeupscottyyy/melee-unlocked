@@ -120,6 +120,22 @@ inline Plan plan(const Setup& s, const std::string& me, const std::string& setti
     if (!mode || s.seats.size() < (size_t)mode->min_players || s.seats.size() > (size_t)mode->max_players)
       return refuse("mode seats");
   }
+  if (s.rules.meleevs) {
+    // MeleeVS v1: the Friends v2 room only; 2 people (one machine each) and 2 CPU assists, teams on, each team
+    // one person and one CPU. Never with Squad Strike (the mode is one or the other).
+    if (profile != Profile::FriendsV2 || s.rules.squad) return refuse("meleevs_unavailable");
+    if (!s.rules.teams || s.seats.size() != 4) return refuse("meleevs_two_players");
+    int humans = 0, cpus = 0, team_humans[kSeatsMax] = {}, team_cpus[kSeatsMax] = {};
+    for (const auto& x : s.seats) {
+      if (x.pick.team < 0 || x.pick.team >= kSeatsMax) return refuse("meleevs_two_players");
+      if (x.kind == Kind::Human && x.local_index == 0) { ++humans; ++team_humans[x.pick.team]; }
+      else if (x.kind == Kind::Cpu && x.pro < 0) { ++cpus; ++team_cpus[x.pick.team]; }
+      else return refuse("meleevs_two_players");
+    }
+    if (humans != 2 || cpus != 2) return refuse("meleevs_two_players");
+    for (int t = 0; t < kSeatsMax; ++t)
+      if (team_humans[t] != team_cpus[t] || team_humans[t] > 1) return refuse("meleevs_two_players");
+  }
   if (s.rules.squad) {
 #if !MU_SQUAD
     return refuse("squad_capability");

@@ -17,4 +17,11 @@ std::vector<uint8_t> make(const std::string& text, int left_margin = 0);
 // A heading word for the online menu's title quad: GX I4 168x28 (rows padded to 32, 8x8 tiles, high nibble first),
 // the game's font slanted and heavier like the menu's own headings. Empty when the disc has no font.
 std::vector<uint8_t> make_heading(const std::string& text);
+// The game's font for other images (the lobby beta's YouGame page, yg_panel.h). font_ready() loads it (false: the disc
+// has none). coverage: 0..1 of `c` at (u, v) in its 32x32 cell; advance: how far the pen moves after it; left: its
+// left bearing in the cell. All in cell texels.
+bool font_ready();
+float coverage(char c, float u, float v);
+float advance_of(char c);
+float left_of(char c);
 }

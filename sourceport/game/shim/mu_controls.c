@@ -32,6 +32,9 @@
 int mu_online_active(void);
 int mu_online_proai_port(void);   /* shim/mu_online.c: the Pro AI seat this machine plays, -1 none */
 int mu_tmce_enabled(void);
+#if MU_MELEEVS
+#include <melee/mod/tag_assist.h>
+#endif
 unsigned int mu_control_flags(void);   /* shim/mu_entry.c: MuHostApi.control_flags, 0 from an older host */
 unsigned long long mu_control_flags64(void);   /* version 39: all six Triples seats */
 unsigned char gm_GetCurrentGameMode(void);
@@ -98,7 +101,14 @@ static unsigned toggleable(int slot)
     if (slot < 0 || slot > 3) return 0;
     if (Player_GetPlayerSlotType(slot) != Gm_PKind_Human) return 0;
     if (mu_online_active() && slot == mu_online_proai_port()) return 0;
-    return mu_controls_slot64(mu_controls_word, slot) & MU_CONTROL_TOGGLE_BITS;
+    {
+        unsigned bits = mu_controls_slot64(mu_controls_word, slot) & MU_CONTROL_TOGGLE_BITS;
+#if MU_MELEEVS
+        /* D-pad Down is the tag button in a MeleeVS match, so Start + Down is not the tap jump toggle there. */
+        if (TagAssist_IsTagBattleOn()) bits &= ~MU_CONTROL_TAPJUMP_OFF;
+#endif
+        return bits;
+    }
 }
 
 /* Fighter_procInput, after the pad (or the replay's recorded input) is in held_buttons: Start + a

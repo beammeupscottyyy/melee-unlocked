@@ -450,6 +450,14 @@ int mu_mex_games_locked(int row);
 int mu_mex_games_start(int row);                   /* 1: starts (VS Mode follows), 0: locked */
 void mu_mex_games_label(struct HSD_JObj* label, int menu_kind, int selection);
 void mu_mex_games_describe(struct HSD_Text* text, int menu_kind, int selection);
+#if MU_MELEEVS
+/* meleevs/mu_meleevs.c, mu_meleevs_menu.c: the VS Mode menu's sixth row, MeleeVS (mnmain.c). */
+void mu_meleevs_menu_pick(void);
+void mu_meleevs_vs_label(struct HSD_JObj* label, int menu_kind, int selection);
+void mu_meleevs_vs_describe(struct HSD_Text* text, int menu_kind, int selection);
+int mu_meleevs_lobby_chosen(void);                  /* the Friends room's mode is MeleeVS (its select screen) */
+const unsigned char* mu_meleevs_label_art(void);    /* the baked "Melee VS" label, MU_LABEL_W x MU_LABEL_H IA4 */
+#endif
 int mu_mex_volleyball(void);                       /* the court's external id in a session, else -1 */
 void mu_mex_volleyball_end(void);
 void mu_mex_volleyball_rules(struct StartMeleeData* start);

@@ -35,6 +35,7 @@ inline unsigned block_hint(const Control::View& v, bool armed) {
   }
   if (!v.host) {
     if (v.state.rules.squad && !v.squad_available) return MU_LOBBY_HINT_SQUAD_UNAVAILABLE;
+    if (v.state.rules.meleevs && !v.meleevs_available) return MU_LOBBY_HINT_MELEEVS_UNAVAILABLE;
     const Seat& me = v.state.seats[v.my_seat];
     return me.picked ? MU_LOBBY_HINT_WAIT_HOST : MU_LOBBY_HINT_PICK;
   }
@@ -42,6 +43,8 @@ inline unsigned block_hint(const Control::View& v, bool armed) {
     case StartBlock::SquadTwoPlayers: return MU_LOBBY_HINT_SQUAD_TWO;
     case StartBlock::SquadCapability: return MU_LOBBY_HINT_SQUAD_CAPABILITY;
     case StartBlock::SquadBudget: return MU_LOBBY_HINT_SQUAD_BUDGET;
+    case StartBlock::MeleeVsTwoPlayers: return MU_LOBBY_HINT_MELEEVS_TWO;
+    case StartBlock::MeleeVsUnavailable: return MU_LOBBY_HINT_MELEEVS_UNAVAILABLE;
     case StartBlock::None: return MU_LOBBY_HINT_PRESS_START;
     case StartBlock::NotSeated: return MU_LOBBY_HINT_OPENING;
     case StartBlock::NotHost: return MU_LOBBY_HINT_WAIT_HOST;
@@ -69,6 +72,8 @@ inline unsigned refusal_hint(const std::string& error, const std::string& action
   if (error == "squad_budget") return MU_LOBBY_HINT_SQUAD_BUDGET;
   if (error == "squad_rules") return MU_LOBBY_HINT_SQUAD_RULES;
   if (error == "squad_unavailable") return MU_LOBBY_HINT_SQUAD_UNAVAILABLE;
+  if (error == "meleevs_two_players") return MU_LOBBY_HINT_MELEEVS_TWO;
+  if (error == "meleevs_unavailable") return MU_LOBBY_HINT_MELEEVS_UNAVAILABLE;
   if (error == "pick_required") return MU_LOBBY_HINT_PICK;
   if (error == "players_required") return MU_LOBBY_HINT_PLAYERS;
   if (error == "humans_required") return MU_LOBBY_HINT_HUMANS;
@@ -135,6 +140,7 @@ inline MuLobbyView screen_view(const Control::View& v, const ScreenFlags& f) {
   if (!doubles && v.state.rules.squad) out.mode |= MU_LOBBY_M_SQUAD;
   if (!doubles && v.squad_available) out.mode |= MU_LOBBY_M_SQUAD_AVAILABLE;
 #endif
+  if (!doubles && v.state.rules.meleevs && !v.state.rules.squad) out.mode |= MU_LOBBY_M_MELEEVS;
   // The room's seats: a Doubles home keeps the 4-door select's count (doors 3 and 4 shut).
   const int seats = !doubles && v.state.size == kSeatsMax ? kSeatsMax : kSeats;
   out.seat_count = (unsigned char)seats;

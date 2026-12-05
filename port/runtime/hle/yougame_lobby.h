@@ -48,7 +48,8 @@ inline constexpr int kMaxResends = 3;
 // NotReady: a seated human's game has not sent its hello (Rooms: digest_missing), shown only once Rooms
 // shows `ready` on any seat (a room before hello never does).
 enum class StartBlock { None, NotSeated, NotHost, MatchActive, PickRequired, PlayersRequired, NotReady, TeamsRequired,
-                        HumansRequired, Searching, SquadTwoPlayers, SquadCapability, SquadBudget, RankedHumans, RulesSync };
+                        HumansRequired, Searching, SquadTwoPlayers, SquadCapability, SquadBudget, RankedHumans, RulesSync,
+                        MeleeVsTwoPlayers, MeleeVsUnavailable };
 
 // The cross-team digest_mismatch (Rooms' teams-search-error, broadcast to the home after its search
 // found opponents on another version): the session's own name for it, so the screen tells it apart from
@@ -199,6 +200,27 @@ class Session {
 #endif
   }
   const std::string& squad_budget() const { return squad_budget_; }
+  // MeleeVS in this room: a Friends room (not Doubles) whose own declaration has the mode. Every build in a room
+  // shares the room key, and the match handshake checks MU_BUILD_CAPS5_MELEEVS on every peer besides.
+  bool meleevs_available() const {
+    return !doubles() && opt_.profile == Profile::FriendsV2 && find_friends_mode(state_.friends, kMeleeVsMode) != nullptr;
+  }
+  // MeleeVS v1's room: exactly 2 people and 2 CPU assists, each team one person and one CPU (the people's
+  // picks are the points, the CPUs' the assists).
+  template <class Seats> static bool meleevs_shape(const Seats& seats) {
+    int humans = 0, cpus = 0, team_humans[kSeatsMax] = {}, team_cpus[kSeatsMax] = {};
+    for (const auto& s : seats) {
+      if (s.kind == Kind::Open) continue;
+      if (s.pick.team < 0 || s.pick.team >= kSeatsMax) return false;
+      if (s.kind == Kind::Human) { ++humans; ++team_humans[s.pick.team]; }
+      else if (s.kind == Kind::Cpu) { ++cpus; ++team_cpus[s.pick.team]; }
+      else return false;
+    }
+    if (humans != 2 || cpus != 2) return false;
+    for (int t = 0; t < kSeatsMax; ++t)
+      if (team_humans[t] != team_cpus[t] || team_humans[t] > 1) return false;
+    return true;
+  }
   bool lineup(const std::vector<Pick>& members) {
     if (state_.rules.squad && !squad_available()) {
       refusal_ = "squad_unavailable"; refusal_action_ = "lineup"; ++refusal_count_;
@@ -213,13 +235,34 @@ class Session {
   bool cycle_mode() {
     if (doubles() || !host_can()) return false;
     Rules r = state_.rules;
-    if (r.squad) {
+    // Normal > Teams > Squad Strike > MeleeVS > Normal; one at a time, a mode this room can't play is skipped.
+    const auto to_meleevs = [&](Rules& x) {
+      if (!x.squad) { saved_rules_ = x; saved_rules_ok_ = true; }
+      x = Rules{}; x.meleevs = true; x.teams = true; x.stocks = 3; x.minutes = 8;   // MeleeVS's own defaults
+      int filled = 0, humans = 0;
+      for (const auto& seat : state_.seats) if (seat.kind != Kind::Open) {
+        ++filled; if (seat.kind == Kind::Human) ++humans;
+      }
+      if (humans != 2 || filled != 4) {
+        refusal_ = "meleevs_two_players"; refusal_action_ = "rules"; ++refusal_count_;
+      }
+    };
+    if (r.meleevs) {
       r = saved_rules_ok_ ? saved_rules_ : Rules{};
-      r.teams = false; r.squad = false;
+      r.teams = false; r.squad = false; r.meleevs = false;
+    } else if (r.squad) {
+      if (meleevs_available()) to_meleevs(r);
+      else {
+        r = saved_rules_ok_ ? saved_rules_ : Rules{};
+        r.teams = false; r.squad = false;
+      }
     } else if (r.teams) {
       if (!squad_available()) {
-        refusal_ = "squad_unavailable"; refusal_action_ = "rules"; ++refusal_count_;
-        r.teams = false;
+        if (meleevs_available()) to_meleevs(r);
+        else {
+          refusal_ = "squad_unavailable"; refusal_action_ = "rules"; ++refusal_count_;
+          r.teams = false;
+        }
       } else {
         saved_rules_ = r; saved_rules_ok_ = true;
         r.squad = true; r.teams = false; r.time = false; r.stocks = 4;
@@ -320,8 +363,9 @@ class Session {
     return out;
   }
   bool set_rules(const Rules& r) {
-    if (doubles() || !host_can() || !rules_ok(r) || (r.squad && !squad_available())) return false;   // Doubles: fixed (Rooms: fixed_rules)
-    const std::string mode = opt_.profile == Profile::FriendsV2 ? (r.squad ? "squad" : "ffa") : std::string();
+    if (doubles() || !host_can() || !rules_ok(r) || (r.squad && !squad_available()) ||
+        (r.meleevs && (r.squad || !meleevs_available()))) return false;   // Doubles: fixed (Rooms: fixed_rules)
+    const std::string mode = opt_.profile == Profile::FriendsV2 ? (r.squad ? "squad" : r.meleevs ? kMeleeVsMode : "ffa") : std::string();
     return shared(rules_frame(r, state_.rev, mode));
   }
   bool set_cpu(int seat, int level) {
@@ -367,6 +411,14 @@ class Session {
     if (doubles() && solo_ranked_) { solo_ranked_ = false; return true; }   // this player's own ranked search
     if (!doubles() || my_seat() < 0 || !state_.searching || left_) return false;
     return push(cancel_frame());
+  }
+  // Friends (owner's pick KP2): the host removes another person's seat with the room's own kick (sdk.md room.kick,
+  // `{t: "kick", id: <connection id>}`, host only, friends rooms, ignored during a match).
+  bool kick(int seat) {
+    if (doubles() || !host_can() || !seat_ok(seat) || seat == my_seat() || state_.seats[seat].kind != Kind::Human) return false;
+    for (const auto& p : room_participants_)
+      if (p.id == state_.seats[seat].id && !p.connection.empty()) { queue_.push_back({{"t", "kick"}, {"id", p.connection}}); return true; }
+    return false;
   }
   // Friends: the host is going to the stage select (or left it), so the guests follow it there and back.
   bool stage_select(bool open) {
@@ -458,6 +510,12 @@ class Session {
       if (!squad_available()) return StartBlock::SquadCapability;
       // Rooms checks the peer's hello capability and budget; state seats never echo them.
       for (const auto& s : state_.seats) if (s.kind == Kind::Human && s.lineup.size() != 4) return StartBlock::PickRequired;
+    }
+    if (state_.rules.meleevs) {
+      if (!meleevs_available()) return StartBlock::MeleeVsUnavailable;
+      if (!state_.rules.teams) return StartBlock::TeamsRequired;
+      for (const auto& s : state_.seats) if (s.kind != Kind::Open && !s.picked) return StartBlock::PickRequired;
+      if (!meleevs_shape(state_.seats)) return StartBlock::MeleeVsTwoPlayers;
     }
     int filled = 0, humans = 0, first_team = -1;
     bool one_team = true;
@@ -871,6 +929,7 @@ class Control {
     bool known = false, host = false, started = false, unsupported = false;
     bool owns_local = false;
     bool squad_available = false;
+    bool meleevs_available = false;   // Session::meleevs_available
     std::string squad_budget;
     bool searching = false;                // Doubles: Rooms is looking for opponents (and a partner)
     bool ranked = false;                   // Doubles: the ranked queue
@@ -894,6 +953,7 @@ class Control {
     View v;
     v.known = s.known(); v.host = s.is_host(); v.unsupported = s.unsupported();
     v.squad_available = s.squad_available(); v.squad_budget = s.squad_budget();
+    v.meleevs_available = s.meleevs_available();
     v.owns_local = s.owns_local(); v.searching = s.searching(); v.profile = profile_;
     v.ranked = s.ranked();
     v.state = s.state(); v.my_seat = s.my_seat(); v.start = s.can_start();

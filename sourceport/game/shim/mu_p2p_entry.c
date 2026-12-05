@@ -16,6 +16,10 @@
  *
  * The four functions below keep the names the game sources already call at these sites.
  * SPDX-License-Identifier: GPL-2.0-or-later */
+#if MU_MELEEVS
+#include "../meleevs/mu_meleevs.h"
+#include <melee/mod/tag_assist.h>
+#endif
 #include <melee/ft/forward.h>
 #include <melee/gm/gm_1A3F.h>
 #include <melee/gm/gmvs.h>
@@ -64,6 +68,8 @@ void mu_replay_boot_mode(unsigned char* mode)
 
 /* What the character and stage select screens would have loaded before a match: the four fighters'
  * files and the sound banks of every fighter and of the stage in the block. */
+void mu_replay_apply_game_info(StartMeleeData*, const unsigned char*);
+
 static void preload_match(const u8* info)
 {
     PreloadedGameModeState* scene = lbDvd_GetPreloadCacheScene();
@@ -81,6 +87,22 @@ static void preload_match(const u8* info)
 #endif
         scene->game_cache.entries[i].color = p[3];
     }
+#if MU_MELEEVS
+    {
+        StartMeleeData tag;
+        int ck, col;
+        mu_replay_apply_game_info(&tag, info);
+        if (mu_meleevs_online_start(&tag)) {
+            for (i = 2; i < 4; i++) {
+                if (mu_meleevs_online_assist(i, &ck, &col)) {
+                    scene->game_cache.entries[i].char_id = (s8) ck;
+                    scene->game_cache.entries[i].color = (u8) col;
+                    mask |= lbAudioAx_80026E84((CharacterKind) ck);
+                }
+            }
+        }
+    }
+#endif
     lbDvd_80018254();
     lbDvd_80018C2C(199);
     lbDvd_80017700(4);
@@ -164,6 +186,10 @@ void mu_replay_match_exit(void)
     if (!entered) {
         return;
     }
+#if MU_MELEEVS
+    TagAssist_OnReset();
+    mu_meleevs_online_clear();
+#endif
     made = !entry_failed;
     entered = 0;
     entry_failed = 0;

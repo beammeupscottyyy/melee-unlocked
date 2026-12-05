@@ -79,6 +79,7 @@ Allowed g_behind;                    // the release to offer, version empty when
 std::function<std::string(const Allowed&, const std::string&)> g_restart_older;
 std::function<void()> g_open_connect;   // muOpenConnect (set_open_connect)
 std::function<std::string(const std::string&, bool*)> g_resolve;   // muResolve (set_resolve)
+std::function<std::string()> g_lobby_view;   // muLobbyView (set_lobby_view)
 std::string g_search_label;   // searching_now(): the queue of the last search ticket
 ULONGLONG g_search_at = 0;
 std::deque<std::string> g_tokens;   // newest first; a few, so a game still running keeps its own
@@ -535,6 +536,11 @@ Backend real_backend() {
     if (!handler) return false;
     handler();
     return true;
+  };
+  b.lobby_view = [] {
+    std::function<std::string()> handler;
+    { std::lock_guard<std::mutex> lock(g_mutex); handler = g_lobby_view; }
+    return handler ? handler() : std::string();
   };
   b.resolve = [](const std::string& typed, bool* lobby) {
     std::function<std::string(const std::string&, bool*)> handler;
@@ -1407,6 +1413,10 @@ void set_resolve(std::function<std::string(const std::string&, bool*)> handler) 
   std::lock_guard<std::mutex> lock(g_mutex);
   g_resolve = std::move(handler);
 }
+void set_lobby_view(std::function<std::string()> handler) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_lobby_view = std::move(handler);
+}
 void set_open_connect(std::function<void()> handler) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_open_connect = std::move(handler);
@@ -1522,6 +1532,11 @@ BridgeReply handle(const HttpRequest& request, const std::vector<std::string>& t
       bool lobby = false;
       const std::string code = backend.resolve && typed.size() <= 64 ? backend.resolve(typed, &lobby) : std::string();
       return reply(200, {{"ok", true}, {"result", {{"code", code}, {"lobby", lobby}}}});
+    }
+    // The lobby beta's YouGame page (owner 12-04): the launcher's lobby, signed in or not (the rooms are public).
+    if (type == "muLobbyView") {
+      const json view = json::parse(backend.lobby_view ? backend.lobby_view() : std::string(), nullptr, false);
+      return reply(200, {{"ok", true}, {"result", view.is_object() ? view : json::object()}});
     }
     if (!a.signed_in && (type == "mpCode" || type == "mpTicket" || type == "mpRank"))
       return reply(200, {{"ok", false}, {"error", "Connect YouGame in the launcher to play YouGame modes."}, {"code", "signed_out"}});

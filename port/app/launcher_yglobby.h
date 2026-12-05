@@ -111,6 +111,7 @@ bool pick_main(HWND owner, POINT screen);   // the character menu; true when the
 // (0 loading, 1 answering, 2 not opened to the launcher yet, 3 not reachable), and its actions.
 Data current();
 int source_state();
+void game_wants_view();   // the game's YouGame page asked for the lobby (muLobbyView): keep it fresh for 15 s
 void attach_view(HWND view);   // the worker also runs while this window is in view, and posts WM_APP + 1 to it
 void join(const std::wstring& code, int players = 0);
 void watch(const std::wstring& code);

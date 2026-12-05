@@ -81,7 +81,11 @@
  * {item frequency (0xFF off, 0-4), the match's item mask (8 bytes, big end, as StartMeleeRules x20), damage
  * ratio (5-20, tenths), 0}. They travel between the room's games (not Rooms), every game plays the host's. */
 #define MU_LOBBY_OP_RULES_X 22
-#define MU_LOBBY_OP_COUNT 23
+/* Friends (owner's pick KP2): the host removes the person in a seat {op, seat} (YouGame's room kick). */
+#define MU_LOBBY_OP_KICK 23
+/* Friends: the door menu this player has open {op, door (MU_LOBBY_NONE: closed), row}, for the host to draw. */
+#define MU_LOBBY_OP_DOOR_MENU 24
+#define MU_LOBBY_OP_COUNT 25
 #define MU_LOBBY_RULES_X_SIZE 11
 
 #define MU_LOBBY_SEATS 6            /* the most a Friends room seats (Triples); a v1 room has 4 */
@@ -105,6 +109,7 @@
 #define MU_LOBBY_F_UNSUPPORTED 0x10 /* the room has no Friends lobby */
 #define MU_LOBBY_F_INVITING 0x20    /* the invite picker is open */
 #define MU_LOBBY_F_GUEST 0x40       /* an invite opened this lobby */
+#define MU_LOBBY_F_BETA 0x80        /* the launcher's "Beta: new lobby system" is on: the select draws the beta's pieces */
 
 /* mode (the view's third byte) */
 #define MU_LOBBY_M_SQUAD 0x10
@@ -114,6 +119,7 @@
 #define MU_LOBBY_M_STAGE_SELECT 0x04 /* Friends: the host is on the stage select, and the guests watch it */
 #define MU_LOBBY_M_SEARCHING 0x02   /* Doubles: Start went through, the home searches: the select is locked */
 #define MU_LOBBY_M_RANKED 0x40      /* Doubles: this home searches the ranked queue (best of 3, humans only) */
+#define MU_LOBBY_M_MELEEVS 0x80     /* Friends: the room's mode is MeleeVS (Tag Battle); never with SQUAD or DOUBLES */
 #define MU_LOBBY_DOUBLES_SEATS 2
 
 /* seat kinds and flags */
@@ -166,7 +172,9 @@
 #define MU_LOBBY_HINT_SQUAD_UNAVAILABLE 30
 #define MU_LOBBY_HINT_RANKED_HUMANS 31   /* Ranked Doubles: a CPU partner can't play ranked. Guest 1 can. */
 #define MU_LOBBY_HINT_RULES_SYNC 32     /* Friends host: waiting for every seated player to acknowledge item settings */
-#define MU_LOBBY_HINT_COUNT 33
+#define MU_LOBBY_HINT_MELEEVS_TWO 33    /* MeleeVS: 2 people and 2 CPU assists, one of each per team */
+#define MU_LOBBY_HINT_MELEEVS_UNAVAILABLE 34   /* MeleeVS: this room or a player's game can't play it */
+#define MU_LOBBY_HINT_COUNT 35
 
 #define MU_LOBBY_RULES_SIZE 6
 #define MU_LOBBY_SEAT_SIZE (3 + 3 + 3 + 3 + MU_LOBBY_NAME + 9)
@@ -217,6 +225,8 @@ static inline const char* mu_lobby_hint_text(unsigned hint)
     case MU_LOBBY_HINT_SQUAD_BUDGET: return "These two games can't play Squad Strike together.";
     case MU_LOBBY_HINT_SQUAD_RULES: return "Squad Strike needs 4 stocks and no teams.";
     case MU_LOBBY_HINT_SQUAD_UNAVAILABLE: return "Squad Strike isn't available in this room yet.";
+    case MU_LOBBY_HINT_MELEEVS_TWO: return "MeleeVS is 2 players for now. Each team is a player and a CPU assist.";
+    case MU_LOBBY_HINT_MELEEVS_UNAVAILABLE: return "Everyone needs the latest update for MeleeVS.";
     case MU_LOBBY_HINT_OPENING: return "Opening the lobby...";
     case MU_LOBBY_HINT_PRESS_START: return "Press START to pick a stage";
     case MU_LOBBY_HINT_WAIT_HOST: return "Waiting for the host to start";
@@ -273,7 +283,8 @@ static inline size_t mu_lobby_request_size(unsigned op)
     case MU_LOBBY_OP_RULES_X: return 1 + MU_LOBBY_RULES_X_SIZE;
     case MU_LOBBY_OP_SEAT: return 3;
     case MU_LOBBY_OP_CPU_PICK: return 5;
-    case MU_LOBBY_OP_LOCAL_SEAT: case MU_LOBBY_OP_START: case MU_LOBBY_OP_STAGE_SELECT: return 2;
+    case MU_LOBBY_OP_LOCAL_SEAT: case MU_LOBBY_OP_START: case MU_LOBBY_OP_STAGE_SELECT: case MU_LOBBY_OP_KICK: return 2;
+    case MU_LOBBY_OP_DOOR_MENU: return 3;
     case MU_LOBBY_OP_COSTUMES: return 1 + MU_LOBBY_CHARS;
     default: return 0;
     }
@@ -339,6 +350,8 @@ static inline int mu_lobby_request_ok(const unsigned char* p, size_t n)
         return p[1] < MU_LOBBY_SEATS && (p[2] == MU_LOBBY_NONE || mu_lobby_pick_ok(p[2], p[3], p[4]));
     case MU_LOBBY_OP_START: return mu_lobby_stage_ok(p[1]);
     case MU_LOBBY_OP_LOCAL_SEAT: case MU_LOBBY_OP_STAGE_SELECT: return p[1] <= 1;
+    case MU_LOBBY_OP_KICK: return p[1] < MU_LOBBY_SEATS;
+    case MU_LOBBY_OP_DOOR_MENU: return (p[1] < MU_LOBBY_SEATS || p[1] == MU_LOBBY_NONE) && p[2] <= 2;
     case MU_LOBBY_OP_COSTUMES: return mu_lobby_costumes_ok(p + 1);
     default: return 1;
     }
@@ -400,7 +413,8 @@ static inline int mu_lobby_view_decode(const unsigned char* b, size_t n, MuLobby
         (v->my_seat >= v->seat_count && v->my_seat != MU_LOBBY_NONE) ||
         (v->host_seat >= v->seat_count && v->host_seat != MU_LOBBY_NONE) ||
         v->block_hint >= MU_LOBBY_HINT_COUNT || v->refusal_hint >= MU_LOBBY_HINT_COUNT ||
-        (v->mode & ~(MU_LOBBY_M_DOUBLES | MU_LOBBY_M_SEARCHING | MU_LOBBY_M_STAGE_SELECT | MU_LOBBY_M_LOCAL_OWNER | MU_LOBBY_M_SQUAD | MU_LOBBY_M_SQUAD_AVAILABLE | MU_LOBBY_M_RANKED)) ||
+        (v->mode & ~(MU_LOBBY_M_DOUBLES | MU_LOBBY_M_SEARCHING | MU_LOBBY_M_STAGE_SELECT | MU_LOBBY_M_LOCAL_OWNER | MU_LOBBY_M_SQUAD | MU_LOBBY_M_SQUAD_AVAILABLE | MU_LOBBY_M_RANKED | MU_LOBBY_M_MELEEVS)) ||
+        ((v->mode & MU_LOBBY_M_MELEEVS) && (v->mode & (MU_LOBBY_M_DOUBLES | MU_LOBBY_M_SQUAD))) ||
         ((v->mode & MU_LOBBY_M_RANKED) && !(v->mode & MU_LOBBY_M_DOUBLES)) ||
         ((v->mode & MU_LOBBY_M_LOCAL_OWNER) && (!(v->mode & MU_LOBBY_M_DOUBLES) || v->my_seat != 0)) ||
         ((v->mode & MU_LOBBY_M_STAGE_SELECT) && (v->mode & MU_LOBBY_M_DOUBLES)) ||

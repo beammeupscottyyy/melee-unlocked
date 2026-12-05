@@ -726,6 +726,10 @@ void raise_sign_in() {
   { std::lock_guard<std::mutex> lock(g_mutex); if (!g_thread_started) return; }
   if (const HWND w = g_window.load()) PostMessageW(w, WM_RAISE, 0, 0);
 }
+void close_sign_in() {
+  { std::lock_guard<std::mutex> lock(g_mutex); if (!g_thread_started) return; }
+  if (const HWND w = g_window.load(); w && IsWindowVisible(w)) PostMessageW(w, WM_CLOSE, 0, 0);   // the window's own close
+}
 
 Reply request(const std::string& site, const std::string& method, const std::string& path, const std::string& body,
               int timeout_ms) {

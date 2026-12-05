@@ -134,7 +134,7 @@ bool hello_player(const nlohmann::json& result);
 // is signed in to the launcher, which release it searches; muRestartOlder) stay with the launcher, so its sign-in is
 // asked first every time.
 inline bool to_launcher_bridge(const std::string& type, bool channel_up, bool app_sign_in = false) {
-  if (!channel_up || type == "hello" || type == "muRestartOlder" || type == "muResolve") return true;   // muResolve: the launcher's names
+  if (!channel_up || type == "hello" || type == "muRestartOlder" || type == "muResolve" || type == "muLobbyView") return true;   // the launcher's names and lobby
   static const char* const kMatch[] = {"mpCode", "mpTicket", "mpRank", "mpFriend", "mpRoom"};
   for (const char* t : kMatch)
     if (type == t) return !app_sign_in;

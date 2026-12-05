@@ -41,6 +41,8 @@ bool sign_in(void* owner, const std::string& site, const std::string& signed_in_
              const std::string& test_script = {}, const std::wstring& title = L"Sign in to YouGame");
 // The open sign-in window comes to the front (posted; never waits on the view's thread).
 void raise_sign_in();
+// The open sign-in window closes, as the player closing it does (posted; nothing happens when none is open).
+void close_sign_in();
 // One request from a page of `site` (same origin, with the page's session). Blocking, any thread.
 Reply request(const std::string& site, const std::string& method, const std::string& path, const std::string& body,
               int timeout_ms = 20000);
@@ -59,6 +61,7 @@ inline bool sign_in(void*, const std::string&, const std::string&, std::string* 
   return false;
 }
 inline void raise_sign_in() {}
+inline void close_sign_in() {}
 inline Reply request(const std::string&, const std::string&, const std::string&, const std::string&, int = 20000) { return {}; }
 inline void close() {}
 inline void sign_out() {}

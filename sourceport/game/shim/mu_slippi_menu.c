@@ -54,6 +54,10 @@
 /* Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026) */
 #include "mu_squad.h"
 #endif
+#if MU_MELEEVS
+#include "../meleevs/mu_meleevs.h"
+#include <melee/mod/tag_assist.h>
+#endif
 #include "mu_tourney.h"
 #include "mu_online_pages.h"
 #include <mu_ranked.h>
@@ -139,6 +143,13 @@ static const char* lobby_row_words(int option);
 static HSD_Text* lobby_desc_text;
 static void lobby_desc_free(void);
 static void lobby_desc_frame(MainMenuData* data, int row);
+/* The lobby beta's YouGame page (mu_yg_panel.inc, included at the end of this file). */
+static void yg_beta_frame(MainMenuData* data, int idle);
+static int yg_beta_think(u32 buttons);
+static float yg_row_sy[8];   /* each row's centre on screen (mu_slippi_menu_rows), for the mouse */
+static int yg_row_n;
+static u32 yg_mouse_buttons(void);
+static const char* yg_beta_line(int row);
 static int lobby_view_op(unsigned char op, MuLobbyView* out);
 static void lobby_drop_for_other_mode(int act);
 static int agent_copy, local_peer, agent_lock_logged; /* FA bits 3/4; menu-entry log latch */
@@ -1236,7 +1247,9 @@ void mu_slippi_online_menu_think(HSD_GObj* gp)
         input[port][2] = gm_801A36C0((u8) port);
     }
     buttons = mn_80229624(4);
+    buttons |= yg_mouse_buttons();   /* the mouse on YouGame's page (Beta): its hover, clicks and wheel */
     if (lobby_test_press()) buttons = MenuInput_XButton;   /* X on Friends opens the Lobbies page */
+    if (yg_beta_think(buttons)) return;
     if (lobby_think(gp, buttons)) return;
     if (yg_wait_slot >= 0) {
         /* A YouGame row was picked before YouGame was connected: look again about once a second and
@@ -1763,6 +1776,9 @@ void mu_slippi_splash_init(void)
     }
     if (gmSquad_OnlineChosen() || gmSquad_LobbyChosen()) gmSquad_OnlineSetup(&gmVsMelee_GetVsData()->start);
 #endif
+#if MU_MELEEVS
+    mu_meleevs_online_start(&gmVsMelee_GetVsData()->start);
+#endif
 }
 
 #if MU_SQUAD
@@ -1803,6 +1819,10 @@ static struct {
     int partner_want;     /* Doubles: the partner door's tab, MU_LOBBY_WANT_* (this machine's own; FIND each home) */
     int partner_pro;      /* Doubles, the tab on Pro AI: which pro (mu_lobby_pros) */
     u16 join_held[4];     /* Doubles: each other controller's A/START last read, for the first press that joins */
+    int menu_door;        /* KP2: the door whose menu is open, plus 1 (0: none) */
+    int menu_row;         /* 0 Message, 1 Promote, 2 Kick */
+    u16 menu_held;        /* the buttons down when it opened or last read (a press is a new one) */
+    int menu_stick;       /* the stick's last direction (-1 down, 1 up, 0 middle) */
     int cancel_held;      /* Doubles: B was down on the last pad read while the home searched */
     int cancel_mask;      /* Doubles: the B that cancelled the search is kept from the select until let go */
     GameRules rules;      /* the player's own rules, back when the lobby closes */
@@ -1909,6 +1929,7 @@ int mu_lobby_watch_pads(PADStatus* status)
  * select is locked: this pad goes still too, and a B press cancels the search (Rooms refuses it with
  * match_active once the match is placed; the hint says so). That B stays off the select until it is let go,
  * so the press that cancelled the search never also takes back this player's pick. */
+static void mu_lobby_menu_think(PADStatus* mine);   /* below: the door menu (KP2) */
 void mu_lobby_pads(PADStatus* status)
 {
     PADStatus mine, partner;
@@ -2012,12 +2033,71 @@ void mu_lobby_pads(PADStatus* status)
         if (lobby.cancel_mask) mine.button &= (u16) ~PAD_BUTTON_B;   /* the cancel's B, still down */
     }
     if (lobby.curtain) memset(&mine, 0, sizeof mine);   /* nothing to act on while it is hidden */
+    if (lobby.menu_door) mu_lobby_menu_think(&mine);
     if (lobby.view_ok && mu_lobby_local_owned(&lobby.view)) status[1] = partner;
     {
         PADStatus* pad = seat < 4 ? &status[seat] : &lobby.extra[seat - 4];   /* a six-seat room's door 5 or 6 */
         *pad = mine;
         pad->err = 0;
     }
+}
+
+/* The owner's pick KP2: a menu on another person's door (X on it): Message, and for the host Promote and Kick. */
+static void mu_lobby_menu_send(void)
+{
+    unsigned char m[3] = { MU_LOBBY_OP_DOOR_MENU, lobby.menu_door ? (unsigned char) (lobby.menu_door - 1) : MU_LOBBY_NONE,
+                           (unsigned char) lobby.menu_row };
+    mu_lobby_send(m, sizeof m);
+}
+int mu_lobby_menu_door(void) { return lobby.menu_door - 1; }
+/* The launcher's "Beta: new lobby system" is on (the room's view says so): the select draws the beta's pieces. */
+int mu_lobby_beta(void) { return lobby.view_ok && (lobby.view.flags & MU_LOBBY_F_BETA) != 0; }
+void mu_lobby_menu_open(int door, u16 held)
+{
+    if (door < 0 || door >= MU_LOBBY_SEATS) return;
+    lobby.menu_door = door + 1; lobby.menu_row = 0; lobby.menu_held = held; lobby.menu_stick = 0;
+    OSReport("friends lobby: door %d's menu\n", door + 1);
+    mu_lobby_menu_send();
+}
+static void mu_lobby_menu_close(void)
+{
+    if (!lobby.menu_door) return;
+    lobby.menu_door = 0;
+    mu_lobby_menu_send();
+}
+/* Each frame while it is open: this player's pad drives it and reaches the select still. */
+static void mu_lobby_menu_think(PADStatus* mine)
+{
+    const int door = lobby.menu_door - 1;
+    const int host = lobby.view_ok && (lobby.view.flags & MU_LOBBY_F_HOST) != 0;
+    const int rows = host ? 3 : 1;
+    const u16 now = mine->err == 0 ? mine->button : 0, press = (u16) (now & ~lobby.menu_held);
+    const int stick = mine->stickY > 40 ? 1 : mine->stickY < -40 ? -1 : 0;
+    int move = 0;
+    lobby.menu_held = now;
+    if (!lobby.view_ok || door >= lobby.view.seat_count || lobby.view.seats[door].kind != MU_LOBBY_KIND_HUMAN ||
+        (lobby.view.flags & MU_LOBBY_F_STARTED)) { mu_lobby_menu_close(); return; }
+    if ((press & PAD_BUTTON_UP) || (stick == 1 && lobby.menu_stick != 1)) move = -1;
+    if ((press & PAD_BUTTON_DOWN) || (stick == -1 && lobby.menu_stick != -1)) move = 1;
+    lobby.menu_stick = stick;
+    if (move) {
+        const int row = lobby.menu_row + move;
+        if (row >= 0 && row < rows) { lobby.menu_row = row; sfxMove(); mu_lobby_menu_send(); }
+    }
+    if (press & (PAD_BUTTON_B | PAD_BUTTON_X)) { sfxBack(); mu_lobby_menu_close(); }
+    else if (press & PAD_BUTTON_A) {
+        if (lobby.menu_row == 2) {
+            const unsigned char kick[2] = { MU_LOBBY_OP_KICK, (unsigned char) door };
+            if (mu_lobby_send(kick, sizeof kick)) sfxForward(); else lbAudioAx_80024030(3);
+            mu_lobby_menu_close();
+        } else if (lobby.menu_row == 1) {
+            lbAudioAx_80024030(3);   /* giving host needs YouGame's room to support it (asked) */
+        } else {
+            sfxForward();   /* Message: the chat opens on Y or Enter, its line goes to the room */
+            mu_lobby_menu_close();
+        }
+    }
+    memset(mine, 0, sizeof *mine);   /* the hand stays where it is */
 }
 
 /* Pads 5 and 6 on the lobby's select (mu_triples_pads): a six-seat room's doors 5 and 6, as mu_lobby_pads
@@ -2452,9 +2532,20 @@ static void vs_decide(GameModeState* state)
     ssize_t i;
 
     /* gmvsmode.c onExitVs */
+#if MU_MELEEVS
+    TagAssist_RevertControlRolesForMatchEnd();
+#endif
     gmVsMelee_ExitVs(state, gmVsMode_State_Results, gmVsMode_State_SuddenDeath);
     mei = gm_GetGameModeStateExitData(state);
     for (i = 0; i < GM_MAX_PLAYERS; i++) {
+#if MU_MELEEVS
+        {
+            Gm_PKind original_pkind = TagAssist_GetOriginalPkindForMatchEnd((int) i);
+            if (original_pkind != Gm_PKind_NA) {
+                mei->match_end.player_standings[i].pkind = original_pkind;
+            }
+        }
+#endif
         if (mei->match_end.player_standings[i].pkind != Gm_PKind_NA) {
             gm_80162A98(mei->match_end.player_standings[i].x20);
             gm_RecordSelfDestructs(mei->match_end.player_standings[i].self_destructs);
@@ -2462,6 +2553,10 @@ static void vs_decide(GameModeState* state)
         }
     }
 
+#if MU_MELEEVS
+    TagAssist_OnReset();
+    mu_meleevs_online_clear();
+#endif
     mu_slippi_load_match_state(NULL);
     local = last_match.local_index & 3;
     slp.game_local_index = (u8) local;   /* StaticData: read by the Party results screen */
@@ -2858,6 +2953,14 @@ void mu_slippi_menu_rows(struct HSD_JObj** rows, int count, void* cobj_ptr)
     Vec3 turned, neutral;
     int i;
     soon_offsets_ok = 0;
+    yg_row_n = 0;
+    for (i = 0; cobj != NULL && i < count && i < 8 && rows[i] != NULL; ++i) {
+        Vec3 world, at;
+        lb_8000B1CC(rows[i], NULL, &world);
+        lbVector_WorldToScreen(cobj, &world, &at, 0);
+        yg_row_sy[i] = at.y;
+        yg_row_n = i + 1;
+    }
     if (!yougame_soon() || split_page != 0 || cobj == NULL || count < 3 || !mu_menu_camera_neutral_eye(eye)) {
         return;
     }
@@ -2889,3 +2992,4 @@ void mu_slippi_menu_rows(struct HSD_JObj** rows, int count, void* cobj_ptr)
 }
 #include "mu_online_pages.inc"
 #include "mu_lobby_page.inc"
+#include "mu_yg_panel.inc"

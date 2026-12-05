@@ -1,0 +1,816 @@
+diff --git a/src/melee/ft/fighter.c b/src/melee/ft/fighter.c
+index 87437537f..f8af2f7d7 100644
+--- a/src/melee/ft/fighter.c
++++ b/src/melee/ft/fighter.c
+@@ -43,6 +43,9 @@
+ #include "ftlib.h"
+ #include "ftmetal.h"
+ #include "ftparts.h"
++#if MU_MELEEVS  /* MeleeVS */
++#include <melee/mod/tag_assist.h>
++#endif
+ #include "kinds/ftCommon/ftCo_09F4.h"
+ #include "kinds/ftCommon/ftCo_0A01.h"
+ #include "kinds/ftCommon/ftCo_0C35.h"
+@@ -2104,6 +2107,15 @@ void Fighter_procInput(Fighter_GObj* gobj)
+ #endif
+                 tempf1 = HSD_PadGameStatus[fp->pad_port].nml_analogR;
+                 tempf0 = HSD_PadGameStatus[fp->pad_port].nml_analogL;
++#if MU_MELEEVS  /* MeleeVS */
++                /* An L or R claimed as the Tag Bind must not also shield: drop its analog value
++                 * here, the last place L and R are still apart before the merge below. */
++                if (TagAssist_ExtraBindMask(fp->pad_port) & HSD_PAD_L) {
++                    tempf0 = 0.0f;
++                } else if (TagAssist_ExtraBindMask(fp->pad_port) & HSD_PAD_R) {
++                    tempf1 = 0.0f;
++                }
++#endif
+ 
+                 fp->input.triggers[0] = (tempf0 > tempf1) ? tempf0 : tempf1;
+             }
+@@ -2155,6 +2167,12 @@ void Fighter_procInput(Fighter_GObj* gobj)
+             } else {
+                 fp->input.held_buttons[0] =
+                     HSD_PadGameStatus[fp->pad_port].button;
++#if MU_MELEEVS  /* MeleeVS */
++                /* A Tag Bind on X/Y/L/R stops also jumping or shielding: jump and shield are read
++                 * in many places, so the button is masked once here, upstream of all of them. */
++                fp->input.held_buttons[0] &=
++                    ~(TagAssist_ExtraBindMask(fp->pad_port) & (HSD_PAD_XY | HSD_PAD_L | HSD_PAD_R));
++#endif
+             }
+ 
+             if (gm_8016B0FC()) {
+@@ -2192,6 +2210,9 @@ void Fighter_procInput(Fighter_GObj* gobj)
+             mu_controls_pad(fp);
+ #endif
+             Fighter_procInput_Inner1(fp);
++#if MU_MELEEVS  /* MeleeVS: assist calls, tags and the benched fighter's neutral input */
++            TagAssist_OnFighterInputFrame(gobj);
++#endif
+ 
+             // Fighter_ClampSpecificValue
+             fp->active_duration.lstick.x++;
+diff --git a/src/melee/gm/gmscene.c b/src/melee/gm/gmscene.c
+index edc59ef3e..36717c46c 100644
+--- a/src/melee/gm/gmscene.c
++++ b/src/melee/gm/gmscene.c
+@@ -18,6 +18,9 @@
+ #include <melee/lb/lbaudio_ax.h>
+ #include <melee/lb/lbcardgame.h>
+ #include <melee/lb/lbheap.h>
++#if MU_MELEEVS  /* MeleeVS */
++#include <melee/mod/tag_assist.h>
++#endif
+ #include <sysdolphin/baselib/class.h>
+ #include <sysdolphin/baselib/controller.h>
+ #include <sysdolphin/baselib/gobjproc.h>
+@@ -349,6 +352,9 @@ void gm_801A4D34(void (*on_frame)(void), UNUSED GameSceneInfo* info)
+ 
+         if (HSD_PadGetResetSwitch()) {
+             gmMainLib_8046B0F0.resetting = true;
++#if MU_MELEEVS  /* MeleeVS: a reset frees the GObj pools, so drop the cached fighter pointers now */
++            TagAssist_OnReset();
++#endif
+             break;
+         }
+ 
+@@ -436,6 +442,9 @@ void gm_801A4D34(void (*on_frame)(void), UNUSED GameSceneInfo* info)
+                 temp_r25->unk_10.pre_gobj_proc();
+             }
+             HSD_GObj_RunProcs();
++#if MU_MELEEVS  /* MeleeVS: once per sim frame, every scene */
++            TagAssist_Tick();
++#endif
+             if (temp_r25->unk_0 != -2) {
+                 temp_r25->unk_0++;
+             }
+diff --git a/src/melee/gm/gmvsmode.c b/src/melee/gm/gmvsmode.c
+index 51373610c..4ca52be5d 100644
+--- a/src/melee/gm/gmvsmode.c
++++ b/src/melee/gm/gmvsmode.c
+@@ -12,6 +12,12 @@
+ #include <melee/if/if_2FD9.h>
+ #include <melee/lb/types.h>
+ #include <melee/mn/types.h>
++#if MU_MELEEVS  /* MeleeVS */
++#include <melee/mod/tag_assist.h>
++void mu_meleevs_enter_vs(StartMeleeData* start); /* meleevs/mu_meleevs.c */
++void mu_meleevs_enter_css(void);
++void mu_meleevs_exit_css(int back_to_menu);
++#endif
+ 
+ /* 1B13B8 */ static void onEnterDebugVs(GameModeState*);
+ /* 1B14A0 */ static void onEnterCss(GameModeState*);
+@@ -195,6 +201,9 @@ void onEnterDebugVs(GameModeState* state)
+ 
+ void onEnterCss(GameModeState* state)
+ {
++#if MU_MELEEVS  /* MeleeVS: Tag Battle is decided before the CSS builds its doors */
++    mu_meleevs_enter_css();
++#endif
+ #ifdef MU_NATIVE
+     mu_te_css_rules(gmVsMelee_GetVsData()->start.rules.is_teams);
+ #endif
+@@ -203,6 +212,10 @@ void onEnterCss(GameModeState* state)
+ 
+ void onExitCss(GameModeState* state)
+ {
++#if MU_MELEEVS  /* MeleeVS */
++    mu_meleevs_exit_css(((CSSData*) gm_GetGameModeStateExitData(state))->pending_scene_change ==
++                        CSSPendingSceneChange_2);
++#endif
+     gmVsMelee_ExitCss(state, gmVsMelee_GetVsData());
+ #ifdef MU_NATIVE
+     /* A Volleyball session (an m-ex disc's added menu, shim/mu_mex_menu.c): no stage select, the
+@@ -231,6 +244,9 @@ void onExitSss(GameModeState* state)
+ void onEnterVs(GameModeState* state)
+ {
+     gmVsMelee_EnterVs(state, gmVsMelee_GetVsData(), NULL, NULL);
++#if MU_MELEEVS  /* MeleeVS */
++    mu_meleevs_enter_vs(gm_GetGameModeStateEnterData(state));
++#endif
+ #ifdef MU_NATIVE
+     /* A Volleyball session: scVb.dat's match prep (shim/mu_mex_menu.c). */
+     if (mu_mex_volleyball() >= 0) {
+@@ -244,10 +260,21 @@ void onExitVs(GameModeState* state)
+     MatchExitInfo* mei;
+     ssize_t i;
+ 
++#if MU_MELEEVS  /* MeleeVS */
++    /* Undo tagging's human/CPU control swaps before the results screen keys off them; left
++     * swapped, its wait-for-Start gate soft-locks. */
++    TagAssist_RevertControlRolesForMatchEnd();
++#endif
+     gmVsMelee_ExitVs(state, gmVsMode_State_Results,
+                      gmVsMode_State_SuddenDeath);
+     mei = gm_GetGameModeStateExitData(state);
+     for (i = 0; i < GM_MAX_PLAYERS; i++) {
++#if MU_MELEEVS  /* MeleeVS: standings were snapshotted while swapped, so patch them back */
++        Gm_PKind original_pkind = TagAssist_GetOriginalPkindForMatchEnd((int) i);
++        if (original_pkind != Gm_PKind_NA) {
++            mei->match_end.player_standings[i].pkind = original_pkind;
++        }
++#endif
+         if (mei->match_end.player_standings[i].pkind != Gm_PKind_NA) {
+             gm_80162A98(mei->match_end.player_standings[i].x20);
+             gm_RecordSelfDestructs(
+@@ -255,6 +282,9 @@ void onExitVs(GameModeState* state)
+             gm_80162A4C(mei->match_end.player_standings[i].x44);
+         }
+     }
++#if MU_MELEEVS  /* MeleeVS: this match's fighter pointers die with the scene */
++    TagAssist_OnReset();
++#endif
+ }
+ 
+ void onEnterSuddenDeath(GameModeState* state)
+diff --git a/src/melee/if/ifall.c b/src/melee/if/ifall.c
+index 08287dc74..e3357761a 100644
+--- a/src/melee/if/ifall.c
++++ b/src/melee/if/ifall.c
+@@ -21,6 +21,9 @@
+ #include <sysdolphin/baselib/gobjplink.h>
+ #include <sysdolphin/baselib/jobj.h>
+ #include <sysdolphin/baselib/lobj.h>
++#if MU_MELEEVS  /* MeleeVS */
++#include "mu_meleevs_hud.h"
++#endif
+ 
+ static struct ifAll_804A0FD8_t {
+     /* 0x00 */ HSD_GObj* gobj;
+@@ -246,6 +249,9 @@ void ifAll_802F390C(void)
+     un_802FD4C8();
+     un_802FF1B4();
+     un_802FF498();
++#if MU_MELEEVS  /* MeleeVS: "Assist Ready" / "Share Stock?" under the HUD percents */
++    mvs_ready_hud_create();
++#endif
+ }
+ 
+ void ifAll_802F3A64(void)
+@@ -276,6 +282,9 @@ void ifAll_802F3A64(void)
+     un_802FE390();
+     un_802FF190();
+     un_802FF4FC();
++#if MU_MELEEVS  /* MeleeVS */
++    mvs_ready_hud_free();
++#endif
+ }
+ 
+ #ifdef MU_NATIVE
+diff --git a/src/melee/if/ifnametag.c b/src/melee/if/ifnametag.c
+index 539b1e651..cbd2b1dbe 100644
+--- a/src/melee/if/ifnametag.c
++++ b/src/melee/if/ifnametag.c
+@@ -26,6 +26,9 @@
+ #include <sysdolphin/baselib/memory.h>
+ #include <sysdolphin/baselib/sislib.h>
+ #include <sysdolphin/baselib/wobj.h>
++#if MU_MELEEVS  /* MeleeVS */
++#include "mu_meleevs_hud.h"
++#endif
+ 
+ /// .data
+ /// IfAll.dat::ScInfPnm_scene_models
+@@ -164,6 +167,9 @@ static inline float getNameTagFrame(int slot)
+ 
+ static void NameTag_RenderCallback(HSD_GObj* gobj, intptr_t pass)
+ {
++#if MU_MELEEVS  /* MeleeVS: the Tag Battle label's backing bar and arrow */
++    mvs_nametag_render(*(u8*) HSD_GObjGetUserData(gobj), gobj->hsd_obj, (int) pass);
++#endif
+     HSD_GObj_JObjCallback(gobj, pass);
+ }
+ 
+@@ -173,8 +179,12 @@ void fn_802FCAC4(HSD_GObj* gobj, intptr_t pass)
+         int i;
+         for (i = 0; i < Gm_Player_NumMax; i++) {
+             int do_it;
+-            if (Player_GetPlayerSlotType(i) != Gm_PKind_Human ||
+-                Player_GetNametagSlotID(i) == 0x78)
++            if ((Player_GetPlayerSlotType(i) != Gm_PKind_Human ||
++                 Player_GetNametagSlotID(i) == 0x78)
++#if MU_MELEEVS  /* MeleeVS: Tag Battle ports always have a text entry */
++                && !mvs_nametag_has(i)
++#endif
++            )
+             {
+                 do_it = false;
+             } else {
+@@ -220,6 +230,11 @@ static float mu_pro_tag_shift(int slot);   /* below: the name moves left for the
+ #endif
+ static inline bool has_nametag(int slot)
+ {
++#if MU_MELEEVS  /* MeleeVS: any Tag Battle port can become point, so all four get one */
++    if (mvs_nametag_has(slot)) {
++        return true;
++    }
++#endif
+ #ifdef MU_NATIVE
+     if (mu_pro_tag_text(slot) != NULL) {
+         return true;
+@@ -271,6 +286,9 @@ void fn_802FCC44(HSD_GObj* gobj)
+     PAD_STACK(8);
+ #ifdef MU_NATIVE
+     mu_triples_marker(*slot, jobj);   /* Triples: P5/P6, once the match timer is up */
++#endif
++#if MU_MELEEVS  /* MeleeVS: badge timer and the tag's text */
++    mvs_nametag_think(*slot, un_804D6D78, un_804A1EF8[*slot]);
+ #endif
+     if (Player_GetPlayerSlotType(*slot) != Gm_PKind_NA &&
+         Player_GetPlayerState(*slot) && Player_GetStocks(*slot) &&
+@@ -281,6 +299,9 @@ void fn_802FCC44(HSD_GObj* gobj)
+          || mu_player_tags_always()
+          /* A player tag code's name ("Force Nametag for Local Player"): always shown, as the code does */
+          || mu_code_tag(*slot) == 1
++#endif
++#if MU_MELEEVS  /* MeleeVS */
++         || mvs_nametag_should_show(*slot)
+ #endif
+         )
+ #ifdef MU_NATIVE
+@@ -291,7 +312,16 @@ void fn_802FCC44(HSD_GObj* gobj)
+     )
+     {
+         HSD_JObjClearFlags(HSD_JObjGetChild(jobj), JOBJ_HIDDEN);
++#if MU_MELEEVS  /* MeleeVS: the stock plate gives way to the Tag Battle bar */
++        mvs_nametag_set_bar(*slot, true);
++        if (mvs_nametag_has(*slot)) {
++            HSD_JObjSetFlags(HSD_JObjGetChild(jobj), JOBJ_HIDDEN);
++        }
++#endif
+     } else {
++#if MU_MELEEVS  /* MeleeVS */
++        mvs_nametag_set_bar(*slot, false);
++#endif
+         HSD_JObjSetFlags(HSD_JObjGetChild(jobj), JOBJ_HIDDEN);
+         if (has_nametag(*slot)) {
+             HSD_SisLib_803A746C(un_804D6D78, un_804A1EF8[*slot], -5000.0f,
+@@ -321,6 +351,11 @@ void fn_802FCC44(HSD_GObj* gobj)
+     HSD_JObjSetTranslateX(jobj, vec2.x);
+     HSD_JObjSetTranslateY(jobj, -vec2.y);
+     if (has_nametag(*slot)) {
++#if MU_MELEEVS  /* MeleeVS: a Tag Battle tag only shows while it has something to say */
++        if (mvs_nametag_has(*slot) && !mvs_nametag_should_show(*slot)) {
++            HSD_SisLib_803A746C(un_804D6D78, un_804A1EF8[*slot], -5000.0f, 0.0f);
++        } else
++#endif
+ #ifdef MU_NATIVE
+         HSD_SisLib_803A746C(un_804D6D78, un_804A1EF8[*slot], vec2.x - mu_pro_tag_shift(*slot),
+                             vec2.y - 56.0f);
+@@ -419,6 +454,15 @@ void* mu_nametag_gobj(int slot)
+ #define MU_TAG_TEXT(slot) GetNameText(Player_GetNametagSlotID(slot))
+ #define NAMETAG_TEXT_FIT_SLOT(slot) NAMETAG_TEXT_SCALE_X
+ #endif
++#if MU_MELEEVS  /* MeleeVS: Tag Battle's own tag text, a little smaller */
++#define MVS_TAG_TEXT(slot) (mvs_nametag_text(slot) != NULL ? (char*) mvs_nametag_text(slot) : MU_TAG_TEXT(slot))
++#define MVS_TEXT_SCALE_X(slot) (mvs_nametag_has(slot) ? NAMETAG_TEXT_SCALE_X * mvs_nametag_scale(slot) : NAMETAG_TEXT_FIT_SLOT(slot))
++#define MVS_TEXT_SCALE_Y(slot) (0.55f * mvs_nametag_scale(slot))
++#else
++#define MVS_TAG_TEXT(slot) MU_TAG_TEXT(slot)
++#define MVS_TEXT_SCALE_X(slot) NAMETAG_TEXT_FIT_SLOT(slot)
++#define MVS_TEXT_SCALE_Y(slot) 0.55f
++#endif
+ 
+ void NameTag_Create(int slot)
+ {
+@@ -443,9 +487,9 @@ void NameTag_Create(int slot)
+                 if (mu_pro_tag_port_plate(slot)) f = (float) ((slot % 4) + 20);
+ #endif
+                 un_804A1EF8[slot] = HSD_SisLib_803A6B98(
+-                    un_804D6D78, -5000.0f, 0.0f, MU_TAG_TEXT(slot));
++                    un_804D6D78, -5000.0f, 0.0f, MVS_TAG_TEXT(slot));
+                 HSD_SisLib_803A7548(un_804D6D78, un_804A1EF8[slot],
+-                                    NAMETAG_TEXT_FIT_SLOT(slot), 0.55f);
++                                    MVS_TEXT_SCALE_X(slot), MVS_TEXT_SCALE_Y(slot));
+             }
+             HSD_JObjReqAnimAll(jobj, f);
+         }
+@@ -559,9 +603,9 @@ void un_802FD28C(int slot)
+ #endif
+         HSD_SisLib_803A75E0(un_804D6D78, un_804A1EF8[slot]);
+         un_804A1EF8[slot] =
+-            HSD_SisLib_803A6B98(un_804D6D78, -5000.0f, 0.0f, MU_TAG_TEXT(slot));
++            HSD_SisLib_803A6B98(un_804D6D78, -5000.0f, 0.0f, MVS_TAG_TEXT(slot));
+         HSD_SisLib_803A7548(un_804D6D78, un_804A1EF8[slot],
+-                            NAMETAG_TEXT_FIT_SLOT(slot), 0.55f);
++                            MVS_TEXT_SCALE_X(slot), MVS_TEXT_SCALE_Y(slot));
+     }
+     HSD_JObjReqAnimAll(jobj, f);
+     HSD_JObjAnimAll(jobj);
+@@ -650,6 +694,9 @@ void un_802FD4C8(void)
+     }
+     un_804D6D68 = NULL;
+     un_804D6D6C = 0;
++#if MU_MELEEVS  /* MeleeVS */
++    mvs_nametag_reset();
++#endif
+     memzero(un_804D6D70, i = sizeof(un_804D6D70));
+     un_804D6D68 = (gobj = un_802FD4C8_inline(15));
+     cobj = lb_80013B14((HSD_CameraDescPerspective*) (&nametag_CObjDesc));
+diff --git a/src/melee/mn/forward.h b/src/melee/mn/forward.h
+index 80760d846..ef91db081 100644
+--- a/src/melee/mn/forward.h
++++ b/src/melee/mn/forward.h
+@@ -164,6 +164,7 @@ typedef enum VsMenuSelection {
+     SEL_VS_SPECIAL = 2,
+     SEL_VS_RULES = 3,
+     SEL_VS_NAME = 4,
++    SEL_VS_MELEEVS = 5, /* MeleeVS (MU_MELEEVS): a sixth row, hand-added */
+ } VsMenuSelection;
+ 
+ typedef enum SpecialVsMenuSelection {
+diff --git a/src/melee/mn/mncharsel.c b/src/melee/mn/mncharsel.c
+index 72953a928..2f2fa85bc 100644
+--- a/src/melee/mn/mncharsel.c
++++ b/src/melee/mn/mncharsel.c
+@@ -175,6 +175,18 @@ s8 mnCharSel_804D6CF9;   /* Melee Maker reads it (sourceport/game/maker) */
+ static s8 mnCharSel_804D6CF9;
+ #endif
+ 
++#if MU_MELEEVS  /* MeleeVS */
++#include <melee/mod/tag_assist.h>
++/* Latched at CSS entry from TagAssist_ConsumeAutoPopulate: the first CSS after Tag Battle was
++ * turned on opens all four doors as a 2v2 and locks the teams hotspot. */
++static bool sTagAutoPopulate = false;
++/* The "Melee"/"VS" title and per-door "POINT" labels; reset at every CSS entry because the
++ * previous scene freed them. */
++static HSD_Text* sMeleeVsTitle;
++static HSD_Text* sMeleeVsTitleVs;
++static HSD_Text* sPointLabel[4];
++#endif
++
+ /// Can't be enum bc float, but reused values
+ #define ICONROWHT_TOP_TOP 20.0F
+ #define ICONROWHT_MID_TOP 13.0F
+@@ -1959,6 +1971,12 @@ void mnCharSel_8025EE8C(u8 idx)
+         }
+         return;
+     }
++#if MU_MELEEVS  /* MeleeVS: its own title replaces the mode banner */
++    if (TagAssist_IsTagBattleOn()) {
++        lb_80011E24(mnCharSel_804D6CC0, &spC, 36, -1);
++        HSD_JObjSetFlagsAll(spC, JOBJ_HIDDEN);
++    } else
++#endif
+     if (mnCharSel_804D6CB0->vs.start.rules.is_teams) {
+         mode_frame = mnCharSel_803F0A48.mode_info[idx].mode_teams_frame;
+         cc0 = mnCharSel_804D6CC0;
+@@ -3045,6 +3063,15 @@ static inline void updateGrabbedSlider(struct CSSCursorData* cursor,
+     }
+ }
+ 
++#if MU_MELEEVS  /* MeleeVS: the cursor anywhere over a door's card */
++static inline bool cursorOverDoor(struct CSSCursorData* cursor, CSSDoor* dp)
++{
++    f32 cx = cursor->xC;
++    f32 cy = cursor->x10;
++    return cx > dp->togglebtn_left && cx < dp->teambtn_right && cy < 0.2f && cy > -20.0f;
++}
++#endif
++
+ /// Advances the door's team colour when the cursor clicks its team box.
+ static inline void cycleTeam(struct CSSCursorData* cursor, CSSDoor* dp, s32 di)
+ {
+@@ -3053,6 +3080,11 @@ static inline void cycleTeam(struct CSSCursorData* cursor, CSSDoor* dp, s32 di)
+         f32 cy5 = cursor->x10;
+         if (cy5 < -0.9999999046325683 && cy5 > -5.800000095367432) {
+             cursor->x10 = -3.4f;
++#if MU_MELEEVS  /* MeleeVS: Green has no partner slot in a 2v2 */
++            if (TagAssist_IsTagBattleOn()) {
++                dp->team = (u8) ((dp->team + 1) % 2);
++            } else
++#endif
+             dp->team = (u8) ((dp->team + 1) % 3);
+             mnCharSel_804D6CB0->vs.start.players[di].team = dp->team;
+             mnCharSel_8025DB34((u8) di);
+@@ -3709,7 +3741,11 @@ void mnCharSel_CursorThink(HSD_GObj* gobj)
+                     case VS_LIGHTNING:
+                     case VS_SLOWMO:
+                         cursor->x8 = 1;
++#if MU_MELEEVS  /* MeleeVS: the preset 2v2 can't flip back to free-for-all */
++                        if ((trigger & HSD_PAD_A) && !sTagAutoPopulate) {
++#else
+                         if (trigger & HSD_PAD_A) {
++#endif
+ #ifdef MU_NATIVE
+                             if (mu_friends4_cycle_mode()) break;   /* the lobby owns its mode cycle */
+ #endif
+@@ -3818,6 +3854,16 @@ void mnCharSel_CursorThink(HSD_GObj* gobj)
+                                             /* Doubles: the partner door's tab is the partner choice
+                                              * (mu_friends4_css.inc); vanilla never flips it there. */
+                                             if (mu_friends4_partner_cycle((u8) door)) break;
++#endif
++#if MU_MELEEVS  /* MeleeVS: Tag Battle always has four players */
++                                            if (TagAssist_IsTagBattleOn()) {
++                                                CSSDoor* tdp = &mnCharSel_803F0DFC.doors[door];
++                                                if (tdp->p_kind == 0 || tdp->p_kind == 3) {
++                                                    tdp->p_kind = 1;
++                                                } else if (HSD_PadCopyStatus[(u8) door].err == 0) {
++                                                    tdp->p_kind = 0;
++                                                }
++                                            } else
+ #endif
+                                             {
+                                                 u8 new_kind;
+@@ -4005,7 +4051,11 @@ void mnCharSel_CursorThink(HSD_GObj* gobj)
+                             if ((cursor->x4 != 3 ||
+                                  mnCharSel_804D6CB0->match_type != 1) &&
+                                 mnCharSel_803F0DFC.doors[cursor->x4].p_kind ==
+-                                    0)
++                                    0
++#if MU_MELEEVS  /* MeleeVS */
++                                && !TagAssist_IsTagBattleOn()
++#endif
++                            )
+                             {
+                                 if (mnCharSel_804D6CF5 == 1) {
+                                     lb_80011E24(
+@@ -4214,6 +4264,20 @@ void mnCharSel_CursorThink(HSD_GObj* gobj)
+                         }
+                     }
+                 }
++#if MU_MELEEVS  /* MeleeVS: Z over a door claims point for its team (sibling of the A/B chain) */
++                if (TagAssist_IsTagBattleOn() && (trigger & HSD_PAD_Z)) {
++                    for (door = 0; door < (s32) mnCharSel_804D6CF5; door++) {
++                        CSSDoor* zdp = &mnCharSel_803F0DFC.doors[door];
++                        if (zdp->p_kind == 3 || zdp->team >= 2) {
++                            continue;
++                        }
++                        if (cursorOverDoor(cursor, zdp)) {
++                            TagAssist_SetExplicitPoint(zdp->team, door);
++                            sfxMove();
++                        }
++                    }
++                }
++#endif
+                 }
+             }
+             goto update_display;
+@@ -4499,6 +4563,38 @@ void fn_80262F44(HSD_GObj* gobj)
+     int valid_count = 0;
+     PAD_STACK(0x8);
+ 
++#if MU_MELEEVS  /* MeleeVS */
++    if (TagAssist_IsTagBattleOn()) {
++        static const GXColor red_team = { 220, 0, 0, 255 };
++        static const GXColor blue_team = { 20, 80, 160, 255 };
++        for (i = 0; i < (s32) mnCharSel_804D6CF5; i++) {
++            HSD_JObj* team_jobj;
++            bool is_point;
++            if (mnCharSel_803F0DFC.doors[i].p_kind == 3) {
++                continue;
++            }
++            /* The match pairs players by this mirrored Red/Blue choice. */
++            TagAssist_CssSyncPortTeam(i, mnCharSel_803F0DFC.doors[i].team);
++            is_point = TagAssist_IsPortPoint(i);
++            lb_80011E24(mnCharSel_804D6CC0, &team_jobj, mnCharSel_803F0DFC.doors[i].team_joint, -1);
++            HSD_JObjClearFlags(team_jobj, JOBJ_HIDDEN);
++            if (sPointLabel[i] != NULL) {
++                sPointLabel[i]->hidden = !is_point;
++                if (is_point) {
++                    Vec3 pos;
++                    lb_8000B1CC(team_jobj, NULL, &pos);
++                    sPointLabel[i]->pos_x = pos.x + 5.8f;
++                    sPointLabel[i]->pos_y = -pos.y + 19.2f;
++                    sPointLabel[i]->pos_z = pos.z;
++                    HSD_SisLib_803A74F0(sPointLabel[i], 0,
++                                        (GXColor*) (mnCharSel_803F0DFC.doors[i].team == 0 ? &red_team
++                                                                                          : &blue_team));
++                }
++            }
++        }
++    }
++#endif
++
+     if (mnCharSel_804D6CB0->match_type == VS_CAMERA) {
+         if (HSD_PadCopyStatus[3].err != 0) {
+             HSD_JObjClearFlagsAll(
+@@ -4537,6 +4633,46 @@ void fn_80262F44(HSD_GObj* gobj)
+         if (valid_count >= ((mu_te_general() && gmMainLib_GetGameRules()->mode != 1) ? 1 : 2)) {
+ #else
+         if (valid_count >= 2) {
++#endif
++#if MU_MELEEVS  /* MeleeVS: exactly two on Red and two on Blue, and a human+CPU team's human on point */
++            if (TagAssist_IsTagBattleOn()) {
++                int red_count = 0;
++                int blue_count = 0;
++                int colorIdx;
++                for (i = 0; i < (s32) mnCharSel_804D6CF5; i++) {
++                    if (mnCharSel_803F0DFC.doors[i].p_kind == 3) {
++                        continue;
++                    }
++                    if (mnCharSel_803F0DFC.doors[i].team == 0) {
++                        red_count++;
++                    } else if (mnCharSel_803F0DFC.doors[i].team == 1) {
++                        blue_count++;
++                    }
++                }
++                if (red_count != 2 || blue_count != 2) {
++                    goto hide;
++                }
++                /* The team's one controller follows the point; a CPU point leaves none to hand over. */
++                for (colorIdx = 0; colorIdx < 2; colorIdx++) {
++                    int humanPort = -1;
++                    int cpuPort = -1;
++                    for (i = 0; i < (s32) mnCharSel_804D6CF5; i++) {
++                        if (mnCharSel_803F0DFC.doors[i].p_kind == 3 ||
++                            mnCharSel_803F0DFC.doors[i].team != colorIdx)
++                        {
++                            continue;
++                        }
++                        if (mnCharSel_803F0DFC.doors[i].p_kind == 0) {
++                            humanPort = i;
++                        } else if (mnCharSel_803F0DFC.doors[i].p_kind == 1) {
++                            cpuPort = i;
++                        }
++                    }
++                    if (humanPort >= 0 && cpuPort >= 0 && !TagAssist_IsPortPoint(humanPort)) {
++                        goto hide;
++                    }
++                }
++            }
+ #endif
+             if (mnCharSel_804D6CB0->vs.start.rules.is_teams == 1) {
+                 for (i = 0; i < (s32) (mnCharSel_804D6CF5 - 1); i++) {
+@@ -7271,6 +7407,22 @@ icons_done:
+                 mnCharSel_804D6CB0->vs.start.players[i].slot_type;
+             mnCharSel_803F0DFC.doors[i].costume =
+                 mnCharSel_804D6CB0->vs.start.players[i].color;
++#if MU_MELEEVS  /* MeleeVS: the Tag Battle preset opens all four doors */
++            if (sTagAutoPopulate) {
++                mnCharSel_803F0DFC.doors[i].p_kind =
++                    HSD_PadMasterStatus[i].err == 0 ? Gm_PKind_Human : Gm_PKind_Cpu;
++                mnCharSel_803F0DFC.doors[i].team = (u8) (i & 1);
++                mnCharSel_804D6CB0->vs.start.players[i].team = (u8) (i & 1);
++                TagAssist_CssSyncPortTeam(i, mnCharSel_803F0DFC.doors[i].team);
++                /* Match start reads slot_type, not the door. */
++                mnCharSel_804D6CB0->vs.start.players[i].slot_type =
++                    mnCharSel_803F0DFC.doors[i].p_kind;
++            } else if (TagAssist_IsTagBattleOn()) {
++                /* back from a match: the doors keep the teams the players chose */
++                mnCharSel_803F0DFC.doors[i].team = mnCharSel_804D6CB0->vs.start.players[i].team;
++                TagAssist_CssSyncPortTeam(i, mnCharSel_803F0DFC.doors[i].team);
++            }
++#endif
+             mnCharSel_803F0DFC.doors[i].p_kind_prev = 3;
+             mnCharSel_803F0DFC.doors[i].slideranim_timer = 0;
+             mnCharSel_803F0DFC.doors[i].dooranim_timer = 0;
+@@ -7328,6 +7480,62 @@ icons_done:
+     }
+ #endif
+     mnCharSel_8025EE8C(mnCharSel_804D6CB0->match_type);
++#if MU_MELEEVS  /* MeleeVS: "Melee" purple + "VS" green where the banner was, and POINT labels */
++    if (TagAssist_IsTagBattleOn()) {
++        static const GXColor melee_purple = { 160, 60, 220, 255 };
++        static const GXColor vs_green = { 60, 200, 80, 255 };
++        lb_80011E24(mnCharSel_804D6CC0, &sp108, 36, -1);
++        lb_8000B1CC(sp108, NULL, &spEC);
++        /* Two texts: a second run at (0, 0) would overlap the first. 803A6754, not 803A5ACC,
++         * sets up alloc_data, which 803A6B98 needs. */
++        text = HSD_SisLib_803A6754(0, ctx);
++        sMeleeVsTitle = text;
++        text->pos_x = spEC.x;
++        text->pos_y = -spEC.y - 0.5f;
++        text->pos_z = spEC.z;
++        text->box_size_x = 200.0f;
++        text->box_size_y = 48.0f;
++        text->default_alignment = 1;
++        text->default_kerning = 1;
++        text->font_size.x = 0.09f;
++        text->font_size.y = 0.09f;
++        HSD_SisLib_803A6B98(text, 0.0f, 0.0f, "Melee");
++        HSD_SisLib_803A74F0(text, 0, (GXColor*) &melee_purple);
++
++        text = HSD_SisLib_803A6754(0, ctx);
++        sMeleeVsTitleVs = text;
++        text->pos_x = spEC.x + 6.5f;
++        text->pos_y = -spEC.y - 0.5f;
++        text->pos_z = spEC.z;
++        text->box_size_x = 100.0f;
++        text->box_size_y = 48.0f;
++        text->default_alignment = 1;
++        text->default_kerning = 1;
++        text->font_size.x = 0.09f;
++        text->font_size.y = 0.09f;
++        HSD_SisLib_803A6B98(text, 0.0f, 0.0f, "VS");
++        HSD_SisLib_803A74F0(text, 0, (GXColor*) &vs_green);
++
++        /* Created hidden; fn_80262F44 places, colors and shows them off team_joint. */
++        for (i = 0; i < 4; i++) {
++            lb_80011E24(mnCharSel_804D6CC0, &sp108, mnCharSel_803F0DFC.doors[i].team_joint, -1);
++            lb_8000B1CC(sp108, NULL, &spEC);
++            text = HSD_SisLib_803A6754(0, ctx);
++            sPointLabel[i] = text;
++            text->pos_x = spEC.x + 5.8f;
++            text->pos_y = -spEC.y + 19.2f;
++            text->pos_z = spEC.z;
++            text->box_size_x = 120.0f;
++            text->box_size_y = 32.0f;
++            text->default_alignment = 2;
++            text->default_kerning = 1;
++            text->font_size.x = 0.05f;
++            text->font_size.y = 0.05f;
++            text->hidden = 1;
++            HSD_SisLib_803A6B98(text, 0.0f, 0.0f, "POINT");
++        }
++    }
++#endif
+     PAD_STACK(0x20);
+     return lbAudioAx_80023F28(gmMainLib_8015ECB0());
+ }
+@@ -7343,6 +7551,16 @@ void mnCharSel_Scene_OnEnter(void* arg0)
+     lbCardNew_AllocWorkArea();
+     lbCardGame_LoadArchive(0);
+     mnCharSel_804D6CB0 = (CSSData*) arg0;
++#if MU_MELEEVS  /* MeleeVS */
++    sMeleeVsTitle = NULL;
++    sMeleeVsTitleVs = NULL;
++    sPointLabel[0] = sPointLabel[1] = sPointLabel[2] = sPointLabel[3] = NULL;
++    sTagAutoPopulate = TagAssist_ConsumeAutoPopulate();
++    if (TagAssist_IsTagBattleOn()) {
++        /* Tag Battle rides on Team Battle's Red/Blue picker. */
++        mnCharSel_804D6CB0->vs.start.rules.is_teams = 1;
++    }
++#endif
+ #ifdef MU_NATIVE
+     mu_css_state_reset();
+     mu_friends_css_reset();
+@@ -7410,6 +7628,17 @@ void mnCharSel_Scene_OnEnter(void* arg0)
+     }
+     mnCharSel_804D6CF4 = 0;
+     mnCharSel_802640A0();
++#if MU_MELEEVS  /* MeleeVS */
++    if (sTagAutoPopulate) {
++        int port;
++        for (port = 0; port < 4; port++) {
++            if (mnCharSel_803F0DFC.doors[port].p_kind != 3) {
++                mnCharSel_8025FB50((u8) port, 1);
++                mnCharSel_8025DB34((u8) port); /* redraw the door with its pick */
++            }
++        }
++    }
++#endif
+ #ifdef MU_NATIVE
+     /* SlippiCSS.dat's load (InitOnlineCSS): chat settings (C3). */
+     mu_slippi_chat_enter();
+diff --git a/src/melee/mn/mnmain.c b/src/melee/mn/mnmain.c
+index 3a07df6c2..0c03baa98 100644
+--- a/src/melee/mn/mnmain.c
++++ b/src/melee/mn/mnmain.c
+@@ -327,6 +327,9 @@ static AnimLoopSettings mn_803EB480 = { 3500, 3549, 3520 };
+ static AnimLoopSettings mn_803EB48C[] = {
+     { 700, 749, 720 }, { 750, 799, 770 }, { 800, 849, 820 },
+     { 850, 899, 870 }, { 900, 949, 920 },
++#if MU_MELEEVS  /* MeleeVS: SEL_VS_MELEEVS previews the Melee character select, as the first row does */
++    { 700, 749, 720 },
++#endif
+ };
+ 
+ static AnimLoopSettings mn_803EB4C8[] = {
+@@ -373,7 +376,11 @@ static AnimLoopSettings mn_803EB5E8[] = {
+ 
+ static u16 mn_803EB660[] = { 0x81, 0x82, 0x83, 0x84, 0x85, 0x00 };
+ static u16 mn_803EB66C[] = { 0x86, 0x87, 0x88, 0x89, 0x8A, 0x00 };
++#if MU_MELEEVS  /* MeleeVS: the sixth row's words are replaced in mn_80229A7C; the stream must be a real one */
++static u16 mn_803EB678[] = { 0x8E, 0x8F, 0x90, 0x91, 0x92, 0x92 };
++#else
+ static u16 mn_803EB678[] = { 0x8E, 0x8F, 0x90, 0x91, 0x92, 0x00 };
++#endif
+ static u16 mn_803EB684[] = { 0x9A, 0x9B, 0x9C, 0x9D, 0x9D, 0x9E };
+ static u16 mn_803EB690[] = { 0x9F, 0xA0, 0xA1, 0xA2, 0xA3, 0x00 };
+ 
+@@ -432,7 +439,11 @@ MenuKindData mn_803EB6B0
+         mn_803EB48C,
+         40,
+         mn_803EB678,
++#if MU_MELEEVS  /* MeleeVS: a sixth row, SEL_VS_MELEEVS */
++        0x06,
++#else
+         0x05,
++#endif
+         mn_8022D594,
+     },
+     {
+@@ -911,6 +922,9 @@ static void mn_80229A7C(MainMenuData* data, MenuKind menu_kind, int selection)
+         if (menu_kind == MENU_KIND_8) mu_online_pages_describe(text, selection);
+         /* An m-ex disc's own row under VS Mode and its menu: the disc's words (shim/mu_mex_menu.c). */
+         mu_mex_games_describe(text, menu_kind, selection);
++#if MU_MELEEVS
++        mu_meleevs_vs_describe(text, menu_kind, selection);   /* meleevs/mu_meleevs_menu.c */
++#endif
+ #endif
+     }
+ }
+@@ -1107,6 +1121,9 @@ void mn_80229F60(HSD_GObj* gp, HSD_JObj* root, MainMenuSelection selection)
+     if (mu_slippi_menu_label_kind(selection))
+         mu_slippi_friends_label(jobj, flow->cur_menu, selection, 0);
+     mu_mex_games_label(jobj, flow->cur_menu, selection);   /* shim/mu_mex_menu.c */
++#if MU_MELEEVS
++    mu_meleevs_vs_label(jobj, flow->cur_menu, selection);   /* the frame was asked for again: the native picture is back */
++#endif
+ #endif
+     new_var = mn_8022F298(sp54[0]);
+     HSD_JObjReqAnimAll(sp54[0], mn_803EB360[1].start_frame +
+@@ -1166,6 +1183,9 @@ void mn_8022A440(HSD_GObj* gp, HSD_JObj* root, MainMenuSelection selection)
+     if (mu_slippi_menu_label_kind(selection))
+         mu_slippi_friends_label(r29, flow->cur_menu, selection, 0);
+     mu_mex_games_label(r29, flow->cur_menu, selection);   /* shim/mu_mex_menu.c */
++#if MU_MELEEVS
++    mu_meleevs_vs_label(r29, flow->cur_menu, selection);   /* the frame was asked for again: the native picture is back */
++#endif
+ #endif
+     f = mn_8022F298(sp24[0]);
+     HSD_JObjReqAnimAll(sp24[0], (f - mn_803EB360[1].start_frame) +
+@@ -1690,6 +1710,9 @@ HSD_GObj* mn_8022B3A0(u8 state)
+             if (mu_slippi_menu_label_kind(i))
+                 mu_slippi_friends_label(jobj.value, menu_kind, i, 0);
+             mu_mex_games_label(jobj.value, menu_kind, i);   /* shim/mu_mex_menu.c */
++#if MU_MELEEVS
++            mu_meleevs_vs_label(jobj.value, menu_kind, i);   /* meleevs/mu_meleevs_menu.c */
++#endif
+ #endif
+             if (i == hovered_selection) {
+                 HSD_JObjReqAnimAll(
+@@ -2821,6 +2844,15 @@ void mn_8022D594(HSD_GObj* gp)
+             mnName_8023AC40();
+             HSD_GObjFree(gp);
+             break;
++#if MU_MELEEVS  /* MeleeVS */
++        case SEL_VS_MELEEVS:
++            sfxForward();
++            mu_meleevs_menu_pick(); /* meleevs/mu_meleevs.c: this Melee VS is MeleeVS's Tag Battle */
++            data = gm_GetCurrentSceneExitData();
++            data->pending_mode = GM_VS;
++            gm_801A4B60();
++            break;
++#endif
+         }
+     } else if (buttons & MenuInput_Back) {
+         sfxBack();
+@@ -2839,13 +2871,23 @@ void mn_8022D594(HSD_GObj* gp)
+     } else if (buttons & MenuInput_Up) {
+         sfxMove();
+         if ((VsMenuSelection) mn_804A04F0.hovered_selection == SEL_VS_MELEE) {
++#if MU_MELEEVS  /* MeleeVS: the last row is the sixth */
++            mn_804A04F0.hovered_selection = SEL_VS_MELEEVS;
++#else
+             mn_804A04F0.hovered_selection = SEL_VS_NAME;
++#endif
+         } else {
+             mn_804A04F0.hovered_selection--;
+         }
+     } else if (buttons & MenuInput_Down) {
+         sfxMove();
+-        if ((VsMenuSelection) mn_804A04F0.hovered_selection == SEL_VS_NAME) {
++        if ((VsMenuSelection) mn_804A04F0.hovered_selection ==
++#if MU_MELEEVS  /* MeleeVS: the last row is the sixth */
++            SEL_VS_MELEEVS
++#else
++            SEL_VS_NAME
++#endif
++        ) {
+             mn_804A04F0.hovered_selection = SEL_VS_MELEE;
+         } else {
+             mn_804A04F0.hovered_selection++;

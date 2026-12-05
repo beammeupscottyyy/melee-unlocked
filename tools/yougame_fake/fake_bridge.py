@@ -12,6 +12,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 import argparse
 import http.server
 import json
+import os
 import secrets
 import sys
 import threading
@@ -96,11 +97,13 @@ class Player:
             return {'ok': True, 'result': {}}
         if t == 'mpFriend' and q.get('hold') is True:
             players = q.get('players', 4)
-            if players not in (2, 4) or not q.get('compatibility'):
+            if players not in (2, 4, 6) or not q.get('compatibility'):
                 return {'ok': False, 'error': 'Bad request'}
-            code = ''.join(secrets.choice(ALPHABET) for _ in range(12))
+            # 1.0.58: the hold names the player's home room (friends_room_contract::home_room) and may ask for 6 seats.
+            code = q['room'] if isinstance(q.get('room'), str) and q['room'] else ''.join(secrets.choice(ALPHABET) for _ in range(12))
             lobby = {'version': 1, 'minPlayers': 2, 'maxLocalPlayers': 1, 'compatibility': q['compatibility']}
-            if players == 4 and q.get('seats') == 6: lobby['seats'] = 6
+            if (players == 4 and q.get('seats') == 6) or players == 6: lobby['seats'] = 6
+            if isinstance(q.get('lobby'), dict): lobby.update({k: v for k, v in q['lobby'].items() if k not in ('compatibility',)})
             r = self.ticket(dict(base, players=players, mode='singles', queue='private', room=code, lobby=lobby))
             if r['ok'] and 'room' not in r['result']: r['result']['room'] = code
             return r
@@ -158,8 +161,10 @@ def main():
     ap.add_argument('--site', required=True)
     ap.add_argument('--players', type=int, default=2)
     a = ap.parse_args()
+    # FAKE_BRIDGE_NAMES=a,b,...: those players' account names (the part before @), e.g. a long one for the HUD's name plate
+    names = [n for n in os.environ.get('FAKE_BRIDGE_NAMES', '').split(',')]
     for i in range(a.players):
-        p = Player(a.site, f'user{i + 1}@example.test')
+        p = Player(a.site, f'{names[i] if i < len(names) and names[i] else "user" + str(i + 1)}@example.test')
         PLAYERS.append(p)
         print(f'BRIDGE {serve(p)} {p.token} {p.name} {p.code}', flush=True)
     sys.stdin.read()

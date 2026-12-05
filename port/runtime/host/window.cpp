@@ -58,6 +58,7 @@
 #include "sim_work.h"
 #include "early_input.h"
 #include "window.h"
+#include "mouse_menu.h"
 #include "cursor_idle.h"   // window_sdl.inl (Linux) hides the pointer after a rest
 #include "walter_egg.h"
 #include "replay_control.h"
@@ -523,6 +524,25 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return HTCAPTION;
     }
   }
+  // The mouse in the menus (Beta, owner 12-04): its moves, clicks and wheel go to mouse_menu (host/mouse_menu.h), and
+  // the pointer over the game is Melee's own character select hand outside a match. Not while a panel of ours has the
+  // mouse, and not the YouGame button's corner.
+  if (host::mouse_menu::on() && !g_ui_capture.load() && !g_pip && !yougame::embedded()) {
+    if (m == WM_MOUSEMOVE) host::mouse_menu::on_move((int)(short)LOWORD(l), (int)(short)HIWORD(l));
+    if ((m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN) && !in_app_button_area(h, (int)(short)LOWORD(l), (int)(short)HIWORD(l)))
+      host::mouse_menu::on_button(m == WM_LBUTTONDOWN ? 0 : 1);
+    if (m == WM_MOUSEWHEEL) {
+      static int rest = 0;
+      rest += GET_WHEEL_DELTA_WPARAM(w);
+      const int notches = rest / WHEEL_DELTA;
+      rest -= notches * WHEEL_DELTA;
+      host::mouse_menu::on_wheel(notches);
+    }
+    if (m == WM_SETCURSOR && LOWORD(l) == HTCLIENT && window_focused(h) && host::mouse_menu::hand_shown()) {
+      if (HCURSOR hand = (HCURSOR)host::mouse_menu::cursor((GetKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0)) { SetCursor(hand); return TRUE; }
+    }
+    if (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP) PostMessageW(h, WM_SETCURSOR, (WPARAM)h, MAKELPARAM(HTCLIENT, m));   // the grab pose
+  }
   if (m == WM_MOUSEMOVE && l != g_pointer_at) {   // Windows also sends this when nothing moved
     g_pointer_at = l;
     g_pointer_moved = GetTickCount64();
@@ -737,6 +757,7 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         // view is known, clip-only updates must never reach the resize callback.
         if (g_embed_view.has_view && g_client_w == LOWORD(l) && g_client_h == HIWORD(l)) return 0;
         g_client_w = LOWORD(l); g_client_h = HIWORD(l);
+        host::mouse_menu::on_client_size(g_client_w, g_client_h);
         if (g_on_resize && g_client_w > 0 && g_client_h > 0) g_on_resize(g_client_w, g_client_h);
       }
       return 0;
@@ -2717,7 +2738,9 @@ struct UiSnapshot {
         const bool in_match = (scene_major == 0x02 || scene_major == 0x08) && scene_minor == 0x02;
         static const bool pad_source = (mu_plugin::set_pad_source([](int port) -> uint32_t { return g_media_pad_prev[port]; }), true);
         (void)pad_source;
-        if (mu_plugin::media_loaded() && in_match && !replay_control::active() && pads[i].err == 0) {
+        // Not in a MeleeVS Tag Battle: its D-pad Down and Tag Bind tag, so the pad tracks stay off there.
+        if (mu_plugin::media_loaded() && in_match && !replay_control::active() && pads[i].err == 0 &&
+            !host::g_meleevs_battle.load(std::memory_order_relaxed)) {
           const uint16_t pressed = (uint16_t)(raw_buttons & ~was);
           // Each track button: one button or a combo SHFFL picked (owner 11-29: "rebindable ... any hotkey and combo"),
           // all of it held with its last button pressed now. Start and Z held but not part of it keep it off (the
@@ -2825,6 +2848,7 @@ void input_poll(PadState out[4]) {
     if (latency_trace_enabled()) note_script_presses(out);
     route_takeover(out);
     if (const uint16_t held = g_test_hold.load(std::memory_order_relaxed)) { out[0].button |= held; out[0].err = 0; }
+    host::mouse_menu::apply(out);   // the mouse in the menus (Beta): MELEE_TEST_MOUSE drives it here
     chat_filter_pads(out);
     midtick_note_poll();
     // Scripted runs took this return before the overlay's copy was made below, so the controller
@@ -2851,6 +2875,7 @@ void input_poll(PadState out[4]) {
   (void)takeover;
 #endif
   if (const uint16_t held = g_test_hold.load(std::memory_order_relaxed)) { out[0].button |= held; out[0].err = 0; }
+  host::mouse_menu::apply(out);   // the mouse in the menus (Beta): clicks and the wheel as presses outside a match
   chat_filter_pads(out);
   { std::lock_guard<std::mutex> lock(g_last_pads_mutex); for (int port = 0; port < 4; ++port) g_last_pads[port] = out[port]; }
   // MELEE_TEST_PAD_TRACE=<file> (tests only, hidden runs): one line each time a port's input changes,

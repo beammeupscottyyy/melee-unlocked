@@ -1245,8 +1245,12 @@ void load_mod_overlay() {
     std::string first_other;
     for (const auto& file : g_mod_overlay.files()) {
       const auto it = g_paths.find(file.path);
-      const bool served = it != g_paths.end() &&
-                          (g_pack_skin_served.count(it->second) != 0 || g_pack_online_entry.count(it->second) != 0);
+      // A menu (a custom stage select, character select, names): online the Slippi menus replace it
+      // (is_archive_file), so it never reaches a match and blocks nothing (player report 12-04: one
+      // custom stage select made a skins disc a mod build, refused in Friends rooms and Triples).
+      const bool served = skins::is_menu_file(file.path) ||
+                          (it != g_paths.end() &&
+                           (g_pack_skin_served.count(it->second) != 0 || g_pack_online_entry.count(it->second) != 0));
       if (served) ++looks;
       else { ++other; if (first_other.empty()) first_other = file.path; }
     }
@@ -1958,6 +1962,29 @@ void h_hud_combo(int32_t slot, int32_t link_slot, float percent, int32_t stunned
 }
 void h_hud_extras(int32_t slot, int32_t nana_damage, int32_t team) { gx::set_native_hud_extras(slot, nana_damage, team); }
 void h_hud_pro_tag(int32_t slot, float dx, float width) { gx::set_native_hud_pro_tag(slot, dx, width); }
+// MeleeVS Tag Bind. The sim reads it, so both machines must see the same value for each port. A
+// Friends/console session uses the binds its seats exchanged before frame 0 (SessionConfig::tag_binds);
+// other network matches have none agreed yet and play with D-pad down alone; offline it is the setting.
+int32_t h_meleevs_tag_bind(int32_t port) {
+  if (port < 0 || port > 3) return 0;
+  auto& console = yougame::console::console_engine();
+  if (console.active()) return console.config().tag_binds[port];
+#ifndef MELEE_NO_SLIPPI
+  if (slippi::online::session_mode() >= 0 || source_p2p::requested()) return 0;
+#endif
+  return host::g_tag_bind[port].load(std::memory_order_relaxed);
+}
+int32_t h_meleevs_lobby() {
+#ifndef MELEE_NO_SLIPPI
+  return slippi::online::meleevs_lobby_match() ? 1 : 0;
+#else
+  return 0;
+#endif
+}
+void h_meleevs_battle(int32_t on) {
+  host::g_meleevs_battle.store(on != 0, std::memory_order_relaxed);
+  host::log("meleevs: Tag Battle %s", on ? "on" : "off");
+}
 void h_hud_player(int32_t slot, int32_t present, int32_t damage, int32_t stocks, float tag_x, float tag_y,
                   int32_t tag_visible) {
   gx::set_native_hud_player(slot, present != 0, damage, stocks, tag_x, tag_y, tag_visible != 0);
@@ -3797,7 +3824,9 @@ void h_pad_read(MuPadStatus out[4]) {
   // fighters' positions place the other players' voices. Read before anything below changes the pads.
   if (host::voice::session_active()) {
     bool talk = false;
-    for (int p = 0; p < 4; ++p) if (pads[p].err == 0 && (pads[p].button & 0x0004)) talk = true;   // PAD_BUTTON_DOWN
+    // Not in a MeleeVS Tag Battle: D-pad Down tags there (the keyboard push to talk still works).
+    if (!host::g_meleevs_battle.load(std::memory_order_relaxed))
+      for (int p = 0; p < 4; ++p) if (pads[p].err == 0 && (pads[p].button & 0x0004)) talk = true;   // PAD_BUTTON_DOWN
     host::voice::set_push_to_talk(talk);
     float at[4][2];
     const bool match = !g_replaying && slippi::online::is_online_match();
@@ -5334,6 +5363,8 @@ int32_t h_player_voice(int32_t slot) {
   if (const char* t = host::test_env::getenv("MELEE_TEST_VOICE_TALKING"); t && *t)
     return std::string(t).find(char('0' + slot)) != std::string::npos ? 1 : 0;
   if (!host::voice::session_active()) return 0;
+  // Settings > Voice > "Voice icon over a talking player" (owner 12-04: always, unless they turn it off)
+  if (!host::voice::settings().talk_icons) return 0;
   if (slot == host::voice::local_player()) return host::voice::sending() ? 1 : 0;
   return host::voice::talking(slot) ? 1 : 0;
 }
@@ -5416,6 +5447,7 @@ uint32_t h_triples_flags() {
 void h_pad_read_extra(MuPadStatus out[2]) {
   host::PadState pads[2];
   host::input_poll_extra(pads);
+  host::offline_delay::apply_extra(pads);   // the offline input delay, as ports 1-4 have it
   for (int i = 0; i < 2; ++i) {
     out[i].button = pads[i].button;
     out[i].stick_x = pads[i].stick_x; out[i].stick_y = pads[i].stick_y;
@@ -5983,8 +6015,11 @@ void h_replay_event(uint8_t command, const uint8_t* payload, uint32_t size) {
     return;
   }
   // Triples (5 or 6 players online) is not recorded yet: its Game End record comes alone, with six
-  // placements (mu_replay.c mu_replay_triples_game_end), for the Friends lobby's result.
-  if (!g_replay && command == 0x39 && size == 8 && !g_replay_stream.active()) {
+  // placements (mu_replay.c mu_replay_triples_game_end), for the Friends lobby's result. Eight bytes is
+  // that record alone (a recorded match's has six): an earlier match's stream stays active, ended, for the
+  // rest of the session, and testing it here dropped the result of every Triples match after a recorded
+  // one, leaving the room's match open (Rooms then refuses each new start: pick match_active, 12-04).
+  if (!g_replay && command == 0x39 && size == 8) {
     int winner = -1;
     if (payload[0] == 2)
       for (int slot = 0; slot < 6; ++slot) if (payload[2 + slot] == 0) {
@@ -6132,6 +6167,9 @@ MuHostApi make_host() {
   h.hud_extras = h_hud_extras;
   h.native_rtx_semantics = h_native_rtx_semantics;
   h.hud_pro_tag = h_hud_pro_tag;
+  h.meleevs_tag_bind = h_meleevs_tag_bind;
+  h.meleevs_battle = h_meleevs_battle;
+  h.meleevs_lobby = h_meleevs_lobby;
   return h;
 }
 

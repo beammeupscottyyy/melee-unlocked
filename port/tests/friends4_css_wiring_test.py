@@ -227,6 +227,8 @@ class Screen(unittest.TestCase):
         texts = body(self.inc, 'static void mu_f4_texts(int mine)')
         self.assertIn('"Inviting..." : "Invite"', texts)
         self.assertIn('"CPU Lv %u"', texts)
+        # The beta (owner's pick KP2, 12-04): a person's door says Message (X opens its menu); else 1.0.59's link.
+        self.assertIn('else if (s->kind == MU_LOBBY_KIND_HUMAN && (v->flags & MU_LOBBY_F_BETA))', texts)
         self.assertIn('else if (s->route != MU_LOBBY_ROUTE_NONE)', texts)
         # Build 95: Doubles draws no door labels (build 96: its Slippi panel says it); every other select keeps them.
         self.assertIn('if (s && i != mine && (v->flags & MU_LOBBY_F_KNOWN) && !doubles) {', texts)
@@ -264,7 +266,9 @@ class Screen(unittest.TestCase):
 
     def test_labels_stay_in_the_menu_font(self):
         line = body(self.inc, 'static void mu_f4_line(int line, const char* s)')
-        self.assertIn("c == '.' || (((mu_f4.view.mode & MU_LOBBY_M_SQUAD) || mu_f4.note >= MU_LOBBY_HINT_SQUAD_TWO) &&", line)
+        # the apostrophe always (the title's "<host>'s room", owner's pick C2); brackets and the slash for Squad Strike's notes
+        self.assertIn(r"c == '.' || c == '\'' ||", line)
+        self.assertIn("(((mu_f4.view.mode & MU_LOBBY_M_SQUAD) || mu_f4.note >= MU_LOBBY_HINT_SQUAD_TWO) && (c == '(' || c == ')' || c == '/'))", line)
         self.assertNotIn('snprintf', self.inc)   # not in the decomp's MSL
 
 
@@ -285,7 +289,8 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('g->stock_time_limit = room->minutes;   /* 0: no timer */', rules)
         self.assertLess(rules.index('if (room->time)'), rules.index('g->time_limit = room->minutes;'))
         texts = body(self.inc, 'static void mu_f4_texts(int mine)')
-        self.assertIn('} else if (mu_f4_host() && gmMainLib_GetGameRules()->mode >= 2) {', texts)
+        # 52327c24: the note takes its turn on the title line (top[]), still only for the host's Coin or Bonus rules
+        self.assertIn('if (mu_f4_host() && gmMainLib_GetGameRules()->mode >= 2) top[n++] = "Coin and Bonus play as Stock";', texts)
         self.assertIn('"Coin and Bonus play as Stock"', texts)
 
     def test_select_from_another_arming_never_sends_leave(self):
@@ -749,7 +754,8 @@ using u16 = uint16_t;
 struct PADStatus { u16 button = 0; int stickX = 0; int err = 0; };
 constexpr int PAD_ERR_NO_CONTROLLER = -1, PAD_BUTTON_START = 0x1000, PAD_BUTTON_B = 0x200, PAD_BUTTON_A = 0x100;
 constexpr int MU_LOBBY_WANT_FIND = 0, MU_LOBBY_WANT_P2 = 2, MU_LOBBY_WANT_PROAI = 4;
-struct { int view_ok = 1, partner_source = -1, partner_b_held = 0, partner_want = 0, curtain = 0, cancel_held = 0, cancel_mask = 0; unsigned short join_held[4]{}; MuLobbyView view{}; PADStatus extra[2]{}; } lobby;
+struct { int view_ok = 1, partner_source = -1, partner_b_held = 0, partner_want = 0, curtain = 0, cancel_held = 0, cancel_mask = 0, menu_door = 0; unsigned short join_held[4]{}; MuLobbyView view{}; PADStatus extra[2]{}; } lobby;
+void mu_lobby_menu_think(PADStatus*) {}   // KP2's door menu: not open in these samples
 int screen = 1, requests = 0, op = -1, arg = -1;
 int mu_lobby_css() { return screen; }
 int gm_801677F0() { return 2; }

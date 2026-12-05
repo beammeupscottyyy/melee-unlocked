@@ -556,6 +556,7 @@ static const char* pages_line(int row)
     const int brief = mu_ui_fix("A1") || mu_ui_fix("A2");
     if (pages_notice != NULL && row == pages_notice_row)
         return brief && !strcmp(pages_notice, "Sign in to YouGame to play online.") ? "Sign in to YouGame first." : pages_notice;
+    { const char* beta = yg_beta_line(row); if (beta != NULL) return beta; }
     if (mu_slippi_menu_option(row) == MU_SLP_MODE_UNRANKED && pages_unranked_value() == 1)
         return brief ? "Search both services." : "Searching YouGame and Slippi.";
     return NULL;
@@ -719,6 +720,7 @@ static void pages_frame(HSD_GObj* menu, int canvas, int idle)
      * values, so they stay on its plate like its label does. */
     (void) row;
     if (lobby_page || lobby_desc_text != NULL) lobby_desc_frame(data, row);
+    yg_beta_frame(data, idle);   /* the lobby beta's YouGame page (NF4) */
     pages_arrows_show(data, !agent_copy && !lobby_page && mn_804A04F0.cur_menu == MENU_KIND_8 &&
                             data->state != MENU_STATE_EXIT_FROM && data->state != MENU_STATE_ENTER_FROM);
 }

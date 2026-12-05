@@ -3,8 +3,6 @@
 # started so the character pick below lands exactly as in the red script.
 280 sy=-80
 288
-296 sy=-80
-304
 320 A
 330
 800 sx=80 sy=-8

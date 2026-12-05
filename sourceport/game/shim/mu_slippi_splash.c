@@ -290,11 +290,24 @@ static void hud_cobj_cb(HSD_GObj* gobj, intptr_t pass)
     HSD_GObj_803910D8(gobj, pass);
 }
 
-/* Tag plate width from the encoded name, as the asm counts it (20 - glyph width per glyph). */
+/* Tag plate width from the encoded name, as the asm counts it (20 - glyph width per glyph). The asm walks the
+ * stream a byte at a time and stops on 0x0F only; this port had also stopped on 0x00, which a space's kerning
+ * command carries in its operands (0x0A F4 00 00 00), so a name was measured only up to its first space
+ * (player report 11-23, ImpX: "Ocarina Of Time" got the plate of "Ocarina" and spilled out of it; Slippi's
+ * fits). Commands are now stepped over by their lengths (HSD_SisLib_803A6478), as the renderer reads them. */
+static int tag_cmd_size(unsigned op)
+{
+    switch (op) {
+    case 5: return 3;
+    case 6: case 7: case 8: case 9: case 10: case 14: return 5;
+    case 12: return 4;
+    default: return 1;
+    }
+}
 static int tag_width(HSD_Text* t)
 {
     s32 size = 0;
-    int width = 0;
+    int width = 0, guard = 0;
     const u8* widths_ext;
     u8* cur = fn_803A6FEC(t->sis_buffer, 0, &size);
     if (cur == NULL) {
@@ -302,7 +315,7 @@ static int tag_width(HSD_Text* t)
     }
     cur += 15; /* subtext header */
     widths_ext = DP(HSD_SisLib_804D1124[t->font_idx][1]);
-    for (;;) {
+    for (; guard < 512; ++guard) {
         u8 op = cur[0];
         if (op == 0x20) {
             width += 20 - HSD_SisLib_8040CB00[cur[1]].left;
@@ -310,10 +323,12 @@ static int tag_width(HSD_Text* t)
         } else if (op == 0x40) {
             width += 20 - (widths_ext != NULL ? widths_ext[cur[1] * 2] : 0);
             cur += 2;
-        } else if (op == 0x0F || op == 0x00) { /* 0x00: guard, the asm stops on 0x0F only */
+        } else if (op >= 0x20) {
+            cur += 2;   /* another glyph page: not counted, as the asm */
+        } else if (op == 0x0F || op == 0x00) {   /* 0x0F: the asm's end; 0x00: the stream's end */
             break;
         } else {
-            cur += 1;
+            cur += tag_cmd_size(op);
         }
     }
     if (width < 60) {

@@ -444,6 +444,20 @@ if(MU_ROGUE)
   list(APPEND SHIM_SOURCES ${MAKER_SOURCES})
 endif()
 
+# MeleeVS's 2v2 Tag Battle, native (meleevs/): its own C under meleevs/melee/mod (the include root is
+# meleevs/, so <melee/mod/tag_assist.h> resolves), its edits to the game's source in
+# sourceport/patches/meleevs-native.patch under #if MU_MELEEVS, and its host side in
+# meleevs/mu_meleevs*.c. Always built, like Squad Strike: MeleeVS is a runtime mode (TagAssist_IsTagBattleOn),
+# off unless a player picks it, and with it off every hook returns before it touches anything. The option
+# stays only so a build that must leave the module out can; the default build has it.
+option(MU_MELEEVS "Build MeleeVS's Tag Battle natively (meleevs/)" ON)
+if(MU_MELEEVS)
+  target_compile_definitions(game_flags INTERFACE MU_MELEEVS=1)
+  target_include_directories(game_flags INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/meleevs")
+  file(GLOB_RECURSE MELEEVS_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/meleevs/*.c")
+  list(APPEND SHIM_SOURCES ${MELEEVS_SOURCES})
+endif()
+
 if(NOT Python3_EXECUTABLE)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
 endif()

@@ -15,6 +15,8 @@ struct Frame {
   bool css = false;          // the online character select is on screen
   bool css_user_block = true;   // it shows the "User <name>" block (Slippi's selects; YouGame's have none)
   bool ranked = false;       // Ranked's select (its rank block sits under the name)
+  bool six_doors = false;
+  int menu_door = -1, menu_row = 0; bool menu_host = false;   // KP2's door menu, while open    // that select has six doors (a six-seat room): the doors' overlays place by six
   bool many_doors = false;   // Melee's 4-door select (the Friends lobby): no place under a name
   std::string user_name;     // a YouGame select: the signed-in name, drawn as Slippi's "User" block
   bool in_match = false;     // a match is on screen
@@ -24,5 +26,8 @@ struct Frame {
   struct Tag { bool on = false; float x = 0, y = 0; } tags[4];
 };
 void frame(const Frame& f);
+// The Friends lobby's select: a voice icon on the door of each player with voice on (VM1 badge or VM2 mic chip).
+void door_voice_icons(const Frame& f);
+void door_menu(const Frame& f);   // KP2: Message / Promote / Kick on another person's door
 
 }  // namespace chat_overlay

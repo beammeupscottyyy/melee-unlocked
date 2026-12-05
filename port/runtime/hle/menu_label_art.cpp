@@ -26,6 +26,10 @@ uint16_t sjis_for(char c) {
     case '!': return 0x8149; case '/': return 0x815E; case '\'': return 0x8166; case '(': return 0x8169;
     case ')': return 0x816A; case '+': return 0x817B; case '-': return 0x817C; case '#': return 0x8194;
     case '&': return 0x8195; case '%': return 0x8193;
+    // the lobby beta's chat tags and help lines ([All], All | Friends'): drawn only when the font has them
+    case '[': return 0x816D; case ']': return 0x816E; case '|': return 0x8162; case '=': return 0x8181;
+    case ';': return 0x8147; case '*': return 0x8196; case '@': return 0x8197; case '_': return 0x8151;
+    case '<': return 0x8183; case '>': return 0x8184; case '"': return 0x8168; case '$': return 0x8190;
     default: return 0;
   }
 }
@@ -135,6 +139,17 @@ std::vector<uint8_t> make(const std::string& text, int left_margin) {
     }
   return out;
 }
+bool font_ready() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_font.tried) load();
+  return g_font.ok;
+}
+float coverage(char c, float u, float v) {
+  const Glyph& g = g_font.glyph[(unsigned char)c & 127];
+  return g_font.ok && c != ' ' && g.index >= 0 ? glyph_at(g.index, u, v) : 0.0f;
+}
+float advance_of(char c) { return g_font.ok ? advance(c) : 13.0f; }
+float left_of(char c) { const Glyph& g = g_font.glyph[(unsigned char)c & 127]; return g.index >= 0 ? (float)(g.left - 1) : 0.0f; }
 std::vector<uint8_t> make_heading(const std::string& text) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!g_font.tried) load();

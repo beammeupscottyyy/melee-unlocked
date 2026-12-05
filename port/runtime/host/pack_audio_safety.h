@@ -22,9 +22,13 @@ inline bool is_stage_file(const std::string& path) {
 // but texture and palette bytes (host::cosmetics::file_textures_only).
 // Menu files are not: online the Slippi menus replace them (source_host kSystemFileNames), on Slippi
 // Dolphin too.
-inline bool is_archive_file(const std::string& path) {
+inline bool is_menu_file(const std::string& path) {
   for (const char* menu : {"/mn", "/sd", "/slp", "/gamesetup", "/slippicss"})
-    if (path.rfind(menu, 0) == 0) return false;
+    if (path.rfind(menu, 0) == 0) return true;
+  return false;
+}
+inline bool is_archive_file(const std::string& path) {
+  if (is_menu_file(path)) return false;
   return path.find('/', 1) == std::string::npos && path.size() > 5 &&
          (path.compare(path.size() - 4, 4, ".dat") == 0 || path.compare(path.size() - 4, 4, ".usd") == 0);
 }

@@ -11,6 +11,12 @@
 #include "mu_squad.h"
 void mu_replay_apply_game_info(StartMeleeData* data, const unsigned char* info);
 #endif
+#if MU_MELEEVS
+#include "../meleevs/mu_meleevs.h"
+#if !MU_SQUAD
+void mu_replay_apply_game_info(StartMeleeData* data, const unsigned char* info);
+#endif
+#endif
 #if MU_MAKER
 #include <mu_bm.h>
 #endif
@@ -198,6 +204,22 @@ void mu_replay_prepare_scene(void)
          * scene's heaps exist. Queuing earlier asked for heap 4 while it was destroyed (Linux test PC, 11-04: lbdvd.c
          * assert "4, 762", PlPp.dat). */
         mask |= gmSquad_SoundMask();
+    }
+#endif
+#if MU_MELEEVS
+    {
+        StartMeleeData tag;
+        int ck, col;
+        mu_replay_apply_game_info(&tag, info);
+        if (mu_online_pending() && mu_meleevs_online_start(&tag)) {
+            for (i = 2; i < 4; i++) {
+                if (mu_meleevs_online_assist(i, &ck, &col)) {
+                    scene->game_cache.entries[i].char_id = (s8) ck;
+                    scene->game_cache.entries[i].color = (u8) col;
+                    mask |= lbAudioAx_80026E84((CharacterKind) ck);
+                }
+            }
+        }
     }
 #endif
     lbDvd_80018254();
